@@ -22,12 +22,12 @@ from lyrics_heard_store import (  # noqa: E402 - import follows the sys.path boo
 )
 
 settings.register_profile(
-    "fuzz_gate_deterministic",
+    "deterministic",
     derandomize=True,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )
-settings.load_profile("fuzz_gate_deterministic")
+settings.load_profile("deterministic")
 #: What whisper-cli heard of a text it can judge, and of a text it found not sung.
 SUNG = Heard(30, 0.6)
 UNSUNG = Heard(30, 0.1)

@@ -15,12 +15,12 @@ import sy_text as tx  # noqa: E402 - import follows the sys.path bootstrap above
 from lyrics_heard import WORD_LETTERS  # noqa: E402 - follows the bootstrap above
 
 settings.register_profile(
-    "fuzz_gate_deterministic",
+    "deterministic",
     derandomize=True,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )
-settings.load_profile("fuzz_gate_deterministic")
+settings.load_profile("deterministic")
 
 
 def _ids(letters: str) -> list[int]:

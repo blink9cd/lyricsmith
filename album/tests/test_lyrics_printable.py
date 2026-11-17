@@ -65,10 +65,10 @@ class PrintableTest(fixtures.IsolatedCase):
         self.assertFalse(hasattr(lyrics_outcomes, "printable"))
 
     def test_a_right_to_left_override_in_a_name_prints_escaped(self) -> None:
-        # "01 ‮gpj.mp3" displays as "01 3pm.jpg": the escape shows the truth.
-        line = summary_table(("#", "track"), [("01 ‮gpj.mp3",)], [""])
+        # "01 \u202egpj.mp3" displays as "01 3pm.jpg": the escape shows the truth.
+        line = summary_table(("#", "track"), [("01 \u202egpj.mp3",)], [""])
         self.assertIn("01 \\u202egpj.mp3", "\n".join(line))
-        self.assertNotIn("‮", "\n".join(line))
+        self.assertNotIn("\u202e", "\n".join(line))
 
 
 class PrintedNamesTest(cli_fakes.RealWiringCliCase):

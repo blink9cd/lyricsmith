@@ -12,12 +12,12 @@ import at_plan
 from at_types import MACHINE_BY_LINE, TIMESTAMP_LINE, Label, split_lines
 
 settings.register_profile(
-    "fuzz_gate_deterministic",
+    "deterministic",
     derandomize=True,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )
-settings.load_profile("fuzz_gate_deterministic")
+settings.load_profile("deterministic")
 
 #: One header line as whisper.cpp might print it: any text but a line break or a timestamp.
 HEADER_LINE = st.text().filter(

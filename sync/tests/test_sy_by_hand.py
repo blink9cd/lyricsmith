@@ -24,12 +24,12 @@ from lyrics_heard import text_fingerprint  # noqa: E402 - follows the bootstrap
 from lyrics_heard_store import HeardRecord  # noqa: E402 - follows the bootstrap
 
 settings.register_profile(
-    "fuzz_gate_deterministic",
+    "deterministic",
     derandomize=True,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )
-settings.load_profile("fuzz_gate_deterministic")
+settings.load_profile("deterministic")
 
 #: The album of the listed tracks, absolute on the host as the walk names it.
 ALBUM = sy_cases.host_absolute("/m/Artist/Album")

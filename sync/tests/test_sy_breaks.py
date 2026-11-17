@@ -21,12 +21,12 @@ from sy_lines import Span  # noqa: E402 - import follows the sys.path bootstrap 
 from sy_text import NO_LINE, tokenize  # noqa: E402 - follows the bootstrap above
 
 settings.register_profile(
-    "fuzz_gate_deterministic",
+    "deterministic",
     derandomize=True,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )
-settings.load_profile("fuzz_gate_deterministic")
+settings.load_profile("deterministic")
 #: wav2vec2's own frame length, about 20 ms.
 MODEL_FRAME_S = 0.02
 #: One frame a second: no smoothing (a one-frame window) and a two-frame margin, so a

@@ -222,8 +222,9 @@ class OneProfileTest(fixtures.IsolatedCase):
         self.assertFalse(_late_profile_import(named))
 
     def test_no_suite_decorates_a_test_with_its_own_settings(self) -> None:
-        # The fuzz_gate convention forbids @settings outright, since its campaign
-        # refuses a decorated property, so no form of it is allowed here.
+        # @settings is forbidden outright: a fuzzing campaign may re-apply its own
+        # settings object to each property, and Hypothesis refuses a second one on a
+        # function already carrying one, so no form of it is allowed here.
         offenders = [
             f"{path.name}:{line}"
             for path in _album_sources()

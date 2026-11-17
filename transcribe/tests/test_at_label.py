@@ -18,12 +18,12 @@ from at_types import (
 )
 
 settings.register_profile(
-    "fuzz_gate_deterministic",
+    "deterministic",
     derandomize=True,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )
-settings.load_profile("fuzz_gate_deterministic")
+settings.load_profile("deterministic")
 
 LABEL = Label("0.1.0", "1.9.5", "ggml-large-v3-turbo")
 

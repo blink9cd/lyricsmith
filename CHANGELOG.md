@@ -2,6 +2,31 @@
 
 Notable changes to lyricsmith, newest first.
 
+## 0.5.1 - 2026-11-17
+
+### Added
+
+- The bundled `run_lock` library's `acquire` and `is_held` take `private=True`, for a lock
+  guarding private state. A symlink at the lock path raises `OSError` rather than being
+  followed, and a lock file that is not a regular file, belongs to another user, or has
+  more than one link raises `OSError` (`EPERM`). `acquire` creates the lock file `0600`
+  and each missing parent folder `0700`, and refuses anything planted at a missing parent
+  in the meantime unless it is a real folder of this user's with no group or other
+  permissions; a parent that existed before the call is left as it is. Any `mode=` beside
+  it raises `ValueError`, and on Windows, which has no `O_NOFOLLOW`, it raises `OSError`
+  (`ENOSYS`) before anything is created. Without it, nothing changes, and the lyricsmith
+  tools' own locks are unchanged.
+
+### Changed
+
+- `bounded_run.md` records that the Windows job-object path, its three live tests
+  included, now passes on a Windows runner at 100% branch coverage, where it said before
+  that the path had not yet run on Windows.
+- Tests and comments only, with no behavior change: the `album` and `sweep` tests and the
+  bundled libraries' tests write the invisible format-control characters they check as
+  escapes, the property tests load a Hypothesis profile renamed `deterministic`, unused
+  `noqa` comments are removed, and comments and docstrings gain serial commas.
+
 ## 0.5.0 - 2026-11-10
 
 ### Added

@@ -1,24 +1,39 @@
 #!/usr/bin/env python3
-"""Tests for run_lock: contention and probing in one process, then the kill boundary, live."""
+"""Tests for run_lock: contention and probing in one process, then the kill boundary, live.
+
+The ``private=True`` suites sit in ``tests/`` beside this file, to keep each file a reviewable
+size; ``load_tests`` below folds them into every run of this one.
+"""
 
 from __future__ import annotations
 
 import errno
-import importlib.util
 import os
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_HERE = Path(__file__).resolve().parent
+#: The grouped suites, run through ``load_tests`` below.
+_SUITE_DIR = _HERE / "tests"
+sys.path.insert(0, str(_SUITE_DIR))
+sys.path.insert(0, str(_HERE))
 
-import run_lock
+import run_lock  # noqa: E402 - import follows the sys.path bootstrap above
+from _run_lock_cases import TempDirCase, load_as_windows  # noqa: E402 - in tests/
+
+#: What each grouped file must yield, floored per file and compared as a key set. An empty
+#: or half-failed discovery is otherwise a passing run, and a file added with no entry here
+#: fails as unfloored. Restated, not derived: a floor computed from discovery would compare
+#: discovery against itself and pass for an empty suite.
+_MIN_TESTS_BY_FILE: dict[str, int] = {
+    "test_private_refusals.py": 14,
+    "test_private_symlink.py": 12,
+}
 
 #: Upper bound on waiting for the live holder. A safety net for a loaded machine; the child
 #: normally reports in well under a second.
@@ -39,14 +54,7 @@ _HOLDER = (
 )
 
 
-class _TempDirCase(unittest.TestCase):
-    def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.lock_path = Path(tmp.name) / "state" / "run.lock"
-
-
-class AcquireTests(_TempDirCase):
+class AcquireTests(TempDirCase):
     def test_a_second_acquire_is_refused_until_the_first_releases(self) -> None:
         """flock belongs to the open file, so contention shows even inside one process."""
         first = run_lock.acquire(self.lock_path)
@@ -132,42 +140,36 @@ class AcquireTests(_TempDirCase):
             self.assertIsNone(run_lock.acquire(self.lock_path))
         self.assertEqual(len(closed), 1, "a refused attempt must hold nothing open")
 
-
-def _load_as_windows(locking: Callable[[int, int, int], None]) -> ModuleType:
-    """A fresh copy of run_lock built down its win32 branch, over a stand-in ``msvcrt``.
-
-    The branch is chosen when the module body runs, so the body runs again here with
-    ``sys.platform`` reading win32 and ``msvcrt`` answering through *locking*. That
-    puts the Windows locking code under test on every host, and on Windows it is the
-    only way to make ``msvcrt.locking`` fail with an error other than contention.
-    """
-    fake = ModuleType("msvcrt")
-    # A bare ModuleType declares no attributes, so mypy refuses each assignment below.
-    fake.LK_NBLCK = 2  # type: ignore[attr-defined]  # bare ModuleType; msvcrt's value
-    fake.LK_UNLCK = 0  # type: ignore[attr-defined]  # bare ModuleType; msvcrt's value
-    fake.locking = locking  # type: ignore[attr-defined]  # bare ModuleType
-    spec = importlib.util.spec_from_file_location(
-        "run_lock_as_windows", run_lock.__file__
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    with (
-        # The module itself joins too, for the import only: a dataclass in it would read
-        # sys.modules[cls.__module__] while its body runs. patch.dict removes both after.
-        mock.patch.dict(sys.modules, {"msvcrt": fake, spec.name: module}),
-        mock.patch.object(sys, "platform", "win32"),
-    ):
-        spec.loader.exec_module(module)
-    return module
+    def test_an_unlock_that_raises_still_closes_the_descriptor(self) -> None:
+        """Closing the descriptor drops the lock, so the next holder is never shut out."""
+        lock = run_lock.acquire(self.lock_path)
+        assert lock is not None
+        fd = lock._fd  # read now: release clears it
+        closed: list[int] = []
+        # If release ever skips its close, close here, so neither the fd nor its flock leaks.
+        self.addCleanup(lambda: None if fd is None or fd in closed else os.close(fd))
+        failure = OSError(errno.EIO, "injected")
+        with mock.patch.object(run_lock, "_unlock", side_effect=failure):
+            with mock.patch.object(
+                run_lock.os, "close", side_effect=_close_recorder(closed)
+            ):
+                with self.assertRaises(OSError) as caught:
+                    lock.release()
+        self.assertIs(caught.exception, failure)
+        self.assertEqual(len(closed), 1, "a failed unlock must still close")
+        after = run_lock.acquire(self.lock_path)
+        self.assertIsNotNone(after, "the closed descriptor must have dropped the lock")
+        assert after is not None
+        after.release()
 
 
-class WindowsTryLockTests(_TempDirCase):
+class WindowsTryLockTests(TempDirCase):
     """The win32 ``_try_lock``: contention is False, and any other error propagates."""
 
     def try_lock_failing_with(self, code: int) -> bool:
         """``_try_lock`` on a real descriptor while ``msvcrt.locking`` raises *code*."""
         failure = OSError(code, os.strerror(code))
-        windows = _load_as_windows(mock.Mock(side_effect=failure))
+        windows = load_as_windows(mock.Mock(side_effect=failure))
         self.lock_path.parent.mkdir(parents=True)
         fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o644)
         self.addCleanup(os.close, fd)
@@ -183,7 +185,7 @@ class WindowsTryLockTests(_TempDirCase):
             positions.append(os.lseek(fd, 0, os.SEEK_CUR))
 
         locking = mock.Mock(side_effect=record_position)
-        windows = _load_as_windows(locking)
+        windows = load_as_windows(locking)
         self.lock_path.parent.mkdir(parents=True)
         fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o644)
         self.addCleanup(os.close, fd)
@@ -206,7 +208,7 @@ class WindowsTryLockTests(_TempDirCase):
         self.assertEqual(caught.exception.errno, errno.EBADF)
 
 
-class IsHeldTests(_TempDirCase):
+class IsHeldTests(TempDirCase):
     def test_an_absent_file_is_free_and_is_not_created(self) -> None:
         self.assertFalse(run_lock.is_held(self.lock_path))
         self.assertFalse(self.lock_path.exists())
@@ -228,7 +230,7 @@ class IsHeldTests(_TempDirCase):
         again.release()
 
 
-class LiveKillBoundaryTests(_TempDirCase):
+class LiveKillBoundaryTests(TempDirCase):
     """The property the library exists for: the kernel frees a killed holder's lock."""
 
     def test_a_killed_holder_leaves_the_lock_free(self) -> None:
@@ -301,5 +303,45 @@ def _reap(holder: subprocess.Popen[bytes]) -> None:
     holder.wait(timeout=_LIVE_CEILING)
 
 
-if __name__ == "__main__":
+def _tests_by_module(suite: unittest.TestSuite) -> dict[str, int]:
+    """A per-file test count for a suite, however deeply discovery nested it."""
+    counts: dict[str, int] = {}
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            for module, count in _tests_by_module(item).items():
+                counts[module] = counts.get(module, 0) + count
+        else:
+            filename = f"{type(item).__module__}.py"
+            counts[filename] = counts.get(filename, 0) + 1
+    return counts
+
+
+class GroupedSuiteTest(unittest.TestCase):
+    """Fail loudly when a grouped suite is lost from a run of this file."""
+
+    def test_loading_this_module_brings_in_every_grouped_suite(self) -> None:
+        # Through ``loadTestsFromModule``, which honors ``load_tests`` as a real run does: a
+        # count taken from discovery directly would stay green with the hook deleted.
+        this = sys.modules[__name__]
+        loaded = _tests_by_module(unittest.TestLoader().loadTestsFromModule(this))
+        self.assertGreater(loaded.pop(f"{__name__}.py"), 0)
+        self.assertEqual(loaded.keys(), _MIN_TESTS_BY_FILE.keys())
+        for filename, floor in _MIN_TESTS_BY_FILE.items():
+            with self.subTest(filename=filename):
+                self.assertGreaterEqual(loaded[filename], floor)
+
+
+def load_tests(
+    loader: unittest.TestLoader,
+    standard_tests: unittest.TestSuite,
+    pattern: "str | None",
+) -> unittest.TestSuite:
+    """unittest's own hook: fold the grouped suites in beside this file's tests."""
+    standard_tests.addTests(
+        loader.discover(str(_SUITE_DIR), top_level_dir=str(_SUITE_DIR))
+    )
+    return standard_tests
+
+
+if __name__ == "__main__":  # pragma: no cover - direct execution entry point
     unittest.main()

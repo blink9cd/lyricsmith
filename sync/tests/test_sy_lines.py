@@ -15,12 +15,12 @@ import sy_lines as sl  # noqa: E402 - import follows the sys.path bootstrap abov
 from sy_text import NO_LINE  # noqa: E402 - import follows the sys.path bootstrap above
 
 settings.register_profile(
-    "fuzz_gate_deterministic",
+    "deterministic",
     derandomize=True,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )
-settings.load_profile("fuzz_gate_deterministic")
+settings.load_profile("deterministic")
 S = sl.Span
 
 

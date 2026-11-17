@@ -17,12 +17,12 @@ from at_types import MACHINE_BY_LINE, Action, FileResult, Outcome, Planned
 from tests._isolation import IsolatedCase
 
 settings.register_profile(
-    "fuzz_gate_deterministic",
+    "deterministic",
     derandomize=True,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )
-settings.load_profile("fuzz_gate_deterministic")
+settings.load_profile("deterministic")
 
 OURS = f"[re:lyricsmith transcribe 0.1.0; whisper.cpp 1.9.5; ggml-large-v3-turbo]\n{MACHINE_BY_LINE}\n[00:00.26] An invented example line.\n"
 HAND = "[ar:someone]\n[00:01.00] An invented hand-made line.\n"

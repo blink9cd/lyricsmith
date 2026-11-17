@@ -40,7 +40,7 @@ _COLOR_ARTIST = "Red\x1b[31mArtist\x9b0m"
 #: An OSC 8 hyperlink wrapped around a word; no slash, which would nest folders.
 _LINK_ALBUM = "Link \x1b]8;;https:example.invalid\x07here\x1b]8;;\x07"
 #: A right-to-left override and a carriage return.
-_TURNED_ALBUM = "Turn‮ed\rBack"
+_TURNED_ALBUM = "Turn\u202eed\rBack"
 #: How each attack above prints, escaped.
 _SHOWN = ("\\x1b[31m", "\\x9b", "\\x1b]8;;", "\\x07", "\\u202e", "\\x0d")
 #: The same attacks in their C1 forms, with a DEL for the carriage return. NTFS holds
@@ -49,10 +49,10 @@ _LIBRARY_C1 = "Lib\x9b2Jrary"
 _LIBRARY_C1_SHOWN = "Lib\\x9b2Jrary"
 _COLOR_ARTIST_C1 = "Red\x9b31mArtist\x9b0m"
 _LINK_ALBUM_C1 = "Link \x9d8;;example.invalid\x9chere\x9d8;;\x9c"
-_TURNED_ALBUM_C1 = "Turn‮ed\x7fBack"
+_TURNED_ALBUM_C1 = "Turn\u202eed\x7fBack"
 _SHOWN_C1 = ("\\x9b31m", "\\x9b", "\\x9d8;;", "\\x9c", "\\u202e", "\\x7f")
 #: Any character `spell_unsafe` escapes, but the newline that ends each printed line.
-_RAW = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f  ‪-‮]")
+_RAW = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e]")
 #: Whether this host's file system holds every C0-form name above.
 _HOLDS_C0 = all(
     sfx.album_fixtures.host_holds_name(name)

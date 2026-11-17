@@ -26,12 +26,12 @@ from lyrics_heard import (  # noqa: E402 - follows the bootstrap above
 from sy_text import tokenize  # noqa: E402 - follows the bootstrap above
 
 settings.register_profile(
-    "fuzz_gate_deterministic",
+    "deterministic",
     derandomize=True,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )
-settings.load_profile("fuzz_gate_deterministic")
+settings.load_profile("deterministic")
 
 #: An invented verse of 21 distinct word pairs, one line a pair or so.
 VERSE = (

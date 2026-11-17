@@ -18,12 +18,12 @@ import sy_lrc  # noqa: E402 - import follows the sys.path bootstrap above
 from sy_types import MACHINE_BY_LINE, Label  # noqa: E402 - follows the bootstrap
 
 settings.register_profile(
-    "fuzz_gate_deterministic",
+    "deterministic",
     derandomize=True,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )
-settings.load_profile("fuzz_gate_deterministic")
+settings.load_profile("deterministic")
 
 LABEL = Label("0.0.0", "1.1.1", "2.2.2")
 LINES = ("A gull on the railing", "[Chorus]")
