@@ -29,7 +29,9 @@ have (see "The Genius check").
 `album` beside this tool, under the same project root, with the project's
 dependencies, pinned under `[project].dependencies` in `../pyproject.toml`, installed: the
 sweep imports `album` and runs it, and its survey reads each track's lyrics frames
-with `mutagen`. Every prerequisite of `album` applies to each album a run visits, a
+with `mutagen`, bounded as `album` bounds it: a tag whose compressed frame inflates past
+`album`'s cap is an unreadable track (`album.md`, *What a write changes*). Every
+prerequisite of `album` applies to each album a run visits, a
 Genius key included when you want Genius asked. The library is a folder of `Artist/Album`
 folders.
 
@@ -151,9 +153,9 @@ cannot be listed is named on stderr and passed over. Only a library whose own fo
 be listed ends the sweep, with exit `2` and stderr saying so; an album the run cannot read is
 that album's alone (`could not run`, see "How a visit ends").
 
-An album reached through a link is dropped, by survey and run alike, and named on stderr: one
-whose artist folder or album folder is a symbolic link, or whose real location is not inside
-the library. `album` writes into each album it runs on, so a link would take those
+An album reached through a link (the first of "The two link rules", below) is dropped, by
+survey and run alike, and named on stderr. `album` writes into each album it runs on, so
+a link would take those
 writes out of the library. `album` does not refuse a link itself: it resolves the
 album folder it is given, so a linked album runs wherever the link leads. The sweep's own
 checks are the only guard, for a linked album folder and a linked artist folder alike,
@@ -206,6 +208,26 @@ frame is too large: over 65536 characters`), since either run judges the frame j
 asks the track again; it is counted by what it holds beside that frame, a sidecar it
 cannot read holding nothing. Without either option `album` ends such a track as its
 error, so it is counted unreadable.
+
+### The two link rules
+
+The sweep asks two different questions about links, and the rest of this document names
+them rather than restating them:
+
+1. **An album reached through a link** (`is_linked` in `src/sweep_survey.py`, the rule
+   its walk drops albums by): its album folder or its artist folder is a symbolic link,
+   or the album folder, resolved with every link on the way followed, does not lie
+   inside the library. It asks about the whole path from `--library` down to the album,
+   and is asked of an album: by the survey and the run (again just before each visit),
+   the fix pass, accept, the silence pass, the draw, the paste walk and the hearing's
+   report.
+2. **A link or junction** (`album`'s `is_link_or_junction`, in
+   `../album/src/lyrics_run_folders.py`): this one name, looked at without following it,
+   is a symbolic link or, on Windows, a junction or other name surrogate. It asks about
+   one entry and is asked of what lies below an album: a track, a folder between the album
+   and a track such as a linked `Disc 2`, or a run folder. `album`'s walk skips such a
+   name, and its exact reach on Windows is *A read's link is narrower than the delete's,
+   on purpose* in `../album/album.md`.
 
 ## The survey
 
@@ -276,8 +298,7 @@ Then, for each album to visit in the walk's order, those put last after the rest
    or an open breaker (see "An owed album");
 2. pauses `--pause-seconds` when it ran an album since the last pause, so never before
    the first album, and never twice for an album dropped or passed over in between;
-3. drops the album, unrun, if it is now reached through a link (see "Which albums are
-   visited");
+3. drops the album, unrun, if it is now reached through a link (see "The two link rules");
 4. runs `<interpreter> <path>/album.py --album <album> --mode run`, the interpreter being
    the one running the sweep, adding `--lang`, `--offline`, `--refetch-untimed`,
    `--refetch-implausible` and each
@@ -800,10 +821,10 @@ Anything else is exit `2`, nothing opened.
 
 **Each row**, in the list's order, is passed over with a one-line reason, never opened,
 when its URL is not https on a Genius host, its track is not in an `Artist/Album` folder
-of `--library`, that artist or album folder is reached through a link (`album` resolves
-the folder it is given, so it would write outside the library), the track is a link
-itself or sits under a linked folder below the album, such as a linked `Disc 2` (`album`'s
-walk skips either, so it would refuse the track once the lyrics were copied), or
+of `--library`, its album is reached through a link (`album` resolves the folder it is
+given, so it would write outside the library), the track or a folder between it and the
+album is a link or junction (`album`'s walk skips either, so it would refuse the track
+once the lyrics were copied; both rules are "The two link rules"), or
 `album --mode paste` would refuse it: no record in `--heard-dir`, or a text no longer the
 one its record was judged against, under `--lang`. A row whose folders or files cannot be
 looked at is passed over too, with the error. A track already pasted holds the
@@ -1443,10 +1464,9 @@ counted.
 
 **A strata row** must name a track in its album, directly or in a folder of it such as
 a multi-disc album's `Disc 1/`, with neither the track nor a folder between them a link
-or a junction, and both its path and its album lexically normal, as the draw writes them;
-the album is an `Artist/Album` folder under `--library` that neither is nor sits in a
-linked folder and resolves inside the library, since the report reads that album's
-files.
+or junction, and both its path and its album lexically normal, as the draw writes them;
+the album is an `Artist/Album` folder under `--library` not reached through a link (both
+rules are "The two link rules"), since the report reads that album's files.
 
 **With `--compare-model`**, each strata track heard by both models prints with its
 share and verdict under each, then how many rise from under `0.25` with `--model` to

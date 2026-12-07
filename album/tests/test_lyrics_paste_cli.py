@@ -206,7 +206,7 @@ class RefusedTest(PasteCase):
         self.paths[0].with_suffix(".txt").unlink()
         result = self.paste(HARBOR)
         self.assertEqual(result.code, pm.EXIT_REFUSED, result.stdout + result.stderr)
-        self.assertIn("its lyrics are not untimed only", result.stderr)
+        self.assertIn("it does not hold untimed lyrics alone", result.stderr)
 
     def test_a_transcript_too_short_to_judge_is_refused(self) -> None:
         self.hear(self.paths[0], LITTLE)

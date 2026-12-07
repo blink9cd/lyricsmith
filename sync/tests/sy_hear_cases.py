@@ -66,7 +66,7 @@ class RequestingChild:
         self.requests: list[rq.Request] = []
 
     def __call__(
-        self, argv: Sequence[str], *, timeout: float
+        self, argv: Sequence[str], *, timeout: float, memory_limit: int
     ) -> subprocess.CompletedProcess[str]:
         """Keep the request the argv names, then answer as the child would."""
         text = Path(argv[argv.index("--request") + 1]).read_text(encoding="utf-8")
@@ -74,7 +74,9 @@ class RequestingChild:
         reply = self.replies.pop(0) if self.replies else None
         if isinstance(reply, rq.HeardOnly):
             reply = rq.dump_reply(reply)
-        return fake_child(reply, self.code)(argv, timeout=timeout)
+        return fake_child(reply, self.code)(
+            argv, timeout=timeout, memory_limit=memory_limit
+        )
 
 
 class HearCliCase(sy_cases.IsolatedCase):

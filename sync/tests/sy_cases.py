@@ -164,7 +164,9 @@ def fake_child(
 ) -> at_engine.Runner:
     """A runner that writes *reply* where the argv says, as the child would, then exits *code*."""
 
-    def run(argv: Sequence[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
+    def run(
+        argv: Sequence[str], *, timeout: float, memory_limit: int
+    ) -> subprocess.CompletedProcess[str]:
         if raises is not None:
             raise raises
         if reply is not None:

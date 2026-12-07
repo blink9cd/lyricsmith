@@ -135,6 +135,6 @@ def taken_from(stored: StoredText, record: HeardRecord) -> Taken | str:
     """The track holding *stored* as a paste takes it, with its *record*; else why not."""
     reason = fix_skip_reason(stored, record)
     if reason is not None or stored.lyrics is None:
-        # A track holding no text has a reason too: its lyrics are not untimed only.
+        # A track holding no text has a reason too: it does not hold untimed lyrics alone.
         return reason or SKIP_NOT_UNTIMED
     return Taken(record, stored.lyrics)

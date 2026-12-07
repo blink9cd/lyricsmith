@@ -20,6 +20,7 @@ from pathlib import Path
 import lyrics_located  # noqa: F401 - puts the shared libraries on sys.path
 
 import bounded_run
+import lyricsmith_project
 from lyrics_config import GENIUS_TOKEN_ENV
 
 #: The executable looked up on PATH.
@@ -32,6 +33,14 @@ FLOOR_DBFS = -120.0
 #: One measurement's bound: a 60-minute 320 kbps MP3 decoded in under 3 s on the build
 #: machine on 2026-10-21, so this is a wide margin for a slow disk, not a tight fit.
 SILENCE_TIMEOUT_S = 60.0
+#: The memory ffmpeg's process tree may use: far over what it needs, so only a runaway
+#: trips it. Measured on ffmpeg 9.0 over a 300 s 192 kbps MP3: 5 MiB plainly and 26 MiB
+#: under guard malloc, which stress campaigns run it under at a page or more per
+#: allocation.
+SILENCE_MEMORY_LIMIT = 1 << 30
+#: Only the audio demuxers ffmpeg may open a track with: probed freely, a disguised .mp3
+#: holding an ffconcat or HLS playlist would open the files that playlist names.
+SILENCE_FORMAT_WHITELIST = "mp3,wav"
 
 _MAX_VOLUME = re.compile(r"max_volume:\s*(\S+)\s*dB")
 _NEG_INF = "-inf"
@@ -67,9 +76,17 @@ def check_label(ffmpeg: str | None) -> str:
 
 
 def volumedetect_argv(ffmpeg: str, track: Path) -> list[str]:
-    """The argument list measuring *track*'s first audio stream, writing nothing."""
+    """The argument list measuring *track*'s first audio stream, writing nothing.
+
+    Only the ``file`` protocol and the audio demuxers in `SILENCE_FORMAT_WHITELIST` are
+    allowed, and *track* is prefixed with ``file:``, so a disguised track holding an
+    ffconcat or HLS playlist is refused rather than probing or opening other files.
+    """
     return [
-        ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-i", str(track),
+        ffmpeg, "-nostdin", "-hide_banner", "-nostats",
+        "-protocol_whitelist", "file",
+        "-format_whitelist", SILENCE_FORMAT_WHITELIST,
+        "-i", f"file:{track}",
         "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-",
     ]  # fmt: skip
 
@@ -101,7 +118,8 @@ def is_silent(peak: Peak) -> bool:
 def measure_level(track: Path, ffmpeg: str, *, run: Runner | None = None) -> Level:
     """*track*'s whole-track peak, or why it could not be measured. Never raises.
 
-    *run* is the process seam; None means the real one, bounded by bounded_run.
+    *run* is the process seam; None means the real one, bounded in time and memory by
+    bounded_run.
     """
     try:
         done = (run or _real_run)(volumedetect_argv(ffmpeg, track), SILENCE_TIMEOUT_S)
@@ -109,6 +127,10 @@ def measure_level(track: Path, ffmpeg: str, *, run: Runner | None = None) -> Lev
         return MeasureFailed("timed out")
     except OSError:
         return MeasureFailed("ffmpeg did not start")
+    except bounded_run.MemoryLimitExceeded:
+        return MeasureFailed("ffmpeg passed its memory bound")
+    except bounded_run.MemoryWatchFailed:
+        return MeasureFailed("ffmpeg was stopped: its memory could not be watched")
     if done.returncode != 0:
         return MeasureFailed(f"ffmpeg exit {done.returncode}")
     peak = parse_peak(done.stderr)
@@ -124,13 +146,14 @@ def child_environ(environ: Mapping[str, str]) -> dict[str, str]:
     return {name: value for name, value in environ.items() if name != GENIUS_TOKEN_ENV}
 
 
-# The real-process IO seam, excluded from unit coverage: the live suite runs it.
-def _real_run(  # pragma: no cover
-    argv: list[str], timeout: float
-) -> subprocess.CompletedProcess[str]:
-    """Run *argv* bounded by *timeout*, killing its whole tree on expiry (bounded_run).
+def _real_run(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    """Run *argv* bounded by *timeout* and `SILENCE_MEMORY_LIMIT` (bounded_run).
 
-    The child gets this process's environment less the Genius key (`child_environ`).
+    Past either, bounded_run kills the whole tree. The child gets this process's
+    environment less the Genius key (`child_environ`). Where bounded_run cannot
+    enforce a memory bound (Windows, for now) it gets none, and the run is bounded in
+    time only (`lyricsmith_project.enforced_memory_limit`).
     """
     env = child_environ(os.environ)
-    return bounded_run.run_bounded(argv, timeout=timeout, env=env)
+    memory = lyricsmith_project.enforced_memory_limit(SILENCE_MEMORY_LIMIT)
+    return bounded_run.run_bounded(argv, timeout=timeout, env=env, memory_limit=memory)

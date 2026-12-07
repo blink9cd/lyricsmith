@@ -40,7 +40,9 @@ WRONG_SONG = (
 def whisper_hears(text: str) -> Callable[..., subprocess.CompletedProcess[str]]:
     """A whisper-cli stand-in that writes *text* as its transcript and exits 0."""
 
-    def run(argv: Sequence[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
+    def run(
+        argv: Sequence[str], *, timeout: float, memory_limit: int
+    ) -> subprocess.CompletedProcess[str]:
         out = Path(argv[argv.index("-of") + 1])
         out.with_suffix(".txt").write_text(text, encoding="utf-8", newline="\n")
         return subprocess.CompletedProcess(list(argv), 0, "", "")

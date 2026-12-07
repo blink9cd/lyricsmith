@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import random
 import socket
-import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -40,6 +39,7 @@ lyricsmith_project.add_shared_libraries(exit_on_failure=__name__ == "__main__")
 
 import sy_located  # noqa: E402, F401 - puts the transcribe tool's modules on sys.path
 import at_engine  # noqa: E402 - follows the sys.path insert above
+import bounded_run  # noqa: E402 - follows the sys.path insert above
 import stdio_utf8  # noqa: E402 - follows the sys.path insert above
 from sy_breaks import (  # noqa: E402 - follows the sys.path insert above
     FrameRange,
@@ -82,6 +82,12 @@ WINDOW_SAMPLES: Final = 20 * MODEL_RATE
 MIN_WINDOW_SAMPLES: Final = 400
 #: Decoding even a long track takes seconds; this bounds a stuck ffmpeg.
 DECODE_TIMEOUT_S: Final = 300
+#: The memory ffmpeg's process tree may use while decoding: far over what it needs, so
+#: only a runaway trips it. The decoded samples it writes are this process's memory, not
+#: ffmpeg's. Measured on ffmpeg 9.0 decoding a 300 s 192 kbps MP3: 4 MiB plainly and
+#: 25 MiB under guard malloc, which stress campaigns run it under at a page or more per
+#: allocation.
+DECODE_MEMORY_LIMIT: Final = 1 << 30
 #: ffmpeg's error lines a failed decode's message keeps. The parent shows the last five
 #: lines of this process's error output, one of them the exception's own first line, and
 #: a whitelist refusal takes four: its reason, then three lines on the failed open.
@@ -174,31 +180,41 @@ class DecodeError(RuntimeError):
 def decoded_bytes(audio: Path) -> bytes:
     """*audio* decoded by ffmpeg to raw stereo float samples at `MIX_RATE`.
 
-    A failure raises `DecodeError` carrying ffmpeg's last error lines, so the operator
-    reads ffmpeg's reason (``Format not on whitelist``, a corrupt frame) and not only
-    an exit code.
+    Bounded in time and memory by bounded_run, which kills ffmpeg past either. A failure
+    raises `DecodeError` carrying ffmpeg's last error lines, so the operator reads
+    ffmpeg's reason (``Format not on whitelist``, a corrupt frame) and not only an exit
+    code; a run past its memory bound says so. A timeout raises
+    subprocess.TimeoutExpired, which the parent's own bound reports. Where bounded_run
+    cannot enforce a memory bound (Windows, for now) the decode is bounded in time only
+    (`lyricsmith_project.enforced_memory_limit`).
     """
+    memory = lyricsmith_project.enforced_memory_limit(DECODE_MEMORY_LIMIT)
     try:
-        # reliability: ignore[RL005] ffmpeg starts no child to hold the pipes open
-        done = subprocess.run(
-            decode_argv(audio),
-            capture_output=True,
-            check=True,
-            timeout=DECODE_TIMEOUT_S,
+        done = bounded_run.run_bounded_bytes(
+            decode_argv(audio), timeout=DECODE_TIMEOUT_S, memory_limit=memory
         )
-    except subprocess.CalledProcessError as failed:
-        raise DecodeError(_failure_message(failed)) from None
+    except bounded_run.MemoryLimitExceeded as over:
+        bound = f"{over.limit / at_engine.GIB:.3g} GiB"
+        raise DecodeError(
+            f"ffmpeg passed its memory bound of {bound} decoding the track"
+        ) from None
+    except bounded_run.MemoryWatchFailed:
+        raise DecodeError(
+            "ffmpeg was stopped decoding the track: its memory could not be watched"
+        ) from None
+    if done.returncode != 0:
+        raise DecodeError(_failure_message(done.returncode, done.stderr))
     return done.stdout
 
 
-def _failure_message(failed: subprocess.CalledProcessError) -> str:
+def _failure_message(returncode: int, stderr: bytes) -> str:
     """The exit code ffmpeg gave, then its last `FFMPEG_ERROR_LINES` error lines."""
-    text = (failed.stderr or b"").decode("utf-8", errors="replace")
+    text = stderr.decode("utf-8", errors="replace")
     lines = [line for line in text.splitlines() if line.strip()]
     if not lines:
-        return f"ffmpeg exit {failed.returncode} decoding the track, no error output"
+        return f"ffmpeg exit {returncode} decoding the track, no error output"
     tail = "\n".join(lines[-FFMPEG_ERROR_LINES:])
-    return f"ffmpeg exit {failed.returncode} decoding the track:\n{tail}"
+    return f"ffmpeg exit {returncode} decoding the track:\n{tail}"
 
 
 def _decode(

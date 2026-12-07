@@ -1,5 +1,9 @@
 """The project's own manifest, read once for every tool: its version and its libraries.
 
+It also holds the one platform fact every tool's bounded runs share, because it is the one
+module each tool reaches first: where the shared ``bounded_run`` library cannot enforce a
+memory bound, `enforced_memory_limit` hands it none.
+
 Every entry file reaches this module at one fixed place, its own folder directly under
 the project root, by putting that folder first on ``sys.path`` from the entry file's
 own location (a single ``parents`` index, never a walk), so no same-named module can
@@ -52,6 +56,20 @@ EXIT_CANNOT_LOCATE: Final = 2
 _LIBRARY: Final = "shared library"
 _SIBLING: Final = "sibling tool module"
 _SIBLING_HOME: Final = "its tool's fixed folder under the project root"
+#: Where bounded_run refuses ``memory_limit=`` before it starts anything: it cannot yet
+#: read a process tree's memory there (bounded_run.md's platform table).
+UNBOUNDED_MEMORY_PLATFORMS: Final = frozenset({"win32"})
+
+
+def enforced_memory_limit(limit: int, *, platform: str | None = None) -> int | None:
+    """*limit* where bounded_run enforces a memory bound, else None (no bound at all).
+
+    *platform* is ``sys.platform`` when None, read at the call. Every tool passes its
+    bound through this, so a run on Windows goes on bounded in time only, as before the
+    bound existed, rather than failing before its child starts.
+    """
+    running = sys.platform if platform is None else platform
+    return None if running in UNBOUNDED_MEMORY_PLATFORMS else limit
 
 
 class SharedLibraryError(ImportError):

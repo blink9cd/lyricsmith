@@ -34,10 +34,11 @@ _MIN_GROUPED_TESTS_BY_FILE = {
     "test_sy_summary.py": 20,
     "test_sy_models.py": 4,
     "test_sy_request.py": 20,
-    "test_sy_child.py": 29,
-    "test_sy_whisper.py": 10,
+    "test_sy_child.py": 22,
+    "test_sy_child_decode.py": 10,
+    "test_sy_whisper.py": 11,
     "test_sy_child_torch.py": 5,
-    "test_sy_engine.py": 11,
+    "test_sy_engine.py": 19,
     "test_sy_embed.py": 22,
     "test_sy_track.py": 23,
     # Its unreadable-folder test moved to test_sy_entries.py, with its twin.
@@ -61,6 +62,7 @@ _MIN_GROUPED_TESTS_BY_FILE = {
     "test_sy_hear_plan.py": 22,
     "test_sy_hear_cli.py": 31,
     "test_sy_hear_live.py": 1,
+    "test_sy_inflate.py": 3,
 }
 
 

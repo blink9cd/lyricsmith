@@ -20,7 +20,7 @@ the library somewhere outside the repository:
 
 ```bash
 TOOLS="$PWD"  # run from this project's root folder
-cd "$(mktemp -d)" || return
+cd "$(mktemp -d "${TMPDIR:-/tmp}/sweep.XXXXXX")" || return
 python "$TOOLS/album/samples/build_sample_album.py" \
   --out "library/The Invented Quartet/Sample Album"
 mkdir -p "library/The Invented Quartet/Second Album" \

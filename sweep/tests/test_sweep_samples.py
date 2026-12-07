@@ -67,7 +67,7 @@ _UNDO_PREFIX = ("python", "$TOOLS/album/album.py")
 
 BUILD = """\
 TOOLS="$PWD"  # run from this project's root folder
-cd "$(mktemp -d)" || return
+cd "$(mktemp -d "${TMPDIR:-/tmp}/sweep.XXXXXX")" || return
 python "$TOOLS/album/samples/build_sample_album.py" \\
   --out "library/The Invented Quartet/Sample Album"
 mkdir -p "library/The Invented Quartet/Second Album" \\
@@ -262,8 +262,8 @@ class SampleSweepTest(sf.IsolatedCase):
         self.work, tools = self.tmp / "work", self.tmp / "bin"
         tools.mkdir()
         # The block's bare `python` must be this interpreter, which has the lyrics
-        # extra, and its `mktemp -d` must make a folder inside this test's own: not
-        # every mktemp heeds TMPDIR.
+        # extra, and its `mktemp -d` must make the one folder this test then works
+        # from, so a stand-in makes it at a known path inside this test's own.
         _write_script(tools / "python", f'exec {shlex.quote(sys.executable)} "$@"')
         work = shlex.quote(str(self.work))
         _write_script(tools / "mktemp", f"mkdir {work} && echo {work}")

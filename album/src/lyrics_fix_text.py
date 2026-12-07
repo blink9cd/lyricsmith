@@ -60,7 +60,7 @@ from lyrics_provenance import SourceRecords
 from lyrics_stages import Stages
 
 #: Why a track with a record is left alone.
-SKIP_NOT_UNTIMED = "its lyrics are not untimed only"
+SKIP_NOT_UNTIMED = "it does not hold untimed lyrics alone"
 SKIP_CHANGED = "its text changed since it was heard"
 SKIP_LITTLE = "too little heard to judge"
 SKIP_SUNG = "the transcript sings its text"

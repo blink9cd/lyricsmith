@@ -9,6 +9,7 @@ title, URL and path is invented.
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 import sys
 import threading
@@ -29,8 +30,10 @@ _HEADER = "\t".join(gl.HAS_IT_COLUMNS) + "\n"
 #: The longest a hung fake pipe waits for its kill, so a missed kill fails, never hangs.
 _HANG_S = 5.0
 #: Where the tests say each tool was found.
-_PBPASTE, _OPEN = "/invented/bin/pbpaste", "/invented/bin/open"
-_ROW = "/library/Invented Artist/Lanterns/01 Harbor.mp3\thttps://genius.com/x\tHarbor\tInvented Artist\n"
+_PBPASTE = os.path.abspath("/invented/bin/pbpaste")
+_OPEN = os.path.abspath("/invented/bin/open")
+_TRACK = os.path.abspath("/library/Invented Artist/Lanterns/01 Harbor.mp3")
+_ROW = f"{_TRACK}\thttps://genius.com/x\tHarbor\tInvented Artist\n"
 
 
 class ReadHasItTest(sf.IsolatedCase):
@@ -47,7 +50,7 @@ class ReadHasItTest(sf.IsolatedCase):
         self.assertEqual(
             row,
             gl.HasItRow(
-                Path("/library/Invented Artist/Lanterns/01 Harbor.mp3"),
+                Path(_TRACK),
                 "https://genius.com/x",
                 "Harbor",
                 "Invented Artist",
@@ -62,8 +65,10 @@ class ReadHasItTest(sf.IsolatedCase):
             "empty": b"",
             "wrong header": b"track\turl\n" + _ROW.encode(),
             "no last linefeed": (_HEADER + _ROW).encode()[:-1],
-            "three fields": (_HEADER + "/a.mp3\thttps://genius.com/x\tA\n").encode(),
-            "relative track": (_HEADER + _ROW.lstrip("/")).encode(),
+            "three fields": (_HEADER + f"{_TRACK}\thttps://genius.com/x\tA\n").encode(),
+            "relative track": (
+                _HEADER + "library/01 Harbor.mp3\thttps://genius.com/x\tH\tA\n"
+            ).encode(),
             "empty track": (_HEADER + "\thttps://genius.com/x\tA\tB\n").encode(),
             "not UTF-8": _HEADER.encode() + b"/caf\xe9.mp3\tu\tt\ta\n",
         }

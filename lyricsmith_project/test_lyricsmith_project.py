@@ -410,5 +410,23 @@ class ManifestTest(unittest.TestCase):
         )
 
 
+class MemoryBoundTest(unittest.TestCase):
+    """A memory bound is handed to bounded_run only where it can enforce one."""
+
+    def test_a_bound_is_kept_where_bounded_run_enforces_it(self) -> None:
+        for platform in ("darwin", "linux"):
+            with self.subTest(platform=platform):
+                self.assertEqual(
+                    lp.enforced_memory_limit(1 << 30, platform=platform), 1 << 30
+                )
+
+    def test_windows_gets_no_bound_until_bounded_run_has_one(self) -> None:
+        self.assertIsNone(lp.enforced_memory_limit(1 << 30, platform="win32"))
+
+    def test_the_running_platform_decides_by_default(self) -> None:
+        expected = None if sys.platform == "win32" else 7
+        self.assertEqual(lp.enforced_memory_limit(7), expected)
+
+
 if __name__ == "__main__":  # pragma: no cover - the suite's own entry point
     unittest.main()

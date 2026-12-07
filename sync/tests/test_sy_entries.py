@@ -62,10 +62,10 @@ class EntriesTest(sy_cases.IsolatedCase):
         child = fake_child(reply_for(LINES))
 
         def run(
-            argv: Sequence[str], *, timeout: float
+            argv: Sequence[str], *, timeout: float, memory_limit: int
         ) -> subprocess.CompletedProcess[str]:
             self.children.append(list(argv))
-            return child(argv, timeout=timeout)
+            return child(argv, timeout=timeout, memory_limit=memory_limit)
 
         def embed(argv: Sequence[str], timeout: float) -> ChildResult:
             self.embeds.append(list(argv))

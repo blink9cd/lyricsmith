@@ -47,10 +47,12 @@ def requesting(requests: list[rq.Request], reply: str) -> Runner:
     """A fake child answering *reply* that adds each request it is handed to *requests*."""
     child = fake_child(reply)
 
-    def run(argv: Sequence[str], *, timeout: float) -> CompletedProcess[str]:
+    def run(
+        argv: Sequence[str], *, timeout: float, memory_limit: int
+    ) -> CompletedProcess[str]:
         text = Path(argv[argv.index("--request") + 1]).read_text(encoding="utf-8")
         requests.append(rq.load_request(text))
-        return child(argv, timeout=timeout)
+        return child(argv, timeout=timeout, memory_limit=memory_limit)
 
     return run
 

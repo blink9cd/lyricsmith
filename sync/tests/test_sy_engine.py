@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -12,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import sy_cases  # noqa: E402 - puts the tool, src/ and album's fixtures on the path
 import sy_engine  # noqa: E402 - import follows the sys.path bootstrap above
+from at_models import LARGE_MODEL_NAME, WHISPER_MODEL_NAME  # noqa: E402 - same
+from bounded_run import MemoryLimitExceeded, MemoryWatchFailed  # noqa: E402 - same
 import sy_request as rq  # noqa: E402 - import follows the sys.path bootstrap above
 from sy_cases import fake_child  # noqa: E402 - import follows the sys.path bootstrap above
 from sy_types import MAX_TRACK_S  # noqa: E402 - import follows the sys.path bootstrap above
@@ -81,6 +85,94 @@ class EngineTest(sy_cases.IsolatedCase):
     def test_the_timeout_never_trusts_a_length_past_the_longest_track(self) -> None:
         self.assertEqual(sy_engine.child_timeout(1e9), 120.0 + 2.5 * MAX_TRACK_S)
         self.assertEqual(MAX_TRACK_S, 3600)
+
+    def test_the_child_is_bounded_in_memory_by_its_length_and_model(self) -> None:
+        limits: list[int] = []
+        child = fake_child(None, code=1)
+
+        def recording(
+            argv: Sequence[str], *, timeout: float, memory_limit: int
+        ) -> subprocess.CompletedProcess[str]:
+            limits.append(memory_limit)
+            return child(argv, timeout=timeout, memory_limit=memory_limit)
+
+        large = dataclasses.replace(REQUEST, whisper_model=LARGE_MODEL_NAME)
+        sy_engine.align(REQUEST, self.tmp, recording, 100.0)
+        sy_engine.hear(large, self.tmp, recording, None)
+        self.assertEqual(
+            limits,
+            [
+                sy_engine.child_memory_limit(100.0),
+                sy_engine.child_memory_limit(None, model=LARGE_MODEL_NAME),
+            ],
+        )
+
+    def test_the_memory_bound_grows_with_the_length_up_to_the_longest_track(
+        self,
+    ) -> None:
+        def bound(seconds: float | None, model: str = WHISPER_MODEL_NAME) -> int:
+            # A machine roomy enough that the share of its memory never holds the bound.
+            return sy_engine.child_memory_limit(seconds, model=model, physical=1 << 50)
+
+        self.assertLess(bound(30.0), bound(300.0))
+        self.assertEqual(bound(None), bound(float(MAX_TRACK_S)))
+        self.assertEqual(bound(1e9), bound(float(MAX_TRACK_S)))
+        self.assertGreater(bound(30.0, model=LARGE_MODEL_NAME), bound(30.0))
+        self.assertIsInstance(bound(12.3), int)
+
+    def test_the_bound_is_held_to_a_share_of_the_machines_memory(self) -> None:
+        bound = sy_engine.child_memory_limit
+        formula = bound(300.0, physical=1 << 50)
+        roomy = int(formula / sy_engine.CAP_FRACTION) + 1
+        self.assertEqual(bound(300.0, physical=roomy), formula)
+        small = 4 << 30
+        self.assertEqual(
+            bound(300.0, physical=small), int(small * sy_engine.CAP_FRACTION)
+        )
+        self.assertEqual(sy_engine.CAP_FRACTION, 0.75)
+
+    def test_an_unknown_machine_memory_leaves_the_formula(self) -> None:
+        with mock.patch.object(sy_engine, "physical_memory", return_value=None):
+            self.assertEqual(
+                sy_engine.child_memory_limit(300.0),
+                sy_engine.child_memory_limit(300.0, physical=1 << 50),
+            )
+
+    def test_the_machine_memory_is_read_when_none_is_given(self) -> None:
+        with mock.patch.object(sy_engine, "physical_memory", return_value=4 << 30):
+            self.assertEqual(sy_engine.child_memory_limit(300.0), 3 << 30)
+
+    def test_physical_memory_is_pages_times_page_size(self) -> None:
+        sizes = {"SC_PAGE_SIZE": 16384, "SC_PHYS_PAGES": 1000}
+        self.assertEqual(sy_engine.physical_memory(sizes.__getitem__), 16384000)
+
+    def test_physical_memory_is_unknown_without_sysconf_or_an_answer(self) -> None:
+        def refuses(name: str) -> int:
+            raise ValueError(name)
+
+        def unanswered(name: str) -> int:
+            return -1
+
+        self.assertIsNone(sy_engine.physical_memory(None))
+        self.assertIsNone(sy_engine.physical_memory(refuses))
+        self.assertIsNone(sy_engine.physical_memory(unanswered))
+
+    def test_a_child_past_its_memory_bound_is_said(self) -> None:
+        cases = (
+            (
+                MemoryLimitExceeded(["x"], 3 << 30, 4 << 30),
+                "passed its memory bound of 3 GiB",
+            ),
+            (MemoryWatchFailed(["x"], 3 << 30), "its memory could not be watched"),
+        )
+        for error, words in cases:
+            with self.subTest(words=words):
+                aligned = sy_engine.align(
+                    REQUEST, self.tmp, fake_child(None, raises=error), 1.0
+                )
+                self.assertIsNone(aligned.reply)
+                self.assertEqual(len(aligned.detail), 1)
+                self.assertIn(words, aligned.detail[0])
 
     def test_the_argv_runs_the_child_with_this_interpreter(self) -> None:
         argv = sy_engine.child_argv(self.tmp)

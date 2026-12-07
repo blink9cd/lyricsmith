@@ -36,8 +36,6 @@ from sy_text import NO_LINE  # noqa: E402 - import follows the sys.path bootstra
 REFUSAL = "never uses the network"
 #: A documentation address and name: refused before any packet could leave.
 ADDRESS = ("192.0.2.1", 80)
-#: ffmpeg's demuxers that open other files a track's bytes name, which none may reach.
-PLAYLIST_DEMUXERS = ("concat", "hls", "dash", "image2", "image2pipe", "imf")
 #: Each socket entry point the refusal replaces, which every test that runs it restores.
 SOCKET_ENTRY_POINTS: tuple[tuple[object, str], ...] = (
     (socket.socket, "connect"),
@@ -54,10 +52,6 @@ FRAMES, SECONDS = 5, 0.1
 BREAK_TRACK_FRAMES = 40
 QUIET_FRAMES = range(20, 35)
 TRIMMED_BREAK = ((22, 33),)
-#: A track's folder and the track, absolute on the host as the walk names them: a
-#: decode refuses a track that is not.
-MUSIC = sy_cases.host_absolute("/music")
-TRACK = MUSIC / "a.mp3"
 #: Two lines of one letter each, the second sung at frame 2.
 TWO_LINES = rq.Request(
     Path("/music/a.mp3"),
@@ -142,7 +136,9 @@ NAMES_LEFT = ["reply.json", "request.json"]
 def whisper_hears(text: str) -> Callable[..., subprocess.CompletedProcess[str]]:
     """A whisper-cli stand-in that writes *text* as its transcript and exits 0."""
 
-    def run(argv: Sequence[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
+    def run(
+        argv: Sequence[str], *, timeout: float, memory_limit: int
+    ) -> subprocess.CompletedProcess[str]:
         out = Path(argv[argv.index("-of") + 1])
         out.with_suffix(".txt").write_text(text, encoding="utf-8", newline="\n")
         return subprocess.CompletedProcess(list(argv), 0, "", "")
@@ -222,61 +218,6 @@ class ChildTest(sy_cases.IsolatedCase):
             with left, right:
                 with self.assertRaisesRegex(OSError, REFUSAL):
                     left.sendmsg([b"x"])
-
-    def test_ffmpeg_reads_the_track_as_a_file_and_nothing_else(self) -> None:
-        audio = MUSIC / "http:x.mp3"
-        argv = sy_child.decode_argv(audio)
-        source = argv.index("-i")
-        self.assertEqual(argv[source + 1], f"file:{audio}")
-        whitelist = argv.index("-protocol_whitelist")
-        self.assertEqual(argv[whitelist + 1], "file")
-        self.assertLess(whitelist, source)
-
-    def test_ffmpeg_opens_the_track_with_an_audio_demuxer_only(self) -> None:
-        argv = sy_child.decode_argv(TRACK)
-        whitelist = argv.index("-format_whitelist")
-        allowed = argv[whitelist + 1].split(",")
-        self.assertEqual(allowed, sorted(set(sy_child.DEMUXERS.values())))
-        self.assertLess(whitelist, argv.index("-i"))
-        for playlist in PLAYLIST_DEMUXERS:
-            with self.subTest(demuxer=playlist):
-                self.assertNotIn(playlist, allowed)
-
-    def test_ffmpeg_decodes_no_more_than_the_longest_track(self) -> None:
-        argv = sy_child.decode_argv(TRACK)
-        limit = argv.index("-t")
-        self.assertEqual(argv[limit + 1], str(sy_child.MAX_TRACK_S))
-        self.assertLess(limit, argv.index("-i"))
-
-    def test_a_relative_track_is_never_handed_to_ffmpeg(self) -> None:
-        for relative in ("pipe:0", "a.mp3"):
-            with self.subTest(audio=relative):
-                with self.assertRaisesRegex(ValueError, "absolute"):
-                    sy_child.decode_argv(Path(relative))
-
-    def test_a_decode_returns_ffmpegs_output(self) -> None:
-        audio = TRACK
-        done = subprocess.CompletedProcess(["ffmpeg"], 0, stdout=b"pcm", stderr=b"")
-        with mock.patch.object(sy_child.subprocess, "run", return_value=done) as run:
-            self.assertEqual(sy_child.decoded_bytes(audio), b"pcm")
-        self.assertEqual(run.call_args.args[0], sy_child.decode_argv(audio))
-
-    def test_a_failed_decode_names_ffmpegs_last_error_lines(self) -> None:
-        lines = [f"line {index}" for index in range(sy_child.FFMPEG_ERROR_LINES + 2)]
-        stderr = "\n\n".join(lines).encode("utf-8")
-        failed = subprocess.CalledProcessError(234, ["ffmpeg"], b"", stderr)
-        with mock.patch.object(sy_child.subprocess, "run", side_effect=failed):
-            with self.assertRaises(sy_child.DecodeError) as caught:
-                sy_child.decoded_bytes(TRACK)
-        first, *rest = str(caught.exception).splitlines()
-        self.assertIn("ffmpeg exit 234", first)
-        self.assertEqual(rest, lines[-sy_child.FFMPEG_ERROR_LINES :])
-
-    def test_a_failed_decode_with_no_error_output_says_so(self) -> None:
-        failed = subprocess.CalledProcessError(1, ["ffmpeg"], b"", b"")
-        with mock.patch.object(sy_child.subprocess, "run", side_effect=failed):
-            with self.assertRaisesRegex(sy_child.DecodeError, "no error output"):
-                sy_child.decoded_bytes(TRACK)
 
     def test_text_longer_than_the_frames_is_too_long_with_no_spans(self) -> None:
         reply = self.run_main((2, 3, 4, 5, 6, 7))

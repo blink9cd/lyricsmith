@@ -155,10 +155,16 @@ silent gap.
 
 **Timing, one track at a time, each in a child process.** PyTorch's calls take no timeout, so
 `src/sy_child.py` runs as its own process under the same interpreter, and the parent kills it
-at its bound. One track at a time keeps memory to about 3 GB, and the child returns all of it
-when it exits. The break check reads every stem htdemucs separates, not only the vocals, but
-separation already computed them all, and it keeps each only as a mono copy at 16 kHz: the
-stereo stems are freed before wav2vec2 loads, so the four copies held through scoring and
+at its bounds, in time and in memory. One track at a time keeps the child's process tree,
+`whisper-cli` included, to a measured 2.7 GiB on a 30-second track, 4.0 GiB on 5 minutes and
+5.0 GiB on 15, and the child returns all of it when it exits. Its memory bound grows with the
+track's length, held to three quarters of the machine's memory (*Fixed settings*), so only a
+runaway reaches it; past it the whole tree is killed and the track is an error, `the child
+passed its memory bound of <n> GiB`. On Windows the shared `bounded_run` library cannot yet
+enforce a memory bound (as its platform table says), so there the child, its `ffmpeg` decode
+and its `whisper-cli` are bounded in time only. The break check reads every stem htdemucs
+separates, not only the vocals, but separation already computed them all, and it keeps each
+only as a mono copy at 16 kHz: the stereo stems are freed before wav2vec2 loads, so the four copies held through scoring and
 alignment take less memory than the one stereo vocal stem held there before. The parent
 writes a request file (the track, its letters, each letter's line, the model folder,
 `whisper-cli` and the whisper model folder); the child writes a reply file, which the parent
@@ -228,7 +234,8 @@ them as lines with nothing to align.
 - **The track is too long.** A track whose tags claim more than an hour, the longest track
   timed, is `skip: track too long`, with its length, before any child starts: the child
   holds the whole decoded track in memory. A track whose length cannot be read is decoded
-  up to that hour.
+  up to that hour; that includes one whose tag holds a compressed frame past `album`'s
+  inflate cap (`album.md`, *What a write changes*), which is refused unread.
 - **The text is not sung.** Enough of the vocals heard to judge, and too few of the word
   pairs heard are the text's: `not sung: left untimed`, and no file. The row names the
   share and the pairs heard, and the footer says what to check. A planned outcome, like
@@ -557,9 +564,12 @@ Each is a named constant beside the code that uses it, with its reason:
 | Window | 20 s | wav2vec2's attention memory grows with the square of its input; a whole song in one pass does not fit in 16 GB |
 | Confidence floor | 0.15, the track's median line confidence | Tracks that aligned well scored medians of 0.27 to 0.68; one whose vocals the model could not follow scored 0.08 |
 | First-line flag | the first line's span over 2 times the track's median line span | Flagged the one bad first line on the reference tracks and one more, and no others |
-| Longest track | an hour, `MAX_TRACK_S` | The decoded track is held in memory, about 705 KB a second as 32-bit stereo and twice that while separating |
+| Longest track | an hour, `MAX_TRACK_S` | The decoded track is held in memory, about 353 KB a second as 32-bit stereo at 44.1 kHz, 1.2 GiB for an hour; separating grows the child's tree by a measured 1.7 MiB a second, which the child memory bound below covers |
 | Per-track bound | 60 s plus twice the track's length, then the `whisper-cli` bound on top, the length counted up to the longest track's, and the longest track's when it cannot be read | Timing ran at about 0.2 times the track's length; loading both models takes most of a minute; a tag's length is a claim a crafted header can inflate |
 | `whisper-cli` bound | 60 s plus half the track's decoded length with the turbo, or all of it with large-v3: `WHISPER_BASE_S` and the model's own factor in `WHISPER_PER_SECOND_BY_MODEL` | The turbo ran a median 7.8 s a track, about 0.036 of its length, model load included; on five test-library tracks at low load large-v3 took about 0.068 s a second of audio against the turbo's about 0.040 (paired ratios 1.3 to 2.5, median about 1.7), so its 1.0 keeps about the turbo's headroom |
+| Child memory bound | 5 GiB plus 4 MiB a second of the track, plus 3 GiB with large-v3, the length counted as the per-track bound counts it, and never more than three quarters of the machine's physical memory: `CHILD_MEMORY_BASE`, `CHILD_MEMORY_PER_SECOND`, `WHISPER_MODEL_EXTRA`, `CAP_FRACTION` | The child's tree, `whisper-cli` included, peaked at 2.7 GiB on a 30 s synthetic track, 4.0 GiB on 300 s and 5.0 GiB on 900 s with the turbo; the share a second is over twice the 1.7 MiB a second measured past 300 s; large-v3 needs 2.1 GiB more than the turbo. The formula is measured to 900 s only, and at an hour it reaches 19 GiB; the hold to the machine's memory keeps the bound one the machine can honor, rather than one that fires only after heavy swapping |
+| `ffmpeg` decode memory bound | 1 GiB, `DECODE_MEMORY_LIMIT` | The decode of a 300 s MP3 peaked at 4 MiB, 25 MiB under guard malloc; the samples it writes are the child's memory, not ffmpeg's |
+| `whisper-cli` memory bound | 8 GiB, the transcribe tool's `WHISPER_MEMORY_LIMIT` | The turbo peaked at 1.8 GiB, 3.5 GiB under guard malloc; large-v3 at 3.9 GiB, 5.6 GiB under guard malloc |
 | Hearing bound | 60 s plus the track's length, then the `whisper-cli` bound on top, `SEPARATE_PER_SECOND` | A hearing loads no wav2vec2 and aligns nothing; separation ran a median 59 s a track, about 0.27 of its length. Derived from those figures, not measured on its own |
 | Sung share | 0.25, `MIN_HEARD_SHARE` | Wrong texts scored at most 0.16 on about 190 test-library tracks, right ones at least 0.34 |
 | Fewest pairs judged | 20 distinct word pairs heard, `MIN_HEARD_PAIRS` | Under 20, a wrong text could score 0.5 by chance; about 1 track in 11 fell under it |

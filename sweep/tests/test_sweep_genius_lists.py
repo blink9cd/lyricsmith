@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import sys
 from pathlib import Path
 
@@ -26,7 +27,7 @@ import sweep_genius_check as gc  # noqa: E402 - import follows the sys.path inse
 import sweep_genius_judge as gj  # noqa: E402 - import follows the sys.path insert above
 import sweep_genius_lists as gl  # noqa: E402 - import follows the sys.path insert above
 
-_TRACK = "/library/Invented Artist/Lanterns/01.mp3"
+_TRACK = os.path.abspath("/library/Invented Artist/Lanterns/01.mp3")
 
 
 def _hit(**fields: object) -> lgs.SearchHit:

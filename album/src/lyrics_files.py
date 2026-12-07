@@ -29,6 +29,9 @@ in nearly the whole limit can still be backed up and written.
 
 `RECORD_ERRORS` is what a confirmed write raises when it cannot record something: an OS
 error, or a write that does not read back. Nothing here prints or takes the album lock.
+
+Importing it installs `lyrics_inflate`'s capped inflate in mutagen's ID3 frame module,
+since every mutagen reader opens its track here first.
 """
 
 from __future__ import annotations
@@ -42,8 +45,14 @@ import uuid
 from pathlib import Path, PureWindowsPath
 from typing import BinaryIO, Literal, cast
 
+import lyrics_inflate
 from lyrics_model import LyricsError, ReadBackError
 from lyrics_pinned import refuse_unless_pinned
+
+# Installed here, at import, because every module that reads a track through mutagen
+# opens it with `open_regular`: album's `lyrics_tags` (the sweep reads through it too)
+# and sync's `sy_engine`. So no reader can parse a tag before the bound is in place.
+lyrics_inflate.install()
 
 #: The mode a new file is created with, before the process umask narrows it, unless
 #: a write asks for another: a state file asks to be readable by its writer alone.

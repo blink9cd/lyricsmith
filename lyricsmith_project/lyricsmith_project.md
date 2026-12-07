@@ -104,6 +104,7 @@ read it here.
 | `exit_with(error)` | Prints *error* on stderr after the script's name, escaped, and exits `EXIT_CANNOT_LOCATE`: what `exit_on_failure` does. |
 | `EXIT_CANNOT_LOCATE` | `2`, the exit code of `exit_on_failure`. |
 | `SharedLibraryError` | The error every locator failure raises. |
+| `enforced_memory_limit(limit, *, platform=None)` | *limit*, or None on a platform in `UNBOUNDED_MEMORY_PLATFORMS` (`win32`), where the shared `bounded_run` refuses a memory bound (as its platform table says). Every tool hands its bound to `bounded_run` through this, so on Windows a run is bounded in time only. *platform* is `sys.platform` when None. |
 
 ## Tests
 

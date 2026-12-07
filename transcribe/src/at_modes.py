@@ -197,7 +197,7 @@ def _run_in_workdir(
             planned.audio,
             workdir,
         )
-        engine = at_engine.transcribe_one(argv, workdir, run=run)
+        engine = at_engine.transcribe_one(argv, workdir, run_bounded=run)
         if not engine.ok:
             return FileResult(planned.audio, Outcome.FAILED, engine.detail)
         at_place.place_pair(workdir, at_label.relabel(engine.lrc_text, label), planned)

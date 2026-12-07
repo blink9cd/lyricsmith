@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import unittest
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from unittest import mock
@@ -13,6 +14,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 import at_engine
+import bounded_run
 from tests._isolation import IsolatedCase
 
 settings.register_profile(
@@ -37,13 +39,15 @@ class FakeRunner:
         effect: Callable[[Sequence[str]], None] | None = None,
     ) -> None:
         self.calls: list[tuple[list[str], float]] = []
+        self.limits: list[int] = []
         self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
         self.error, self.effect = error, effect
 
     def __call__(
-        self, argv: Sequence[str], *, timeout: float
+        self, argv: Sequence[str], *, timeout: float, memory_limit: int
     ) -> subprocess.CompletedProcess[str]:
         self.calls.append((list(argv), timeout))
+        self.limits.append(memory_limit)
         if self.error is not None:
             raise self.error
         if self.effect is not None:
@@ -109,11 +113,29 @@ class EngineTest(IsolatedCase):
 
     def test_success_returns_the_lrc_text_and_passes_the_timeout(self) -> None:
         runner = FakeRunner(effect=writes("[by:whisper.cpp]\n[00:00.26] x\n"))
-        run = at_engine.transcribe_one(self.argv, self.workdir, run=runner)
+        run = at_engine.transcribe_one(self.argv, self.workdir, run_bounded=runner)
         self.assertTrue(run.ok)
         self.assertEqual(run.lrc_text, "[by:whisper.cpp]\n[00:00.26] x\n")
         self.assertEqual(runner.calls, [(self.argv, at_engine.ENGINE_TIMEOUT_SECONDS)])
         self.assertEqual(at_engine.ENGINE_TIMEOUT_SECONDS, 3 * 60 * 60)
+        self.assertEqual(runner.limits, [at_engine.WHISPER_MEMORY_LIMIT])
+
+    def test_a_run_past_its_memory_bound_fails_naming_the_bound(self) -> None:
+        over = bounded_run.MemoryLimitExceeded(
+            ["cli"], at_engine.WHISPER_MEMORY_LIMIT, 9 << 30, stderr="loading\n"
+        )
+        blind = bounded_run.MemoryWatchFailed(["cli"], at_engine.WHISPER_MEMORY_LIMIT)
+        cases = [
+            (over, ("whisper-cli passed its memory bound of 8 GiB", "loading")),
+            (blind, ("whisper-cli was stopped: its memory could not be watched",)),
+        ]
+        for error, detail in cases:
+            with self.subTest(detail=detail[0]):
+                runner = FakeRunner(error=error)
+                run = at_engine.transcribe_one(
+                    self.argv, self.workdir, run_bounded=runner
+                )
+                self.assertEqual((run.ok, run.detail), (False, detail))
 
     def test_failures(self) -> None:
         cases = [
@@ -141,7 +163,9 @@ class EngineTest(IsolatedCase):
         ]
         for runner, detail in cases:
             with self.subTest(detail=detail[0]):
-                run = at_engine.transcribe_one(self.argv, self.workdir, run=runner)
+                run = at_engine.transcribe_one(
+                    self.argv, self.workdir, run_bounded=runner
+                )
                 self.assertFalse(run.ok)
                 self.assertEqual(run.detail, detail)
                 for leftover in self.workdir.iterdir():
@@ -167,7 +191,7 @@ class EngineTest(IsolatedCase):
         for runner, detail in cases:
             with self.subTest(detail=detail[0]):
                 run = at_engine.transcribe_one(
-                    self.argv, self.workdir, run=runner, timeout=5
+                    self.argv, self.workdir, run_bounded=runner, timeout=5
                 )
                 self.assertEqual(run.detail, detail)
 
@@ -199,6 +223,7 @@ class EngineTest(IsolatedCase):
                 runner.calls,
                 [(["cli", "--version"], at_engine.VERSION_TIMEOUT_SECONDS)],
             )
+            self.assertEqual(runner.limits, [at_engine.VERSION_MEMORY_LIMIT])
 
     def test_read_engine_version_failures_give_none(self) -> None:
         for runner in (
@@ -206,13 +231,43 @@ class EngineTest(IsolatedCase):
             FakeRunner(stdout="no version here\n"),
             FakeRunner(error=subprocess.TimeoutExpired("cli", 30)),
             FakeRunner(error=PermissionError(13, "denied")),
+            FakeRunner(error=bounded_run.MemoryLimitExceeded(["cli"], 1, 2)),
+            FakeRunner(error=bounded_run.MemoryWatchFailed(["cli"], 1)),
         ):
             self.assertIsNone(at_engine.read_engine_version(Path("cli"), run=runner))
 
     def test_run_bounded_kills_a_real_process_at_its_timeout(self) -> None:
         with self.assertRaises(subprocess.TimeoutExpired):
             at_engine.run_bounded(
-                [sys.executable, "-c", "import time; time.sleep(60)"], timeout=1
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                timeout=1,
+                memory_limit=at_engine.VERSION_MEMORY_LIMIT,
+            )
+
+    def test_run_bounded_hands_no_bound_where_none_can_be_enforced(self) -> None:
+        done = subprocess.CompletedProcess(["cli"], 0, "", "")
+        with (
+            mock.patch.object(
+                at_engine.lyricsmith_project, "enforced_memory_limit", return_value=None
+            ) as enforced,
+            mock.patch.object(
+                at_engine.bounded_run, "run_bounded", return_value=done
+            ) as run,
+        ):
+            at_engine.run_bounded(["cli"], timeout=1, memory_limit=5 << 30)
+        enforced.assert_called_once_with(5 << 30)
+        self.assertIsNone(run.call_args.kwargs["memory_limit"])
+
+    @unittest.skipIf(
+        sys.platform == "win32",
+        "bounded_run enforces no memory bound on Windows yet (bounded_run's platform table)",
+    )
+    def test_run_bounded_kills_a_real_process_past_its_memory_bound(self) -> None:
+        # 256 MiB held by a child bounded at 64 MiB: the watchdog kills it.
+        hog = "import time; b = bytearray(256 << 20); time.sleep(60)"
+        with self.assertRaises(bounded_run.MemoryLimitExceeded):
+            at_engine.run_bounded(
+                [sys.executable, "-c", hog], timeout=30, memory_limit=64 << 20
             )
 
     def test_run_bounded_decodes_both_streams(self) -> None:
@@ -223,6 +278,7 @@ class EngineTest(IsolatedCase):
                 "import sys; print('out'); print('err', file=sys.stderr)",
             ],
             timeout=30,
+            memory_limit=at_engine.VERSION_MEMORY_LIMIT,
         )
         self.assertEqual(
             (done.returncode, done.stdout.strip(), done.stderr.strip()),
@@ -255,5 +311,6 @@ class ChildEnvironmentTest(IsolatedCase):
                     name,
                 ],
                 timeout=30,
+                memory_limit=at_engine.VERSION_MEMORY_LIMIT,
             )
         self.assertEqual(done.stdout.split(), ["kept", "None"])

@@ -64,11 +64,11 @@ class RequestingChild:
         self.child = fake_child(reply)
 
     def __call__(
-        self, argv: Sequence[str], *, timeout: float
+        self, argv: Sequence[str], *, timeout: float, memory_limit: int
     ) -> subprocess.CompletedProcess[str]:
         text = Path(argv[argv.index("--request") + 1]).read_text(encoding="utf-8")
         self.requests.append(rq.load_request(text))
-        return self.child(argv, timeout=timeout)
+        return self.child(argv, timeout=timeout, memory_limit=memory_limit)
 
 
 class HeardDirCliTest(sy_cases.IsolatedCase):

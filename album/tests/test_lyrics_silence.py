@@ -21,6 +21,9 @@ import fixtures  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_config as lc  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_silence as ls  # noqa: E402 - import follows the sys.path bootstrap above
 
+# On sys.path once lyrics_silence's own bootstrap has run.
+import bounded_run  # noqa: E402 - import follows the sys.path bootstrap above
+
 #: The real lookup, captured before any IsolatedCase patches the module attribute.
 _REAL_FIND = ls.find_ffmpeg
 
@@ -161,10 +164,26 @@ class MeasureLevelTest(fixtures.IsolatedCase):
         level = ls.measure_level(Path("a.mp3"), "/x/ffmpeg", run=run)
         self.assertEqual(level, ls.Peak(-91.0))
         argv = [
-            "/x/ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", "a.mp3",
+            "/x/ffmpeg", "-nostdin", "-hide_banner", "-nostats",
+            "-protocol_whitelist", "file",
+            "-format_whitelist", ls.SILENCE_FORMAT_WHITELIST,
+            "-i", "file:a.mp3",
             "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-",
         ]  # fmt: skip
         self.assertEqual(calls, [(argv, ls.SILENCE_TIMEOUT_S)])
+
+    def test_disguised_ffconcat_playlist_is_refused(self) -> None:
+        ffmpeg = _REAL_FIND()
+        if ffmpeg is None:  # pragma: no cover - requires ffmpeg on PATH
+            self.skipTest("ffmpeg is not on PATH")
+        target = self.tmp / "target.wav"
+        fixtures.build_silent_mp3(target, 1)
+        playlist = self.tmp / "disguised.mp3"
+        playlist.write_bytes(
+            f"ffconcat version 1.0\nfile {target.name}\n".encode("utf-8")
+        )
+        level = ls.measure_level(playlist, ffmpeg)
+        self.assertIsInstance(level, ls.MeasureFailed)
 
     def test_each_failure_names_its_reason(self) -> None:
         cases = (
@@ -172,6 +191,14 @@ class MeasureLevelTest(fixtures.IsolatedCase):
             (self._run(raises=FileNotFoundError("ffmpeg")), "ffmpeg did not start"),
             (self._run(code=1), "ffmpeg exit 1"),
             (self._run(stderr="n_samples: 0"), "no level in its answer"),
+            (
+                self._run(raises=bounded_run.MemoryLimitExceeded(["ffmpeg"], 1, 2)),
+                "ffmpeg passed its memory bound",
+            ),
+            (
+                self._run(raises=bounded_run.MemoryWatchFailed(["ffmpeg"], 1)),
+                "ffmpeg was stopped: its memory could not be watched",
+            ),
         )
         for (run, _), reason in cases:
             with self.subTest(reason=reason):
@@ -179,6 +206,40 @@ class MeasureLevelTest(fixtures.IsolatedCase):
                     ls.measure_level(Path("a.mp3"), "ffmpeg", run=run),
                     ls.MeasureFailed(reason),
                 )
+
+    def test_the_real_run_is_bounded_in_time_and_memory_without_the_key(self) -> None:
+        done = subprocess.CompletedProcess(["ffmpeg"], 0, "", "max_volume: -1.0 dB")
+        environ = {lc.GENIUS_TOKEN_ENV: "not-a-real-key", "KEPT": "1"}
+        with (
+            mock.patch.dict(ls.os.environ, environ, clear=True),
+            mock.patch.object(
+                ls.lyricsmith_project,
+                "enforced_memory_limit",
+                side_effect=lambda limit: limit,
+            ),
+            mock.patch.object(ls.bounded_run, "run_bounded", return_value=done) as run,
+        ):
+            self.assertEqual(ls.measure_level(Path("a.mp3"), "ffmpeg"), ls.Peak(-1.0))
+        self.assertEqual(
+            run.call_args.kwargs,
+            {
+                "timeout": ls.SILENCE_TIMEOUT_S,
+                "env": {"KEPT": "1"},
+                "memory_limit": ls.SILENCE_MEMORY_LIMIT,
+            },
+        )
+
+    def test_the_real_run_hands_no_bound_where_none_can_be_enforced(self) -> None:
+        done = subprocess.CompletedProcess(["ffmpeg"], 0, "", "max_volume: -1.0 dB")
+        with (
+            mock.patch.object(
+                ls.lyricsmith_project, "enforced_memory_limit", return_value=None
+            ) as enforced,
+            mock.patch.object(ls.bounded_run, "run_bounded", return_value=done) as run,
+        ):
+            self.assertEqual(ls.measure_level(Path("a.mp3"), "ffmpeg"), ls.Peak(-1.0))
+        enforced.assert_called_once_with(ls.SILENCE_MEMORY_LIMIT)
+        self.assertIsNone(run.call_args.kwargs["memory_limit"])
 
     def test_check_label(self) -> None:
         self.assertEqual(ls.check_label("/x/ffmpeg"), "on")

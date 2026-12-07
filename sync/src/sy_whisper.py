@@ -5,10 +5,10 @@ samples. A request carrying a transcript kept from an earlier run is judged on t
 whisper-cli is not run: nothing is transcribed twice. Otherwise the samples are written
 as a WAV in a private folder inside the parent's work folder and transcribed by
 whisper-cli exactly as the transcribe tool calls it, in English, with the whisper model
-the request names. A run that fails, times
-out or leaves no transcript raises `HeardError`, so the child fails and the track is an
-error: a check that could not run is never a pass. The run goes through a `Runner`, so
-the tests stand in for whisper-cli.
+the request names, under the transcribe tool's memory bound. A run that fails, times
+out, passes its memory bound or leaves no transcript raises `HeardError`, so the child
+fails and the track is an error: a check that could not run is never a pass. The run
+goes through a `Runner`, so the tests stand in for whisper-cli.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from typing import Final
 
 import sy_located  # noqa: F401 - puts the other tools and libraries on sys.path
 import at_engine
+import bounded_run
 from at_models import LARGE_MODEL_NAME, VAD_MODEL_NAME, WHISPER_MODEL_NAME
 from at_types import ENGINE_STEM
 from lyrics_heard import Heard
@@ -90,14 +91,22 @@ def _whisper_failure(head: str, stderr: str | bytes | None) -> HeardError:
 
 
 def _transcript(
-    argv: Sequence[str], text: Path, timeout: float, run: at_engine.Runner
+    argv: Sequence[str], text: Path, timeout: float, run_bounded: at_engine.Runner
 ) -> str:
-    """Run whisper-cli by *argv* within *timeout*; the transcript it left at *text*."""
+    """Run whisper-cli by *argv* within *timeout*; the transcript it left at *text*.
+
+    Its memory is bounded as the transcribe tool bounds it (`WHISPER_MEMORY_LIMIT`).
+    """
     try:
-        done = run(argv, timeout=timeout)
+        done = run_bounded(
+            argv, timeout=timeout, memory_limit=at_engine.WHISPER_MEMORY_LIMIT
+        )
     except subprocess.TimeoutExpired as expired:
         head = f"whisper-cli timed out after {timeout:g} s"
         raise _whisper_failure(head, expired.stderr) from None
+    except (bounded_run.MemoryLimitExceeded, bounded_run.MemoryWatchFailed) as error:
+        head = at_engine.memory_failure("whisper-cli", error)
+        raise _whisper_failure(head, error.stderr) from None
     except OSError as error:
         raise HeardError(f"whisper-cli could not start: {error}") from None
     if done.returncode != 0:

@@ -241,7 +241,12 @@ codes would otherwise show up as escaped text.
 
 One whisper-cli call is bounded at three hours: the standard library cannot read an MP3's
 duration, and a CPU-only machine running the large model can be slower than real time on a
-long recording. A call past the bound is that file's failure, and the run goes on.
+long recording. Its process tree is bounded at 8 GiB of memory (`WHISPER_MEMORY_LIMIT`):
+the turbo model was measured at 1.8 GiB on 60 s and on 600 s of audio, 3.5 GiB under guard
+malloc, and large-v3 at 3.9 GiB, 5.6 GiB under guard malloc. The shared `bounded_run`
+library runs it and kills the whole tree past either bound. A call past a bound is that
+file's failure, and the run goes on. On Windows `bounded_run` cannot yet enforce a memory
+bound (as its platform table says), so there the call is bounded in time only.
 
 ## Exit codes
 

@@ -230,8 +230,8 @@ class RealChildTest(sf.IsolatedCase):
             stderr=subprocess.DEVNULL,
             timeout=_CHILD_TIMEOUT_S,
         )
-        # The record names the timed track: the fix skips it as not untimed only, so
-        # it asks no provider and makes no run.
+        # The record names the timed track: the fix skips it, as it does not hold
+        # untimed lyrics alone, so it asks no provider and makes no run.
         (timed,) = (lrc.with_suffix(".mp3") for lrc in folder.glob("*.lrc"))
         heard = self.tmp / "heard"
         write_record(heard, HeardRecord(timed, "cd" * 32, "an invented transcript"))

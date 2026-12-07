@@ -129,7 +129,7 @@ class FoundToolsTest(sf.IsolatedCase):
         relative: dict[str, str] = {"pbpaste": "bin/pbpaste", "open": _OPEN}
         tools = ss.found_tools(which=relative.get)
         self.assertEqual(tools.pbpaste, os.path.abspath("bin/pbpaste"))
-        self.assertEqual(tools.opener, _OPEN)
+        self.assertEqual(tools.opener, os.path.abspath(_OPEN))
         none: dict[str, str] = {}
         self.assertEqual(ss.found_tools(which=none.get), ss.Tools(None, None))
 
@@ -157,8 +157,8 @@ class FoundToolsTest(sf.IsolatedCase):
     def test_the_real_seams_run_the_paths_found_at_their_making(self) -> None:
         seams = ss.real_seams(which=_FOUND.get)
         bound = {
-            seams.clipboard: (ss.read_clipboard, (_PBPASTE,)),
-            seams.open_url: (ss.open_in_browser, (_OPEN,)),
+            seams.clipboard: (ss.read_clipboard, (os.path.abspath(_PBPASTE),)),
+            seams.open_url: (ss.open_in_browser, (os.path.abspath(_OPEN),)),
         }
         for seam, (function, args) in bound.items():
             assert isinstance(seam, functools.partial)

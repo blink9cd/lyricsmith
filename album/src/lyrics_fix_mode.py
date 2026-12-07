@@ -39,9 +39,9 @@ track's ``not sung`` row stays, and sync's rerun finds the record's fingerprint
 changed, judges the new text against the kept transcript without transcribing again,
 times it, and deletes the record itself; without the record, that row would skip the
 track for good. A removed track holds no untimed text, so sync plans nothing for it
-and a later fix skips it as not untimed only, until undo brings the wrong text back,
-which matches the record again for a fix to take. The rest go when the store's
-folder is deleted once the library's run is done.
+and a later fix skips it, as it does not hold untimed lyrics alone, until undo
+brings the wrong text back, which matches the record again for a fix to take. The
+rest go when the store's folder is deleted once the library's run is done.
 """
 
 from __future__ import annotations

@@ -534,11 +534,11 @@ the test `--mode compare` uses, the text read as compare reads it (its sidecar's
 holds words, else its served untimed frame); that text's fingerprint is the one its
 transcript was judged against; and the transcript, judged again, heard 20 distinct word
 pairs or more and finds under 0.25 of them in the text. Otherwise the track is skipped,
-with one notice saying why (`its lyrics are not untimed only`, `its text changed since it
-was heard`, `too little heard to judge`, `the transcript sings its text`), and its record
-is kept. A track holding a worded `SYLT` frame beside its `.txt`, with no timed `.lrc`,
-is timed, not untimed only, and is skipped: timing held only in the frames is never read.
-A track holding a timed `.lrc` is taken as *Provider-timed texts* below says. Only the
+with one notice saying why (`it does not hold untimed lyrics alone`, `its text changed
+since it was heard`, `too little heard to judge`, `the transcript sings its text`), and
+its record is kept. A track holding a worded `SYLT` frame beside its `.txt`, with no
+timed `.lrc`, is timed, so it does not hold untimed lyrics alone, and is skipped: timing
+held only in the frames is never read. A track holding a timed `.lrc` is taken as *Provider-timed texts* below says. Only the
 tracks it takes are backed up and run, and the run is undone as any run is. Under the
 lock each is read again before any provider is asked: a text no longer one the fix takes,
 or the track's name now naming another file than the one matched to its record (`it is no
@@ -656,7 +656,7 @@ list, so the track's `not sung` row stays, and `sync`'s rerun finds the record's
 fingerprint changed, judges the new text against the kept transcript without
 transcribing the track again, times it, and deletes the record itself. Without the record
 that row would skip the track for good. A removed track holds no untimed text, so `sync`
-plans nothing for it and a later fix skips it (`its lyrics are not untimed only`); after
+plans nothing for it and a later fix skips it (`it does not hold untimed lyrics alone`); after
 `--mode undo` the wrong text and the record match again, and a fix takes the track
 again. A provider-timed track written untimed keeps its record until `sync` times the
 new text, which it judges against the kept transcript; one written with a synced answer
@@ -699,8 +699,8 @@ or `too many words` row would flag is not written.
 *The guards.* The track's record is found by the file it names, as a fix finds it, and the
 track is refused, exit `4`, unless a fix would take it (*Which tracks it takes*, above): no
 record (`no transcript record in --heard-dir`), a text changed since it was heard (as a
-track already pasted is), a text that is not untimed only or is machine timed, or a
-transcript that heard too little or sings its text. So is a track whose tags or sidecars
+track already pasted is), a track that does not hold untimed lyrics alone or is machine
+timed, or a transcript that heard too little or sings its text. So is a track whose tags or sidecars
 cannot be read (`its tags or sidecars cannot be read`, with what was raised, a malformed
 ID3 tag's error among them), never a crash. Each is one notice on stderr, and nothing is
 written.
@@ -1828,9 +1828,15 @@ sits about 30 dB under the quietest music and above the dither and hiss a silent
 carries; it is a named constant, and there is no option for it or to turn the check off.
 
 `ffmpeg` is looked up once per run with `shutil.which`. It decodes the track's first audio
-stream to a null sink through its `volumedetect` filter and reads the `max_volume` line
-of its answer; nothing is written and nothing leaves the machine. Each call is bounded
-by `SILENCE_TIMEOUT_S`, 60 seconds.
+stream to a null sink through its `volumedetect` filter (restricted to the `file` protocol,
+`file:` input prefix, and `SILENCE_FORMAT_WHITELIST` audio demuxers so a disguised playlist
+cannot open other files) and reads the `max_volume` line of its answer; nothing is written
+and nothing leaves the machine. Each call is bounded
+by `SILENCE_TIMEOUT_S`, 60 seconds, and its process tree by `SILENCE_MEMORY_LIMIT`, 1 GiB,
+far over the 5 MiB it was measured to need (26 MiB under guard malloc); past either,
+the whole tree is killed and the measurement fails with the reason. On Windows the
+shared `bounded_run` library cannot yet enforce a memory bound (as its platform table says), so
+there the call is bounded in time only.
 
 **The providers are still asked** first, in the usual order, and an answer is taken as
 for any track; only a miss is measured. A track that was served, kept or errored is never
@@ -1856,7 +1862,8 @@ and its exit code is `0`.
 **A measurement that fails** never fails the run and never changes the end: the track
 ends as it would without the check, and its row says why in brackets, such as
 `not found (silence check failed: timed out)`. The reasons are `timed out`,
-`ffmpeg did not start`, `ffmpeg exit <n>` and `no level in its answer`. The exit code is
+`ffmpeg did not start`, `ffmpeg passed its memory bound`, `ffmpeg was stopped: its memory
+could not be watched`, `ffmpeg exit <n>` and `no level in its answer`. The exit code is
 unchanged.
 
 **Without `ffmpeg`** the check is off for the run: no track is measured, the `silent`
@@ -1901,6 +1908,20 @@ frames, except that a file with no ID3v2 header also gains its ID3v1 fields as v
   fields do not read (a lyrics frame whose language is not ASCII, say) and saves the tag
   without it, so the tool never sees it, the backup never records it, and undo cannot
   put it back. A well-formed tag loses nothing.
+- **Compressed frames inflate within a cap, or the tag is not read.** ID3v2.3 and
+  v2.4 let a frame be stored zlib-compressed, and mutagen inflates one whole, so a tag
+  of a few kilobytes could declare one or many frames of hundreds of MiB. `src/lyrics_inflate.py`
+  bounds both each frame and the cumulative compressed frames of a single tag load: each
+  frame is counted a chunk at a time before it is inflated, and any frame or tag total past
+  32 MiB and 64 KiB (`MAX_FRAME_INFLATE_BYTES`: the largest picture expected, plus its
+  frame's MIME type and description) fails the read as a malformed tag does, holding no
+  more than a 64 KiB chunk of it. The track is then one whose tag cannot be read, by
+  every mode, the sweep and `sync` alike: an error of its own, never a write, and the
+  other tracks go on. A frame under the cap reads as before, and a stream that is not
+  zlib is still dropped as mutagen drops a malformed frame. The bound is installed in
+  mutagen when `src/lyrics_files.py` is imported, because every module that reads a
+  track through mutagen opens it there first: `src/lyrics_tags.py`, which the sweep
+  reads through too, and sync's `sy_engine.py`.
 - **Each write is read back** and its lyrics frames compared with what was meant, so a
   save that did not take is that track's error, not a silent success.
 - **A write that would change nothing is not made.** Before saving, the embed compares

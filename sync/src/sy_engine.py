@@ -1,23 +1,28 @@
 """One track's child process: its arguments, its bounded run, and the reply it leaves.
 
 PyTorch's calls take no timeout, so the child process is the watchdog: the transcribe
-tool's bounded runner kills it at the deadline. The request and reply are files in a
-work folder the caller owns and removes.
+tool's bounded runner kills it at the deadline, or once its process tree, whisper-cli
+included, passes a memory bound sized from the track's length. The request and reply
+are files in a work folder the caller owns and removes.
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final
 
 import sy_located  # noqa: F401 - puts the other tools and libraries on sys.path
 from lyrics_files import open_regular
 import at_engine
+import bounded_run
 import mutagen
-from at_models import WHISPER_MODEL_NAME
+from at_models import LARGE_MODEL_NAME, WHISPER_MODEL_NAME
 from sy_request import (
     HeardOnly,
     NotSung,
@@ -43,6 +48,30 @@ CHILD_PER_SECOND: Final = 2.0
 #: whose median track whisper-cli's 7.8 s at 0.036 of its length puts at about 3.6
 #: minutes, so about 0.27 of the length: the length again leaves near four times that.
 SEPARATE_PER_SECOND: Final = 1.0
+#: The child's memory bound, for its whole process tree, whisper-cli included: a base,
+#: plus a share a second of the track, plus the larger whisper model's extra. Measured on
+#: synthetic stereo MP3s (a voice-like tone over a sine) timed with the turbo model, as the
+#: tree's peak footprint: 2.7 GiB on 30 s, 4.0 GiB on 300 s and 5.0 GiB on 900 s, whisper-cli
+#: running at the peak each time. The base covers both models loaded with half again to
+#: spare; the share a second is over twice the 1.7 MiB a second measured past 300 s, and
+#: over the 2.4 MiB a second the stems, the mix and its normalized copy hold at 44.1 kHz.
+CHILD_MEMORY_BASE: Final = 5 << 30
+CHILD_MEMORY_PER_SECOND: Final = 4 << 20
+#: What a whisper model needs over the default one's, in the child's tree: large-v3
+#: peaked 2.1 GiB over the turbo in whisper-cli alone (3.9 GiB against 1.8). On 300 s the
+#: child's tree with large-v3 peaked at 3.7 GiB, under the turbo's 4.0: there the peak
+#: is the separation's, and on a shorter track whisper-cli's own share shows whole.
+WHISPER_MODEL_EXTRA: Final[Mapping[str, int]] = MappingProxyType(
+    {WHISPER_MODEL_NAME: 0, LARGE_MODEL_NAME: 3 << 30}
+)
+#: The share of the machine's physical memory the child's bound may reach. The formula
+#: above is measured to 900 s; past that it is an extrapolation, and on a long track it
+#: can exceed the machine itself (19 GiB at the longest track's 3600 s), where it would
+#: fire only after the system had compressed and swapped heavily. Held to this share, the
+#: bound stays one the machine can honor; the rest is left to the system and the parent.
+CAP_FRACTION: Final = 0.75
+#: os.sysconf, where the system has it (not on Windows, where no bound is enforced).
+_SYSCONF: Final[Callable[[str], int] | None] = getattr(os, "sysconf", None)
 
 
 @dataclass(frozen=True)
@@ -96,6 +125,39 @@ def child_timeout(
     return timing + whisper_timeout(length, model)
 
 
+def physical_memory(sysconf: Callable[[str], int] | None = _SYSCONF) -> int | None:
+    """The machine's physical memory in bytes, from *sysconf*; None when it cannot say."""
+    if sysconf is None:
+        return None
+    try:
+        page, pages = sysconf("SC_PAGE_SIZE"), sysconf("SC_PHYS_PAGES")
+    except (ValueError, OSError):
+        return None
+    return page * pages if page > 0 and pages > 0 else None
+
+
+def child_memory_limit(
+    seconds: float | None,
+    *,
+    model: str = WHISPER_MODEL_NAME,
+    physical: int | None = None,
+) -> int:
+    """The child's memory bound in bytes: grown with the track's length and its *model*.
+
+    The length is the tags' claim, held to `MAX_TRACK_S` and assumed to be it when there
+    is none to read, as `child_timeout` holds it: a crafted header cannot raise the bound
+    past the longest track's. A track whose tags claim less than it holds is stopped at
+    its claim's bound, a failure and never a pass. The bound is then held to
+    `CAP_FRACTION` of *physical*, the machine's memory in bytes (read with
+    `physical_memory` when None; no hold when that cannot say).
+    """
+    length = MAX_TRACK_S if seconds is None else min(seconds, MAX_TRACK_S)
+    extra = WHISPER_MODEL_EXTRA[model]
+    formula = int(CHILD_MEMORY_BASE + extra + CHILD_MEMORY_PER_SECOND * length)
+    machine = physical_memory() if physical is None else physical
+    return formula if machine is None else min(formula, int(machine * CAP_FRACTION))
+
+
 def child_argv(workdir: Path) -> list[str]:
     """The child's command line, under this same interpreter."""
     return [
@@ -109,20 +171,28 @@ def child_argv(workdir: Path) -> list[str]:
 
 
 def _reply_text(
-    request: Request, workdir: Path, run: at_engine.Runner, seconds: float | None
+    request: Request,
+    workdir: Path,
+    run_bounded: at_engine.Runner,
+    seconds: float | None,
 ) -> tuple[str | None, tuple[str, ...]]:
     """Run the child on *request* inside *workdir*; its reply's text, or why none.
 
-    Bounded by `child_timeout` for the request's alignment and whisper model.
+    Bounded by `child_timeout` for the request's alignment and whisper model, and by
+    `child_memory_limit` for the track's length and that model.
     """
     (workdir / REQUEST_NAME).write_text(
         dump_request(request), encoding="utf-8", newline="\n"
     )
-    bound = child_timeout(seconds, align=request.align, model=request.whisper_model)
+    model = request.whisper_model
+    bound = child_timeout(seconds, align=request.align, model=model)
+    memory = child_memory_limit(seconds, model=model)
     try:
-        completed = run(child_argv(workdir), timeout=bound)
+        completed = run_bounded(child_argv(workdir), timeout=bound, memory_limit=memory)
     except subprocess.TimeoutExpired:
         return None, ("timed out",)
+    except (bounded_run.MemoryLimitExceeded, bounded_run.MemoryWatchFailed) as error:
+        return None, (at_engine.memory_failure("the child", error),)
     except OSError as error:
         return None, (f"could not start: {error}",)
     if completed.returncode != 0:

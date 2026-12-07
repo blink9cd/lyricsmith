@@ -48,10 +48,10 @@ class RecordingChild:
         self.timeout = 0.0
 
     def __call__(
-        self, argv: Sequence[str], *, timeout: float
+        self, argv: Sequence[str], *, timeout: float, memory_limit: int
     ) -> subprocess.CompletedProcess[str]:
         self.timeout = timeout
-        return self.run(argv, timeout=timeout)
+        return self.run(argv, timeout=timeout, memory_limit=memory_limit)
 
 
 class HearEngineTest(sy_cases.IsolatedCase):
@@ -132,7 +132,7 @@ class WhisperModelTest(sy_cases.IsolatedCase):
         called: list[str] = []
 
         def whisper(
-            argv: Sequence[str], *, timeout: float
+            argv: Sequence[str], *, timeout: float, memory_limit: int
         ) -> subprocess.CompletedProcess[str]:
             called.extend(argv)
             out = Path(argv[argv.index("-of") + 1])

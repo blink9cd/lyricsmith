@@ -20,7 +20,7 @@ tree:
 
 ```bash
 ALBUM_DIR="$PWD"  # run from the album folder
-cd "$(mktemp -d)" || return
+cd "$(mktemp -d "${TMPDIR:-/tmp}/album.XXXXXX")" || return
 python "$ALBUM_DIR/samples/build_sample_album.py" --out sample_album
 ```
 
@@ -237,7 +237,7 @@ removes it: run it first without `--apply` to read what would go, then again wit
 for a sample run point `XDG_STATE_HOME` at a scratch folder first:
 
 ```bash
-XDG_STATE_HOME="$(mktemp -d)" python "$ALBUM_DIR/album.py" --album sample_album --mode accept
+XDG_STATE_HOME="$(mktemp -d "${TMPDIR:-/tmp}/album.XXXXXX")" python "$ALBUM_DIR/album.py" --album sample_album --mode accept
 ```
 
 ## 5. Strip

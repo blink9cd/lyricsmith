@@ -159,12 +159,12 @@ class CliTest(sy_cases.IsolatedCase):
         timed = fake_child(reply_for(LINES))
 
         def child(
-            argv: Sequence[str], *, timeout: float
+            argv: Sequence[str], *, timeout: float, memory_limit: int
         ) -> subprocess.CompletedProcess[str]:
             """Times the first track; Ctrl-C lands while the second is timed."""
             if self.audio.with_suffix(".lrc").exists():
                 raise KeyboardInterrupt
-            return timed(argv, timeout=timeout)
+            return timed(argv, timeout=timeout, memory_limit=memory_limit)
 
         seams = dataclasses.replace(self.seams(), run=child)
         code, out, _ = self.main("--path", str(self.album), "--embed", seams=seams)
@@ -249,7 +249,7 @@ class CliTest(sy_cases.IsolatedCase):
         self.audio.with_suffix(".lrc").write_bytes(b"[00:01.00]\n[00:02.00]\n")
 
         def child(
-            argv: Sequence[str], *, timeout: float
+            argv: Sequence[str], *, timeout: float, memory_limit: int
         ) -> subprocess.CompletedProcess[str]:
             """Ctrl-C lands while the track is timed, before any .lrc is written."""
             raise KeyboardInterrupt

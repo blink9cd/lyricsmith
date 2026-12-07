@@ -1,9 +1,11 @@
 """The whisper-cli call: its argument list, its bounded run, its outcome and its version.
 
 `build_argv` writes the one fixed call; `transcribe_one` runs it into a per-file
-temporary folder and turns the exit code, a timeout and the files left behind into
-an `EngineRun`; `read_engine_version` asks `whisper-cli --version` for the label.
-Every process goes through the `Runner` seam, so the tests replace it wholesale.
+temporary folder and turns the exit code, a timeout, a memory breach and the files left
+behind into an `EngineRun`; `read_engine_version` asks `whisper-cli --version` for the
+label. Every process goes through the `Runner` seam, so the tests replace it wholesale;
+the real one is the shared `bounded_run` library, which bounds each run's process tree in
+time and in memory.
 """
 
 from __future__ import annotations
@@ -16,6 +18,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+import at_located  # noqa: F401 - puts the shared libraries on sys.path
+import bounded_run
+import lyricsmith_project
 from at_types import ENGINE_STEM, LRC_SUFFIX, TXT_SUFFIX, has_timestamp
 
 #: A long recording on a CPU-only machine can run slower than real time; the standard
@@ -23,6 +28,16 @@ from at_types import ENGINE_STEM, LRC_SUFFIX, TXT_SUFFIX, has_timestamp
 #: the recording.
 ENGINE_TIMEOUT_SECONDS = 3 * 60 * 60
 VERSION_TIMEOUT_SECONDS = 30
+#: The memory whisper-cli's process tree may use: far over what it needs, so only a
+#: runaway trips it. Measured on whisper.cpp 1.9.5 over a voice-like tone: the turbo
+#: model peaked at 1.8 GiB on 60 s and on 600 s of audio plainly, 3.5 GiB under guard
+#: malloc (which stress campaigns run it under, at a page or more per allocation);
+#: large-v3 at 3.9 GiB plainly and 5.6 GiB guarded.
+WHISPER_MEMORY_LIMIT = 8 << 30
+#: `whisper-cli --version` loads no model; the bound only stops a runaway.
+VERSION_MEMORY_LIMIT = 1 << 30
+#: Bytes in a GiB, for naming a bound in a failure line.
+GIB = 1 << 30
 STDERR_TAIL_LINES = 5
 VERSION = re.compile(r"version:\s*([0-9][0-9A-Za-z.+-]*)")
 #: The album tool's Genius key variable, never passed to whisper-cli, which decodes
@@ -36,9 +51,12 @@ class Runner(Protocol):
     """Runs one command with a timeout and returns its decoded result."""
 
     def __call__(
-        self, argv: Sequence[str], *, timeout: float
+        self, argv: Sequence[str], *, timeout: float, memory_limit: int
     ) -> subprocess.CompletedProcess[str]:
-        """Run argv; raise subprocess.TimeoutExpired past timeout seconds."""
+        """Run argv; raise TimeoutExpired past *timeout* seconds.
+
+        Raise bounded_run.MemoryLimitExceeded once its tree passes *memory_limit* bytes.
+        """
         ...
 
 
@@ -48,24 +66,29 @@ def child_environment(environ: Mapping[str, str]) -> dict[str, str]:
 
 
 def run_bounded(
-    argv: Sequence[str], *, timeout: float
+    argv: Sequence[str], *, timeout: float, memory_limit: int
 ) -> subprocess.CompletedProcess[str]:
-    """subprocess.run with a timeout, no stdin, both streams decoded, the key withheld.
+    """Run *argv* bounded in time and memory, no stdin, both streams decoded, key withheld.
 
-    Not the shared bounded_run library on purpose: the exported tool stays free of a
-    third vendored module, and whisper-cli starts no child process.
+    The shared bounded_run library kills the whole process tree past *timeout* seconds
+    (raising subprocess.TimeoutExpired) or past *memory_limit* bytes (raising its
+    MemoryLimitExceeded, or MemoryWatchFailed when the tree cannot be read). Where
+    bounded_run cannot enforce a memory bound (Windows, for now) it gets none
+    (`lyricsmith_project.enforced_memory_limit`), and the run is bounded in time only.
     """
-    # reliability: ignore[RL005] whisper-cli has no child to hold the pipes; the docstring says why
-    return subprocess.run(
+    return bounded_run.run_bounded(
         list(argv),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
         timeout=timeout,
-        check=False,
         env=child_environment(os.environ),
+        memory_limit=lyricsmith_project.enforced_memory_limit(memory_limit),
     )
+
+
+def memory_failure(tool: str, error: subprocess.SubprocessError) -> str:
+    """The line saying *tool* was stopped by its memory bound, from bounded_run's *error*."""
+    if isinstance(error, bounded_run.MemoryLimitExceeded):
+        return f"{tool} passed its memory bound of {error.limit / GIB:.3g} GiB"
+    return f"{tool} was stopped: its memory could not be watched"
 
 
 @dataclass(frozen=True)
@@ -133,16 +156,24 @@ def _failed(*detail: str) -> EngineRun:
 def transcribe_one(
     argv: Sequence[str],
     workdir: Path,
-    run: Runner = run_bounded,
+    run_bounded: Runner = run_bounded,
     timeout: float = ENGINE_TIMEOUT_SECONDS,
 ) -> EngineRun:
-    """Run whisper-cli into workdir; fail on a non-zero exit, a timeout or an untimed .lrc."""
+    """Run whisper-cli into workdir; its .lrc, or why there is none.
+
+    It fails on a non-zero exit, a timeout, a memory breach or an untimed .lrc.
+    *run_bounded* is the runner, bounded in time and memory.
+    """
     try:
-        done = run(argv, timeout=timeout)
+        done = run_bounded(argv, timeout=timeout, memory_limit=WHISPER_MEMORY_LIMIT)
     except subprocess.TimeoutExpired as expired:
         return _failed(
             f"whisper-cli timed out after {timeout:g} s",
             *stderr_tail(_decoded(expired.stderr)),
+        )
+    except (bounded_run.MemoryLimitExceeded, bounded_run.MemoryWatchFailed) as error:
+        return _failed(
+            memory_failure("whisper-cli", error), *stderr_tail(_decoded(error.stderr))
         )
     except OSError as error:
         return _failed(f"whisper-cli could not start: {error}")
@@ -169,8 +200,12 @@ def parse_engine_version(output: str) -> str | None:
 def read_engine_version(cli: Path, run: Runner = run_bounded) -> str | None:
     """whisper-cli --version, from either stream; None when it cannot be read."""
     try:
-        done = run([str(cli), "--version"], timeout=VERSION_TIMEOUT_SECONDS)
-    except (subprocess.TimeoutExpired, OSError):
+        done = run(
+            [str(cli), "--version"],
+            timeout=VERSION_TIMEOUT_SECONDS,
+            memory_limit=VERSION_MEMORY_LIMIT,
+        )
+    except (subprocess.SubprocessError, OSError):
         return None
     if done.returncode != 0:
         return None

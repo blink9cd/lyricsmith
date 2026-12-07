@@ -29,9 +29,10 @@ DEMUCS_WEIGHTS: Final = "955717e8.safetensors"
 #: wav2vec2's sample rate, mono: the rate the vocal stem is scored and heard at.
 MODEL_RATE: Final = 16000
 #: The longest track timed, in seconds. The child holds the whole decoded track in memory,
-#: about 705 KB a second as 32-bit stereo and twice that while separating, so a longer
-#: track is skipped before any child starts, and ffmpeg decodes no more than this. It is
-#: also the length the child's bound assumes when a track's own cannot be read.
+#: about 353 KB a second as 32-bit stereo at 44.1 kHz, and separating grows its tree by a
+#: measured 1.7 MiB a second (sync.md's *Child memory bound* row), so a longer track is
+#: skipped before any child starts, and ffmpeg decodes no more than this. It is also the
+#: length the child's bounds assume when a track's own cannot be read.
 MAX_TRACK_S: Final = 3600
 #: whisper-cli's bound in the child, a minute plus half the track's decoded length. It
 #: ran a median 7.8 s a track on the test library, about 0.036 of the track's length,

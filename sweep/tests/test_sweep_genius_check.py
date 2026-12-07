@@ -392,10 +392,14 @@ class SetupTest(gcf.CheckCase):
     def test_an_unwritable_out_exits_2_unsearched(self) -> None:
         """An --out folder that cannot be written to stops the check before a search."""
         self.out.mkdir()
-        self.out.chmod(0o500)
-        self.addCleanup(self.out.chmod, 0o700)
         client = gsf.FakeSearchClient([gsf.search_reply()])
-        result = self.run_check(client)
+        if sys.platform == "win32":
+            with mock.patch.object(gc.os, "access", return_value=False):
+                result = self.run_check(client)
+        else:
+            self.out.chmod(0o500)
+            self.addCleanup(self.out.chmod, 0o700)
+            result = self.run_check(client)
         self.assertEqual(result.code, 2)
         self.assertIn("--out cannot be written", result.stderr)
         self.assertEqual(client.calls, [])
@@ -405,11 +409,17 @@ class SetupTest(gcf.CheckCase):
         """An --out that cannot be made stops the check before a search."""
         parent = self.tmp / "locked"
         parent.mkdir()
-        parent.chmod(0o500)
-        self.addCleanup(parent.chmod, 0o700)
         self.out = parent / "checked"
         client = gsf.FakeSearchClient([gsf.search_reply()])
-        result = self.run_check(client)
+        if sys.platform == "win32":
+            with mock.patch.object(
+                gc, "make_state_folder", side_effect=PermissionError("denied")
+            ):
+                result = self.run_check(client)
+        else:
+            parent.chmod(0o500)
+            self.addCleanup(parent.chmod, 0o700)
+            result = self.run_check(client)
         self.assertEqual(result.code, 2)
         self.assertIn("--out cannot be written", result.stderr)
         self.assertEqual(client.calls, [])
@@ -417,12 +427,20 @@ class SetupTest(gcf.CheckCase):
     def test_an_out_made_unwritable_during_the_searches_exits_2(self) -> None:
         """An --out that stops taking files after setup is said, and exits 2."""
         reply = gsf.search_reply(gsf.song_result("Keeper", "Invented Artist"))
+        patcher = mock.patch.object(
+            gc, "write_lists", side_effect=PermissionError("denied")
+        )
 
         def lock_out() -> dict[str, object]:
-            self.out.chmod(0o500)
+            if sys.platform == "win32":
+                patcher.start()
+                self.addCleanup(patcher.stop)
+            else:
+                self.out.chmod(0o500)
             return reply
 
-        self.addCleanup(lambda: self.out.chmod(0o700))
+        if sys.platform != "win32":
+            self.addCleanup(lambda: self.out.chmod(0o700))
         client = _LockingClient([reply], lock=lock_out)
         result = self.run_check(client)
         self.assertEqual(result.code, 2)

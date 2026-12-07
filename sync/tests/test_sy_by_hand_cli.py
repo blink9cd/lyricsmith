@@ -58,12 +58,12 @@ class CountingChild:
         self.stop_when = stop_when
 
     def __call__(
-        self, argv: Sequence[str], *, timeout: float
+        self, argv: Sequence[str], *, timeout: float, memory_limit: int
     ) -> subprocess.CompletedProcess[str]:
         self.runs += 1
         if self.stop_when():
             raise KeyboardInterrupt
-        return self.child(argv, timeout=timeout)
+        return self.child(argv, timeout=timeout, memory_limit=memory_limit)
 
 
 class ByHandCliTest(sy_cases.IsolatedCase):

@@ -60,11 +60,11 @@ class CliHeardTest(sy_cases.IsolatedCase):
         child = fake_child(reply)
 
         def run(
-            argv: Sequence[str], *, timeout: float
+            argv: Sequence[str], *, timeout: float, memory_limit: int
         ) -> subprocess.CompletedProcess[str]:
             text = Path(argv[argv.index("--request") + 1]).read_text(encoding="utf-8")
             self.requests.append(rq.load_request(text))
-            return child(argv, timeout=timeout)
+            return child(argv, timeout=timeout, memory_limit=memory_limit)
 
         return sy_modes.Seams(
             run=run,

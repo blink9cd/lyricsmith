@@ -9,7 +9,7 @@ fetched once (`sync.md`, *Prerequisites*):
 
 ```bash
 SAMPLE="$(dirname "$(dirname "$(realpath "$(command -v whisper-cli)")")")/share/whisper.cpp/jfk.wav"
-OUT="$(mktemp -d)"
+OUT="$(mktemp -d "${TMPDIR:-/tmp}/sync.XXXXXX")"
 cp "$SAMPLE" samples/jfk.txt "$OUT"
 python sync.py --path "$OUT" --extensions wav
 diff "$OUT/jfk.lrc" samples/jfk.lrc

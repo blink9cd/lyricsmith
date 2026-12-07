@@ -31,7 +31,7 @@ _MIN_GROUPED_TESTS_BY_FILE = {
     "test_at_types.py": 7,
     "test_at_models_manifest.py": 6,
     "test_cli_options.py": 16,
-    "test_at_engine.py": 11,
+    "test_at_engine.py": 14,
     "test_at_discover.py": 11,
     "test_at_plan.py": 20,
     "test_at_label.py": 5,

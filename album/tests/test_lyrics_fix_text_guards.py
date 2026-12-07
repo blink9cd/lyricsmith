@@ -150,7 +150,7 @@ class RemovedRecordTest(FixCase):
         self.later(5)
         again = self.fix()
         self.assertEqual(again.code, album.EXIT_OK, again.stdout + again.stderr)
-        skipped = f"skipped {paths[0].name}: its lyrics are not untimed only"
+        skipped = f"skipped {paths[0].name}: it does not hold untimed lyrics alone"
         self.assertIn(skipped, again.stderr)
         undone = self.run_album("--mode", "undo")
         self.assertEqual(undone.code, album.EXIT_OK, undone.stdout + undone.stderr)
@@ -176,7 +176,7 @@ class TimedFrameTest(FixCase):
         before = raw(paths)
         result = self.fix()
         self.assertEqual(result.code, album.EXIT_OK, result.stdout + result.stderr)
-        skipped = f"skipped {paths[0].name}: its lyrics are not untimed only"
+        skipped = f"skipped {paths[0].name}: it does not hold untimed lyrics alone"
         self.assertIn(skipped, result.stderr)
         self.assertIn("nothing to fix", result.stdout)
         self.assertEqual(raw(paths), before)

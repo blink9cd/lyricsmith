@@ -47,11 +47,11 @@ class InterruptingChild(RequestingChild):
     """A fake child answering its first track, then stopped by Ctrl-C on the next."""
 
     def __call__(
-        self, argv: Sequence[str], *, timeout: float
+        self, argv: Sequence[str], *, timeout: float, memory_limit: int
     ) -> subprocess.CompletedProcess[str]:
         if self.requests:
             raise KeyboardInterrupt
-        return super().__call__(argv, timeout=timeout)
+        return super().__call__(argv, timeout=timeout, memory_limit=memory_limit)
 
 
 class HearCliTest(sy_hear_cases.HearCliCase):

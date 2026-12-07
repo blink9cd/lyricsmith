@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import sys
 from pathlib import Path
+from unittest import mock
 
 _HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(_HERE), str(_HERE.parent)]
@@ -55,9 +57,22 @@ class ReplacedTest(pf.PasteCase):
     def test_the_text_file_is_private_and_removed_after_each_attempt(self) -> None:
         self.terminal.answers = [ENTER, ENTER]
         self.terminal.clips = [HARBOR, MEADOW]
-        self.walk()
+        requested_modes: dict[Path, int] = {}
+        real_open = sp.os.open
+
+        def spy_open(
+            path: object, flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+        ) -> int:
+            if flags & sp.os.O_CREAT:
+                requested_modes[Path(os.fsdecode(path))] = mode  # type: ignore[arg-type]
+            return real_open(path, flags, mode, dir_fd=dir_fd)  # type: ignore[arg-type]
+
+        with mock.patch.object(sp.os, "open", side_effect=spy_open):
+            self.walk()
         self.assertEqual(self.child.texts, [HARBOR, MEADOW])
-        self.assertEqual(self.child.modes, [0o600, 0o600])
+        self.assertEqual([requested_modes[f] for f in self.child.files], [0o600, 0o600])
+        if sys.platform != "win32":
+            self.assertEqual(self.child.modes, [0o600, 0o600])
         for text_file in self.child.files:
             self.assertFalse(text_file.exists())
             self.assertFalse(text_file.parent.exists())

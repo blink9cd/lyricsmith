@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sy_cases  # noqa: E402 - puts the tool, src/ and album's fixtures on the path
 import at_engine  # noqa: E402 - import follows the sys.path bootstrap above
 import at_models  # noqa: E402 - import follows the sys.path bootstrap above
+from bounded_run import MemoryLimitExceeded, MemoryWatchFailed  # noqa: E402 - same
 import sy_heard as hd  # noqa: E402 - import follows the sys.path bootstrap above
 from lyrics_heard import Heard  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_request as rq  # noqa: E402 - import follows the sys.path bootstrap above
@@ -48,14 +49,16 @@ class FakeWhisper:
         self.text, self.code, self.raises = text, code, raises
         self.argv: list[str] = []
         self.timeout = 0.0
+        self.memory_limit = 0
         self.params: tuple[int, int, int] = (0, 0, 0)
         self.frames = b""
         self.workdir_mode = 0
 
     def __call__(
-        self, argv: Sequence[str], *, timeout: float
+        self, argv: Sequence[str], *, timeout: float, memory_limit: int
     ) -> subprocess.CompletedProcess[str]:
         self.argv, self.timeout = list(argv), timeout
+        self.memory_limit = memory_limit
         out = Path(argv[argv.index("-of") + 1])
         self.workdir_mode = stat.S_IMODE(out.parent.stat().st_mode)
         with wave.open(argv[argv.index("-f") + 1], "rb") as read:
@@ -157,6 +160,11 @@ class WhisperTest(sy_cases.IsolatedCase):
         self.heard(whisper)
         self.assertEqual(whisper.timeout, sy_whisper.whisper_timeout(PCM_SECONDS))
 
+    def test_whisper_is_bounded_in_memory_as_transcribe_bounds_it(self) -> None:
+        whisper = FakeWhisper()
+        self.heard(whisper)
+        self.assertEqual(whisper.memory_limit, at_engine.WHISPER_MEMORY_LIMIT)
+
     def test_each_models_rate_is_read_only(self) -> None:
         rates = sy_whisper.WHISPER_PER_SECOND_BY_MODEL
         with self.assertRaises(TypeError):
@@ -169,6 +177,16 @@ class WhisperTest(sy_cases.IsolatedCase):
             (FakeWhisper(raises=timeout), ("whisper-cli timed out", "stuck")),
             (FakeWhisper(raises=OSError("gone")), ("could not start: gone",)),
             (FakeWhisper(None), ("left no transcript", "its last words")),
+            (
+                FakeWhisper(
+                    raises=MemoryLimitExceeded(["whisper-cli"], 8 << 30, 9 << 30)
+                ),
+                ("whisper-cli passed its memory bound of 8 GiB",),
+            ),
+            (
+                FakeWhisper(raises=MemoryWatchFailed(["whisper-cli"], 1)),
+                ("its memory could not be watched",),
+            ),
         )
         for whisper, expected in cases:
             with self.subTest(expected=expected[0]):

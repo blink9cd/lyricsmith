@@ -2,6 +2,49 @@
 
 Notable changes to lyricsmith, newest first.
 
+## 0.6.0 - 2026-12-07
+
+### Security
+
+- Zlib-compressed ID3 frames (v2.3, or v2.4 with the compression flag) inflate within a
+  cap of 32 MiB and 64 KiB, applied both per frame and cumulatively across a single tag
+  load, when `album`, `sweep`, or `sync` reads a tag. mutagen inflated compressed frames
+  whole with no limit, so a tag of a few kilobytes could declare one or many frames of
+  hundreds of MiB. Each frame is now counted a chunk at a time against the remaining tag
+  budget first, and any frame or tag total past the cap fails the read as a malformed tag
+  does: that track is unreadable, an error of its own that writes nothing, while the other
+  tracks go on. Frames within the cap, and streams that are not zlib, read as before.
+- Every native-tool call now runs under a process-tree memory bound in addition to its
+  timeout: `album`'s `ffmpeg` silence measurement (1 GiB), `sync`'s `ffmpeg` decode
+  (1 GiB), `transcribe` and `sync`'s `whisper-cli` calls (8 GiB), and `sync`'s child
+  process (scaled by track length and model). Past either bound, the whole process tree is
+  killed and the track fails cleanly. On Windows, where the bundled `bounded_run` library
+  cannot yet enforce a memory bound, calls remain bounded in time only.
+- `album`'s `ffmpeg` silence measurement now restricts input to the `file` protocol, a
+  `file:` path prefix, and an audio demuxer whitelist (`mp3,wav`), so a disguised track
+  holding an ffconcat or HLS playlist cannot open other files.
+
+### Added
+
+- The bundled `bounded_run` library adds whole-tree memory enforcement (`memory_limit=`,
+  failing closed when the process tree cannot be watched), `stream_bounded` for streaming
+  subprocesses under tree kill and memory bounds, and validation rejecting non-finite or
+  non-positive timeouts before spawning.
+
+### Changed
+
+- `album --mode fix-text` and `--mode paste` word the reason they skip a track holding
+  timed lyrics, or no text, as `it does not hold untimed lyrics alone`, where it was
+  `its lyrics are not untimed only`. Nothing else about the skip changes.
+- `sweep.md` states its two link rules once, under "The two link rules": an album
+  reached through a link, and a name that is itself a link or junction. The sections
+  that restated them point there.
+- `transcribe/samples/README.md` clarifies the working folder (`transcribe/`), uses
+  `python` from the active venv, separates the two `diff` commands, and documents expected
+  `[re:]` version and timestamp differences in `jfk.lrc`.
+- Sample docs template `mktemp` paths portably across platforms, and cross-platform test
+  and path handling fixes keep the suites passing on Linux and Windows as well as macOS.
+
 ## 0.5.1 - 2026-11-17
 
 ### Added
