@@ -48,6 +48,8 @@ def prune_folders(folders: tuple[Path, ...]) -> None:
 
 def make_workdir(dest_dir: Path) -> Path:
     """A temporary folder inside the destination, so each rename stays on one filesystem."""
+    if dest_dir.is_symlink():
+        raise OSError(f"destination folder is a symbolic link: {dest_dir}")
     dest_dir.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix=TEMP_PREFIX, dir=dest_dir))
 

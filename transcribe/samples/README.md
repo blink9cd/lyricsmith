@@ -26,3 +26,22 @@ The `.lrc`'s `[re:]` line names both the `lyricsmith transcribe` version and the
 version the sample was made with, and whisper.cpp's line timestamp can shift slightly across
 releases or hardware, so the first `diff` may report those lines while `jfk.txt` matches
 verbatim.
+
+## Vocal-stem run (`--vocals`, `--tracks-from`, `--min-words`)
+
+To verify the `--vocals` pipeline using `sync`'s interpreter (with `sync/requirements-sync.txt`
+installed and the pinned htdemucs models fetched via `sync --mode fetch-models`), run over
+a one-line list pointing to `jfk.wav` into a scratch folder. Replace the example interpreter
+path below (`$HOME/.local/share/lyricsmith/venv-sync/bin/python`) with your own sync
+virtual environment's Python binary:
+
+```bash
+OUT="$(mktemp -d "${TMPDIR:-/tmp}/transcribe-vocals.XXXXXX")"
+printf '%s\n' "$SAMPLE" > "$OUT/tracks.txt"
+"$HOME/.local/share/lyricsmith/venv-sync/bin/python" transcribe.py \
+  --tracks-from "$OUT/tracks.txt" --vocals --min-words 10 --output-dir "$OUT/out"
+diff "$OUT/out/jfk.txt" samples/jfk.txt
+```
+
+To verify the word floor, repeat into a fresh output folder with `--min-words 999`; the
+run exits `0`, prints `under the floor 1`, and writes no `.lrc` or `.txt`.

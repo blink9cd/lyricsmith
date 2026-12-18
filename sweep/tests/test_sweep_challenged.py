@@ -182,7 +182,9 @@ class RunOrderTest(sf.SweepCase):
         notice = sc.challenged_notice("Artist/A1", (_GENIUS,))
         self.assertEqual(self.notes.count(notice), 1)
         # Only the resume visits A2 first.
-        self.assertLess(self.notes.index(notice), self.notes.index("[1/2] Artist/A2"))
+        self.assertLess(
+            self.notes.index(notice), self.notes.index("[1/2] Artist/A2 · 0s elapsed")
+        )
         # The resume's count line comes first, then the notice.
         count = len(self.notes) - 1 - self.notes[::-1].index("2 of 2 albums to visit")
         self.assertLess(count, self.notes.index(notice))

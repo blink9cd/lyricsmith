@@ -2,6 +2,173 @@
 
 Notable changes to lyricsmith, newest first.
 
+## 0.7.0 - 2026-12-17
+
+### Added
+
+- `transcribe --vocals` separates each track's vocals with htdemucs in a bounded,
+  network-refusing child process (`transcribe/src/at_vocals_child.py`) before running
+  `whisper-cli` with the shipped settings so timestamps stay the track's. Shared decode
+  and separation helpers (`lyricsmith_project/src/lyricsmith_stems.py`) and the shared
+  `album --offline` embedding step (`lyricsmith_project/src/lyricsmith_embed.py`) are reused
+  by both `sync` and `transcribe`; full-mix `transcribe` stays free of PyTorch. Added
+  `--tracks-from` (UTF-8, LF-terminated list of one absolute track path per line, no
+  symlinks), `--min-words` (default `10` under `--vocals`; shorter transcripts write
+  nothing and are counted as `under the floor`), `--embed`, and `--changed-list`
+  (requires `--embed`). Missing PyTorch/demucs packages or pinned htdemucs models fail
+  at setup (exit `2`) naming `sync`'s interpreter and `sync/requirements-sync.txt`.
+
+- FLAC, M4A, OGG, and OPUS support across `album`, `sweep`, `dock`, and `sync --embed`
+  alongside MP3. FLAC, OGG, and OPUS store synced LRC text in `LYRICS` and plain text in
+  `UNSYNCEDLYRICS` (Vorbis comments); M4A stores synced or plain text in the `\xa9lyr` MP4
+  atom. Neither carries an `id3_version` or native `SYLT` frame (`id3_version` is `null` in
+  manifests; `id3_version` on a non-MP3 track is refused). Stem collisions (for example
+  `01 Song.mp3` and `01 Song.flac` in the same folder) continue to fail the second track at
+  backup so sidecars and exports never overwrite each other. `album`'s ffmpeg silence
+  demuxer allowlist now includes `flac`, `mov`, and `ogg`; `dock` accepts `.flac`, `.m4a`,
+  `.ogg`, and `.opus` drops and Quick Actions (with `org.xiph.ogg` and `org.xiph.opus` UTIs
+  added to `dock_kit`).
+- `sweep --mode expand` fixes a machine-timed track sung more often than its text writes
+  it. For each track of `--tracks-from` (the repeat survey's list) it reads the track's
+  hearing as the survey does, copies into its text each line of four words or more the
+  transcript sings again (a similarity of `--match`, `0.75` unless given), in the order
+  heard, and stages the expanded text in `--out`. `--preview` stops there; otherwise
+  `sync` times a staged copy of the track and `album --mode expand` writes the result.
+  The transcript is aligned to the text as a whole, scoring each reading (a gain per
+  word a match hears, a cost per line left unheard and per repeat started), so a chorus
+  heard again past a verse whisper missed is the text's own later chorus, one heard
+  again before that verse is a repeat, and a longer near twin further on never takes a
+  line sung again. A line is copied only as often as it is sung beyond the times the
+  text writes it, so a line heard out of order but sung once, as two lines swapped, or a
+  chorus sung as often as written, gains no copy, and a cold-open chorus is copied right
+  after the text's first chorus. A looped short phrase copies nothing; a transcript
+  holding one line back to back four or more times, counted on the line's words so a
+  line the text writes twice, or a letter apart, loops too, leaves its track unchanged
+  (`transcript loops`), while two lines sung in turn do not; the lines between two
+  copies come along only when none of them could be matched; a blank line or a header is
+  never copied; and a track whose text changed since it was heard is passed over. The
+  summary counts the tracks left unchanged and passed over by reason. `samples/expand/`
+  holds a hand run of the matcher.
+- `album --mode expand --track <file> --lrc-from <staged .lrc>` writes a staged,
+  re-timed expansion into one track, under the album's lock and backup: both lyrics
+  frames and the `.lrc`, its `[by:machine timed]` label kept. It refuses a staged file
+  that is not machine timed or holds more than copies of the track's own lines (exit
+  `4`), and `--mode undo` puts the old frames and `.lrc` back.
+- `sync --record` keeps a per-track record of a run that times tracks, at
+  `.lyricsmith/sync/<run id>/record.json` in the `--path` folder, naming it first on
+  stdout as `record: .lyricsmith/sync/<run id>/`: each planned track with its outcome and
+  the lines under its row, rewritten as each track ends. Without the option a run keeps
+  none. The Dock app's Sync timing runs with it, and its pane now lists those tracks as
+  the run fills them and once it ends, in place of the earlier Find lyrics run's list it
+  used to show. Album's undo never takes a sync record for a run and prune leaves it;
+  album's accept removes it with the rest of the album's `.lyricsmith` folder.
+- `sync --progress-lines` makes a run also print `track <n> of <total>` to stdout after
+  each finished track's rows, flushed at once, as album's option of the same name does.
+  The Dock app's Sync timing now runs with it, so its strip draws a bar.
+- The Dock app's window follows a run's record while it goes on, filling in each
+  track's row as it finishes, under the album's cover and a progress bar. The cover is
+  the first of `cover` or `folder` as `.jpg`, `.jpeg`, or `.png`, or `front.jpg` or
+  `front.png`, in the folder, else the first track's embedded picture, else the app's
+  icon. A track a Stop interrupted reads `stopped`,
+  quietly, rather than `error`. A track marked for a look has a gray line under it for
+  each reason: `flagged: <rule> (<detail>)` for each check flag, `failed at <stage>:
+  <message>` for an error, and `no lyrics source had this track` for one not found.
+- The dock's `install-app` mode installs **Lyricsmith**, a Dock app. A folder dropped
+  on its icon or its window is queued and run as the Quick Action runs it, now with
+  `--progress-lines`, and the window shows the queue, the running folder's
+  `track <n> of <total>`, the history, and each finished run's tracks with their
+  outcome, source, and kind. A folder's newest run offers **Undo**, after asking, and
+  **Sync timing**, when the run wrote untimed lyrics, which runs
+  `sync --mode run --embed` in the interpreter named by `--python sync=<path>` at
+  install. A Stop sends Ctrl-C's signal and gives the run six minutes to finish the
+  save in hand. The dock's shared libraries now include `signed_app` and the libraries
+  it imports, which the app's install and removal need.
+- `album --progress-lines` makes a run also print `track <n> of <total>` to stdout as
+  each track's record is written, flushed at once, before the summary, so a program
+  reading stdout through a pipe can show the run's progress. The line names no track,
+  a track whose record cannot be written prints none, and a dry run prints none. Every
+  mode but `run` refuses the option with exit `2`. Without it stdout is unchanged.
+  Before any track, once the backup has written the run's record, it first prints
+  `backup: .lyricsmith/<run id>/`, flushed, naming the record so a reader can follow
+  each track's outcome while the run goes on; a run refused before its backup prints
+  none.
+- `sweep --mode repeat-survey` lists the machine-timed tracks sung more often than
+  their text writes them: each the hearing log holds a `sung` hearing of by `--model`
+  whose transcript has at least `--multiple` (default `1.6`) times the words of the
+  track's text now. Any other considered record is passed over and counted by its
+  reason: path not lexically normal, outside the library, reached through a link, path
+  a list cannot hold, track missing, text unreadable, no machine-timed text now, text
+  changed since heard, or a text of no words. A record logged through a link to
+  `--library` (as `sync` logs a hearing over a linked library) is taken, and listed by
+  its path below the resolved library. The list goes to `--out` in the
+  `--changed-list` format, written atomically; the summary prints only counts and a
+  histogram of the ratios.
+- `dock/dock.py` installs a Finder Quick Action, **Lyricsmith: Find lyrics**, that queues each
+  selected album folder and runs `album --mode run` on it in turn, then posts one
+  notification per folder: `<N> got lyrics, <M> need a look`, or `1 needs a look` for
+  one. It never runs `sync`. It is listed under right-click > Quick Actions once checked
+  there in Customize..., which install says how to do. A failed folder's notification
+  gives the album tool's own reason, with the folder named but not its path, and no
+  Automator alert is shown. A run stopped from Finder's menu-bar gear is recorded as
+  stopped and is not run again until the folder is dropped again.
+
+### Changed
+
+- `dock --mode install-app` no longer requires `--python sync=<path>`: omit it to install
+  `Lyricsmith.app` for `album` runs without setting up sync's PyTorch stack (running
+  **Sync timing** without it reports a missing interpreter cleanly).
+- `dock` now ships a pre-rendered `dock/icon/AppIcon.icns` beside its SVG drawings;
+  `install-app` reuses it automatically (via `signed_app`) so Inkscape is only needed when regenerating the
+  icon from edited SVGs.
+- The Dock app's running and waiting folders sit under a **Now** heading, drawn as the
+  **Done** list's rows, with a bar under the running folder's `track <n> of <total>`; the
+  waiting line names the first folder, `1 waiting: <name>` or
+  `3 waiting: <name> and 2 more`. A folder dropped while another runs no longer moves
+  the window off the run in progress, and its pane reads
+  `Starts after the run in progress.` Sync timing's pane names its action
+  (`Sync timing: track 2 of 6`) and shows the tracks of the run it times, under
+  `Timing the tracks of the run below.`, where it read
+  `No track list has been recorded for this run.`
+
+- `album --mode undo` counts only the tracks it put back. A track already as its backup
+  found it, one the run found nothing for or never reached, is left unwritten and its row
+  reads `unchanged` instead of `undone`; it is still marked undone in the run's manifest.
+  The counts line adds `unchanged <n>` at its end, after `errors`, so a reader of its
+  first three counts reads them as before:
+  `undone 2 · already undone 0 · errors 0 · unchanged 9`. A newer run sharing only
+  unchanged tracks is no longer warned of, since this undo overwrote nothing of it, and
+  an undo that put nothing back reads no newer run at all.
+
+- `album --mode fix-text` no longer removes a text that a provider's answer agrees
+  with. When the transcript sings no candidate but a provider's answer has a word
+  similarity of 0.90 or more to the stored text, the removal is withheld and the row
+  reads `kept existing: removal withheld, another source agrees (<source>, similarity
+  <n>)`. An answer identical to the stored text counts too; another track's text
+  never does. Agreement is asked after the failed-provider guards and before
+  `--hold-for-genius` and the spoken-album guard, so an agreed track is never put on
+  the hold list. The `removal withheld:` line in `album`'s summary and `sweep`'s report
+  counts it as `another source agrees <n>`, and `sweep`'s ledger records it as
+  `agreed`, read as `0` from an older line.
+
+- `album`'s Genius step runs on lyricsgenius 3.19.0, whose song search asks Genius's
+  keyed API (`api.genius.com/search`) first and the unkeyed site's searches only when it
+  finds no match. So the Genius key now goes, as a bearer header, on each lookup's
+  first request, as it already did on a song lookup; the unkeyed searches and the lyrics
+  page still carry none. A refused or revoked key (`401`) is now the Genius step's error
+  on every track, where it once read as nothing found for a song Genius lacks. A
+  challenge on any search is still retried on the step's schedule and then recorded as
+  an error, never as nothing found; a refusal on the first search now names the keyed
+  API as its host.
+
+### Fixed
+
+- The Dock app's Sync timing row now gives its count, `<N> tracks timed`, where it read
+  `finished (exit 0)` whenever the run timed no track: sync's count line names only the
+  outcomes a run saw, or reads `nothing to time`, and the manifest read only a line that
+  began with `timed`. It now finds `timed <N>` anywhere in the count line and reads a
+  count line without one as `0 tracks timed`, through the dock kit's new summary
+  `defaults`. A run that printed no count line still reads `finished (exit 0)`.
+
 ## 0.6.0 - 2026-12-07
 
 ### Security

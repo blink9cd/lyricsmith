@@ -23,7 +23,7 @@ against it. A transcript longer than the store keeps is said beneath the row, un
 Its caller holds Ctrl-C around it and the track's ``--by-hand-list`` row together, so a
 row and its record are kept or lost as one. A failed write or removal is said beneath
 the track's row, and the run then exits 1.
-Nothing here prints.
+Nothing here prints but the run's record, which says when it stops (`sy_record`).
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from typing import Final
 
 import sy_located  # noqa: F401 - puts the other tools and libraries on sys.path
 import sy_by_hand
+import sy_record
 import sy_kind
 import sy_plan
 from lyrics_heard import text_fingerprint
@@ -273,18 +274,32 @@ def open_store(
 
 @dataclass(frozen=True)
 class Kept:
-    """Where each finished track is recorded: the --by-hand-list, and the --heard-dir."""
+    """Where each finished track is recorded: the list, the store, and the run's record.
+
+    The --by-hand-list, the --heard-dir, and the run's own record (`sy_record`) when it
+    keeps one.
+    """
 
     recorder: sy_by_hand.Recorder
     keeper: Keeper
+    log: sy_record.Log | None = None
 
     def record(self, planned: Planned, result: TrackResult) -> TrackResult:
-        """*result* kept in the store, then listed; any note for its row added.
+        """*result* kept in the store, listed, then in the run's record; its notes added.
 
         The store first: the list's save holds Ctrl-C itself and raises it once saved,
-        so taken second, a Ctrl-C in it can never part the row from the record.
+        so taken second, a Ctrl-C in it can never part the row from the record. The
+        run's record takes the result with every note, as its row prints it; when that
+        held Ctrl-C is raised, it takes the store's result instead, since the list's
+        note never came back, so the track still has its entry.
         """
-        return self.recorder.record(self.keeper.keep(planned, result))
+        kept = self.keeper.keep(planned, result)
+        try:
+            kept = self.recorder.record(kept)
+        finally:
+            if self.log is not None:
+                self.log.add(kept)
+        return kept
 
 
 def kept_lines(keeper: Keeper) -> list[str]:

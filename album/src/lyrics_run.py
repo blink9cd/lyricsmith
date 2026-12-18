@@ -427,6 +427,7 @@ def run_album(
     started: datetime,
     progress: Callable[[str], None],
     step: TrackStep = _process,
+    progress_out: Callable[[str], None] | None = None,
 ) -> RunReport:
     """Run *album*: lock, back up every track, then take each through *step*.
 
@@ -436,6 +437,7 @@ def run_album(
     `OSError` from the lock or the backup, before any MP3 changed. Nothing beside an
     MP3 changes until the backup has written its manifest. Each finished track is
     recorded in the manifest at once; a run nothing cut short is then marked complete.
+    *progress_out*, when given, takes the record's line, then each track's count.
     """
     with album_lock(album, acquire=acquire_lock):
         progress(f"backing up {track_count(len(tracks))}")
@@ -461,7 +463,9 @@ def run_album(
             youtube_music=options.youtube_music,
             tekstowo=options.tekstowo,
             retried=options.retried,
+            progress_out=progress_out,
         )
+        recorder.announce_record()
         ctx = TrackContext(album, run_dir, providers, options, stages)
         fetches: list[TrackFetch] = []
         _run_tracks(ctx, recorder, step, fetches)

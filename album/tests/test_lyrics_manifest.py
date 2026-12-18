@@ -186,8 +186,8 @@ class ManifestRefusalTest(fixtures.IsolatedCase):
         assert after_read is not None
         self.assertIsNone(after_read.withheld)
 
-    def test_a_track_path_must_name_an_mp3(self) -> None:
-        for path in ("01.flac", "CD1/01", "01.mp3/notes.txt", "CD1/.mp3"):
+    def test_a_track_path_must_name_a_supported_track(self) -> None:
+        for path in ("01.wav", "CD1/01", "01.mp3/notes.txt", "CD1/.mp3", "CD1/.flac"):
             with self.subTest(path=path):
                 document = mb.document()
                 mb.first_track(document)["path"] = path
@@ -481,8 +481,10 @@ class ManifestPropertyTest(fixtures.IsolatedCase):
         paths = [track.path for track in manifest.tracks]
         self.assertEqual(len(set(paths)), len(paths))
         for track in manifest.tracks:
-            self.assertEqual(Path(track.path).suffix.lower(), ".mp3")
-            if track.id3_version is None and track.before is not None:
+            self.assertIn(Path(track.path).suffix.lower(), lr.TRACK_SUFFIXES)
+            if not lr.is_mp3_name(track.path):
+                self.assertIsNone(track.id3_version)
+            elif track.id3_version is None and track.before is not None:
                 self.assertEqual(track.before.frames, ())
 
     @given(st.one_of(st.binary(max_size=100), _JSON.map(mb.encode)))

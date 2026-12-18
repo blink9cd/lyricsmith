@@ -150,13 +150,20 @@ class ProviderPassTest(FixCase):
         self.assertEqual(undone.code, album.EXIT_OK, undone.stdout + undone.stderr)
         self.assertEqual((rb.snapshots(paths), raw(paths)), before)
 
-    def test_an_answer_of_the_refused_words_is_skipped(self) -> None:
+    def test_an_answer_of_the_refused_words_is_skipped_and_agrees(self) -> None:
+        # Never judged or written, yet it agrees with the stored text, so the
+        # removal is withheld as another source agreeing: the text stays as it was.
         paths = self.build(song_track(1, HARBOR, txt=QUARRY), sung_neighbor())
         self.hear(paths[0], HARBOR)
         self.answer({TITLES[HARBOR]: QUARRY.upper()})
         result = self.fix()
         self.assertEqual(result.code, album.EXIT_OK, result.stdout + result.stderr)
-        self.assertIs(self.outcome(paths[0].name).status, lr.OutcomeStatus.REMOVED)
+        outcome = self.outcome(paths[0].name)
+        self.assertIs(outcome.status, lr.OutcomeStatus.KEPT_EXISTING)
+        self.assertEqual(
+            outcome.withheld, "another source agrees (LRCLIB, similarity 1.000)"
+        )
+        self.assertEqual(paths[0].with_suffix(".txt").read_text("utf-8"), QUARRY)
 
     def test_an_unsung_answer_is_not_written(self) -> None:
         paths = self.build(song_track(1, HARBOR, txt=QUARRY), sung_neighbor())

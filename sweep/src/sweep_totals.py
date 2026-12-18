@@ -2,7 +2,7 @@
 
 Summed from the visits' ledger entries, never from their manifests again: the written
 tracks by category, the removed ones by reason and the kept ones whose removal a fix
-withheld on an album that looks spoken (`lyrics_categories`), the tracks
+withheld, by why (`lyrics_categories`), the tracks
 each provider refused by reason and the retries by provider and reason
 (`lyrics_refusal_tally`, a lookup an open breaker left unsent under ``breaker open``),
 each formatted by the album summary's own formatter, so the
@@ -69,7 +69,8 @@ def sum_categories(entries: Iterable[LedgerEntry]) -> OutcomeCategories:
         _add(removed, counts.removed_by)
     withheld = sum(counts.withheld for counts in counted)
     held = sum(counts.held for counts in counted)
-    return OutcomeCategories(written, removed, withheld, held)
+    agreed = sum(counts.agreed for counts in counted)
+    return OutcomeCategories(written, removed, withheld, held, agreed)
 
 
 def total_lines(entries: Sequence[LedgerEntry]) -> list[str]:

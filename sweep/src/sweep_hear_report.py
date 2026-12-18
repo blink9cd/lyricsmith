@@ -94,7 +94,7 @@ def _notice(text: str) -> None:
 ALBUM_PARTS: Final = 2
 
 
-def _linked_below(album: Path, track: Path) -> bool:
+def linked_below(album: Path, track: Path) -> bool:
     """True when *track*, or a folder between *album* and it, is a link or a junction.
 
     A step that cannot be looked at counts as one, so the row is refused, never read.
@@ -149,7 +149,7 @@ def _row_inside(row: StrataRow, library: Path) -> bool:
         return False
     if track == album or not track.is_relative_to(album):
         return False
-    if _linked_below(album, track):
+    if linked_below(album, track):
         return False
     return not is_linked(album, library)
 

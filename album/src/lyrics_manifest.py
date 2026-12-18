@@ -63,6 +63,7 @@ from lyrics_records import (
     TrackBefore,
     TrackOutcome,
     is_mp3_name,
+    is_track_name,
 )
 from lyrics_manifest_fields import (
     Fields,
@@ -313,10 +314,10 @@ def _version(value: object, where: str) -> tuple[int, int]:
 
 
 def _mp3_path(value: object, where: str) -> str:
-    """*value* as an album-relative path to an MP3, the suffix in any case."""
+    """*value* as an album-relative path to a supported audio track, any suffix case."""
     text = relative_path(value, where)
-    if not is_mp3_name(text):
-        raise malformed(where, "a path to an MP3")
+    if not is_track_name(text):
+        raise malformed(where, "a path to a supported audio track")
     return text
 
 
@@ -338,9 +339,19 @@ def _track(value: object, where: str) -> ManifestTrack:
         undone=fields.flag("undone"),
         displaced=fields.each("displaced", relative_path),
     )
-    if track.id3_version is None and track.before is not None and track.before.frames:
+    mp3 = is_mp3_name(track.path)
+    if (
+        mp3
+        and track.id3_version is None
+        and track.before is not None
+        and track.before.frames
+    ):
         raise ManifestSchemaError(
             f"malformed manifest: {where} has backed-up frames but no ID3 version"
+        )
+    if not mp3 and track.id3_version is not None:
+        raise ManifestSchemaError(
+            f"malformed manifest: {where} is not an MP3 but carries an ID3 version"
         )
     return track
 

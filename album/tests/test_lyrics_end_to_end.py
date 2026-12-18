@@ -71,8 +71,8 @@ album undo {run_id}: 3 tracks under album
  #  track               undo
  1  01 Keeper.mp3       undone
  2  CD2/02 Orchard.mp3  undone
- 3  CD2/03 Mill.mp3     undone
-undone 3 · already undone 0 · errors 0
+ 3  CD2/03 Mill.mp3     unchanged
+undone 2 · already undone 0 · errors 0 · unchanged 1
 """
 
 

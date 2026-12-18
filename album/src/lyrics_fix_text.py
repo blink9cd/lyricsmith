@@ -16,6 +16,12 @@ up is still there for the track it belongs to), then the providers' untimed answ
 candidate whose words are the refused text's, or a text already judged, is passed over,
 and none after the winner is drawn, so no provider is asked once a text has won.
 
+With none sung, `agreeing` reads every provider answer drawn, those `first_sung` passed
+over included: one whose word similarity to the refused text
+(`lyrics_check.word_similarity`) is at least `AGREEMENT_MIN_SIMILARITY` agrees with it,
+and the fix withholds the removal. Another track's stored text never agrees: a
+duplicate or a reprise is no evidence the text is right.
+
 A sibling's text keeps the provider the album's runs record for that sibling
 (`lyrics_provenance`). One no run recorded is written under `Source.ALBUM_TEXT`,
 another track's text: no provider is named that did not give it, the provider that
@@ -44,6 +50,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import lyrics_pinned
+from lyrics_check import word_similarity
 from lyrics_compare import judged_lyrics, timed_lyrics
 from lyrics_heard import judge_words, little_heard, not_sung, text_fingerprint
 from lyrics_heard import words_of_text as words_of_text
@@ -69,6 +76,10 @@ SKIP_MACHINE_TIMED = "its timed lyrics are machine made"
 NOT_THE_HEARD_FILE = "it is no longer the file its transcript was heard from"
 #: What a sibling's text is written under when no run recorded where it came from.
 UNRECORDED_SIBLING = Source.ALBUM_TEXT
+#: The least word similarity to the refused text at which a provider's answer agrees
+#: with it, so the fix withholds the removal: a transcript that heard little of a
+#: loud track is weaker evidence than two sources agreeing.
+AGREEMENT_MIN_SIMILARITY = 0.90
 
 
 class TextChangedError(LyricsError):
@@ -248,4 +259,23 @@ def first_sung(
         heard = judge_words(words, transcript)
         if not little_heard(heard) and not not_sung(heard):
             return candidate
+    return None
+
+
+def agreeing(
+    answers: Iterable[Candidate], refused: Sequence[str]
+) -> tuple[Candidate, float] | None:
+    """The first provider answer agreeing with the *refused* words, and its similarity.
+
+    An answer agrees when its words' similarity to *refused* is at least
+    `AGREEMENT_MIN_SIMILARITY`; the first in draw order wins. A sibling's text (one
+    with an origin) never agrees. None when no answer does.
+    """
+    for answer in answers:
+        if answer.origin is not None:
+            continue
+        words = words_of_text(answer.lyrics.plain_text())
+        score = word_similarity(list(refused), words)
+        if score >= AGREEMENT_MIN_SIMILARITY:
+            return answer, score
     return None

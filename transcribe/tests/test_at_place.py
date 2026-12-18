@@ -76,6 +76,14 @@ class PlaceTest(IsolatedCase):
         at_place.remove_workdir(workdir)
         self.assertFalse(workdir.exists())
 
+    def test_make_workdir_refuses_symlinked_destination(self) -> None:
+        real_dir = self.root / "real_out"
+        real_dir.mkdir()
+        self.dest.parent.mkdir(parents=True)
+        self.dest.symlink_to(real_dir, target_is_directory=True)
+        with self.assertRaises(OSError):
+            at_place.make_workdir(self.dest)
+
 
 class MirrorFolderTest(IsolatedCase):
     def test_missing_folders_lists_only_the_absent_ones_deepest_first(self) -> None:

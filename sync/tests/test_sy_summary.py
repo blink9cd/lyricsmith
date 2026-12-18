@@ -114,12 +114,12 @@ class SummaryTest(sy_cases.IsolatedCase):
         self.assertFalse(any("embed them" in line for line in embedded))
 
     def test_a_track_of_another_format_is_named_as_staying_a_sidecar(self) -> None:
-        flac = ROOT / "One" / "01 F.flac"
+        wav = ROOT / "One" / "01 F.wav"
         footer = ss.footer_lines(
-            [TrackResult(flac, Outcome.TIMED)], album=DISPATCHED, sidecars=(flac,)
+            [TrackResult(wav, Outcome.TIMED)], album=DISPATCHED, sidecars=(wav,)
         )
-        self.assertIn(f"stays a sidecar: {flac.with_suffix('.lrc')}", footer[1])
-        self.assertIn("embeds MP3s only", footer[1])
+        self.assertIn(f"stays a sidecar: {wav.with_suffix('.lrc')}", footer[1])
+        self.assertIn("MP3, FLAC, M4A, OGG, and OPUS only", footer[1])
 
     def test_an_interrupted_run_says_how_many_tracks_are_left(self) -> None:
         line = ss.interrupted_line(3)

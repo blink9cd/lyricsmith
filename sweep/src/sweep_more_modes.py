@@ -1,8 +1,9 @@
 """The sweep's modes past the album-visiting ones: names, help, options, refusals, runners.
 
-Three of them are read-only sample modes, and the fourth, the paste walk, writes tracks,
-one at a time through the album tool's own ``--mode paste``, never visiting a whole
-album. The entry point is near the file-length bar, so each such mode registers here:
+Three of them are read-only sample modes, the repeat survey writes only its list, and
+the paste walk and the expansion write tracks, one at a time through the album tool's
+own ``--mode paste`` and ``--mode expand``, never visiting a whole album. The entry
+point is near the file-length bar, so each such mode registers here:
 the entry point adds `MODE_NAMES` to ``--mode``'s choices and `MODE_HELP` to its help,
 calls `epilog` on its own epilog, calls `refuse` before its own refusals, and dispatches
 through `RUNNERS`. Each option's keywords are an `OptionSpec` here, but the entry point
@@ -20,7 +21,11 @@ there; ``--out`` is the draw's too, so an option two modes here own is refused o
 the modes that own neither. **The paste walk** (`sweep_paste`) takes ``--from``, and
 ``--heard-dir``, both required there, ``--changed-list`` and ``--lang``: the last three
 are the sweep's own options, which it shares (`_SHARED`), so the entry point's
-refusals are told to let it have them. Each refuses
+refusals are told to let it have them. **The repeat survey**
+(`sweep_repeat_survey`) takes ``--hearing-log`` and ``--out``, both required there,
+``--model`` and ``--multiple``. **The expansion** (`sweep_expand`) takes
+``--tracks-from``, ``--hearing-log`` and ``--out``, all required there, ``--model``,
+``--match`` and ``--preview``. Each refuses
 every other option set to anything but its default, by the parser's own defaults
 (`refuse`), so an option added to the sweep later is refused by each with no change
 here; every other mode refuses their options the same way. Nothing here prints but
@@ -37,18 +42,30 @@ from typing import Final, TypedDict
 
 import sweep_located  # noqa: F401 - puts album and the libraries on sys.path
 import sweep_draw
+import sweep_expand
+import sweep_expand_text
 import sweep_genius_check
 import sweep_genius_lists
 import sweep_hear_report
 import sweep_paste
+import sweep_repeat_survey
 from sweep_types import absolute_path
 
 MODE_DRAW: Final = "draw"
 MODE_HEAR_REPORT: Final = "hear-report"
 MODE_GENIUS_CHECK: Final = "genius-check"
 MODE_PASTE: Final = "paste"
+MODE_REPEAT_SURVEY: Final = "repeat-survey"
+MODE_EXPAND: Final = "expand"
 #: The modes registered here, added to ``--mode``'s choices.
-MODE_NAMES: Final = (MODE_DRAW, MODE_HEAR_REPORT, MODE_GENIUS_CHECK, MODE_PASTE)
+MODE_NAMES: Final = (
+    MODE_DRAW,
+    MODE_HEAR_REPORT,
+    MODE_GENIUS_CHECK,
+    MODE_PASTE,
+    MODE_REPEAT_SURVEY,
+    MODE_EXPAND,
+)
 #: Their part of ``--mode``'s help, after the album-visiting modes'.
 MODE_HELP: Final = (
     " draw: draw a sample of provider-timed tracks to hear into --out as a track "
@@ -59,6 +76,11 @@ MODE_HELP: Final = (
     "API has, writing no track."
     " paste: walk the --from has-it list, opening each track's Genius page and "
     "pasting the copied lyrics in through the album tool's paste, at a terminal."
+    " repeat-survey: list into --out each machine-timed track the hearing log "
+    "heard sung with at least --multiple times its text's words, reading only."
+    " expand: for each --tracks-from track, copy into its machine-timed text each "
+    "line its transcript sings again, stage it in --out, time it with sync and "
+    "write it through the album tool's expand."
 )
 #: An option, by its parsed name and its flag.
 _Option = tuple[str, str]
@@ -74,6 +96,20 @@ _OWN: Final[Mapping[str, tuple[_Option, ...]]] = MappingProxyType(
         ),
         MODE_GENIUS_CHECK: (("tracks_from", "--tracks-from"), ("out", "--out")),
         MODE_PASTE: (("from_list", "--from"),),
+        MODE_REPEAT_SURVEY: (
+            ("hearing_log", "--hearing-log"),
+            ("model", "--model"),
+            ("out", "--out"),
+            ("multiple", "--multiple"),
+        ),
+        MODE_EXPAND: (
+            ("tracks_from", "--tracks-from"),
+            ("hearing_log", "--hearing-log"),
+            ("model", "--model"),
+            ("out", "--out"),
+            ("match", "--match"),
+            ("preview", "--preview"),
+        ),
     }
 )
 #: The sweep's own options a mode here takes too, which the entry point lets it have.
@@ -93,6 +129,12 @@ _REQUIRED: Final[Mapping[str, tuple[_Option, ...]]] = MappingProxyType(
         MODE_HEAR_REPORT: (("hearing_log", "--hearing-log"), ("strata", "--strata")),
         MODE_GENIUS_CHECK: (("tracks_from", "--tracks-from"), ("out", "--out")),
         MODE_PASTE: (("from_list", "--from"), ("heard_dir", "--heard-dir")),
+        MODE_REPEAT_SURVEY: (("hearing_log", "--hearing-log"), ("out", "--out")),
+        MODE_EXPAND: (
+            ("tracks_from", "--tracks-from"),
+            ("hearing_log", "--hearing-log"),
+            ("out", "--out"),
+        ),
     }
 )
 
@@ -106,6 +148,8 @@ RUNNERS: Final[Mapping[str, Runner]] = MappingProxyType(
         MODE_HEAR_REPORT: sweep_hear_report.hear_report_mode,
         MODE_GENIUS_CHECK: sweep_genius_check.genius_check_mode,
         MODE_PASTE: sweep_paste.paste_mode,
+        MODE_REPEAT_SURVEY: sweep_repeat_survey.repeat_survey_mode,
+        MODE_EXPAND: sweep_expand.expand_mode,
     }
 )
 
@@ -160,7 +204,34 @@ _EPILOG_TEXT: Final = """\
   the walk ends, by the list's end or q, 1 when an album tool child ended
   unexpectedly, 2 for no terminal, a
   --from that is not a has-it list or a --heard-dir it cannot list, and 130
-  after Ctrl-C, the --changed-list keeping every track written."""
+  after Ctrl-C, the --changed-list keeping every track written.
+
+  Repeat-survey writes only --out and asks nothing: it reads every record of the
+  hearing log sync --mode hear wrote, and of the machine-timed tracks heard sung by
+  --model, lists in the --changed-list format each whose transcript holds at least
+  --multiple times the words of its text now. A track outside the library or
+  reached through a link, missing, whose text cannot be read, is no longer
+  machine-timed, changed since it was heard, or has no words is passed over. It
+  prints only counts: the records by what became of each, and the ratios in
+  buckets. It exits 0 once the list is written, and 2 for an --out inside the
+  library, a hearing log that is not a folder or cannot be listed, or a list it
+  cannot write.
+
+  Expand writes only into --out until the album tool writes: for each track of
+  --tracks-from (the repeat survey's list) it pairs the track with its hearing as
+  the repeat survey does, passing over one changed since it was heard, copies into
+  its machine-timed text each whole line of four words or more its transcript
+  sings again (similarity --match or over), in the order heard, and stages the
+  expanded text as a .txt in a folder of its own under --out. With --preview it
+  stops there. Otherwise it copies the track beside it, times the copy with sync (a
+  child under this interpreter, which must hold sync's install), and runs the
+  album tool's --mode expand on the library track with the staged .lrc, which
+  backs up, writes both lyrics frames and the .lrc, and refuses a .lrc that does
+  more than add copies; undo is that album run's. It prints each track's end and
+  the counts, and lists the tracks written in --out's changed.txt. It exits 0 once
+  every track ended, 1 when any failed, 2 for an --out inside the library or not
+  writable, a hearing log that is not a folder, a --tracks-from it cannot read or
+  a changed list it cannot write, and 130 after Ctrl-C."""
 #: Where the modes' paragraph goes in the entry point's epilog: before its exit codes.
 _EXIT_CODES: Final = "\n\nExit codes:"
 
@@ -170,7 +241,7 @@ class OptionSpec(TypedDict, total=False):
 
     type: Callable[[str], object]
     action: str
-    default: str | None
+    default: str | float | None
     help: str
 
 
@@ -181,17 +252,19 @@ SEED: Final[OptionSpec] = {
 }
 OUT: Final[OptionSpec] = {
     "type": absolute_path,
-    "help": "draw and genius-check only, and required there: the folder, never "
-    f"inside the library, the draw writes {sweep_draw.TRACKS_NAME} and "
+    "help": "draw, genius-check, repeat-survey and expand only, and required there: "
+    f"never inside the library; the folder the draw writes {sweep_draw.TRACKS_NAME} and "
     f"{sweep_draw.STRATA_NAME} into, or the check writes "
     f"{sweep_genius_lists.HAS_IT_NAME}, {sweep_genius_lists.NOT_ON_GENIUS_NAME} and "
-    f"{sweep_genius_lists.UNSURE_NAME} into.",
+    f"{sweep_genius_lists.UNSURE_NAME} into, the track list the repeat survey "
+    "writes, or the folder the expansion stages each track in, with "
+    f"{sweep_expand.CHANGED_NAME}.",
 }
 TRACKS_FROM: Final[OptionSpec] = {
     "type": absolute_path,
-    "help": "genius-check only, and required there: the track list to check, one "
-    "absolute path per line in the --changed-list format, such as a fix's "
-    "--hold-for-genius list; only read.",
+    "help": "genius-check and expand only, and required there: the track list to "
+    "check or expand, one absolute path per line in the --changed-list format, such "
+    "as a fix's --hold-for-genius list or the repeat survey's --out; only read.",
 }
 WITHHELD: Final[OptionSpec] = {
     "action": "store_true",
@@ -202,8 +275,8 @@ WITHHELD: Final[OptionSpec] = {
 }
 HEARING_LOG: Final[OptionSpec] = {
     "type": absolute_path,
-    "help": "hear-report only, and required there: the hearing log sync --mode "
-    "hear wrote, read only.",
+    "help": "hear-report, repeat-survey and expand only, and required there: the "
+    "hearing log sync --mode hear wrote, read only.",
 }
 STRATA: Final[OptionSpec] = {
     "type": absolute_path,
@@ -211,7 +284,27 @@ STRATA: Final[OptionSpec] = {
 }
 MODEL: Final[OptionSpec] = {
     "default": sweep_hear_report.DEFAULT_MODEL,
-    "help": "hear-report only: the whisper model file whose hearings are reported.",
+    "help": "hear-report, repeat-survey and expand only: the whisper model file "
+    "whose hearings are read.",
+}
+MULTIPLE: Final[OptionSpec] = {
+    "type": sweep_repeat_survey.multiple_value,
+    "default": sweep_repeat_survey.REPEAT_MULTIPLE,
+    "help": "repeat-survey only: list a track whose transcript holds at least this "
+    f"many times its text's words; at least {sweep_repeat_survey.MIN_MULTIPLE}.",
+}
+MATCH: Final[OptionSpec] = {
+    "type": sweep_expand_text.match_value,
+    "default": sweep_expand_text.MATCH_THRESHOLD,
+    "help": "expand only: the similarity, above 0 and at most 1, at which a stretch "
+    "of the transcript is a text line sung again.",
+}
+PREVIEW: Final[OptionSpec] = {
+    "action": "store_true",
+    # None, not False, when omitted, as every on/off flag of the sweep.
+    "default": None,
+    "help": "expand only: write each expanded text into --out and change nothing "
+    "else: no copy, no sync, no album tool.",
 }
 FROM: Final[OptionSpec] = {
     "type": absolute_path,

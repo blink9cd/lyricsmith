@@ -62,8 +62,11 @@ Providers:
   cool-down early.
 
 Output:
-  The summary goes to stdout alone; progress and notices go to stderr. A run or a
-  strip backs up every track, or the one --track names, under
+  The summary goes to stdout. With --progress-lines a run's stdout also
+  carries one 'backup: .lyricsmith/<run-id>/' line naming its record, printed
+  before the first track, then one 'track <n> of <total>' line per finished
+  track, all before the summary; progress and notices go to stderr. A
+  run or a strip backs up every track, or the one --track names, under
   <album>/.lyricsmith/<run-id>/ before it changes anything, and --mode undo
   puts the album back from there. --mode compare writes nothing into the album
   and takes no lock; after its table it prints one one-track strip command per
@@ -72,11 +75,16 @@ Output:
   track, writes the first text its transcript sings, the album's other untimed
   texts tried before the providers'; with none it removes the wrong text,
   backed up, as 'wrong text removed'. Every provider failing removes nothing,
-  and nor does an album that looks spoken (a Comedy or Spoken Word genre, or
-  most tracks not sung): its tracks read 'removal withheld'. With
+  and nor does a provider's answer that closely matches the stored text,
+  read 'removal withheld, another source agrees', or an album that looks
+  spoken (a Comedy or Spoken Word genre, or most tracks not sung): its tracks
+  read 'removal withheld'. With
   --hold-for-genius it never asks Genius, keeps each text every provider asked
-  answered without singing, read 'removal withheld, held for Genius', and lists
-  those tracks in that file.
+  answered without singing and none agrees with, read 'removal withheld, held
+  for Genius', and lists those tracks in that file.
+  --mode expand writes the --lrc-from text, sync's timing of the track's
+  machine-timed text with its lines sung again copied in, into both lyrics
+  frames and the .lrc, label kept, only when it adds nothing but copies.
   --mode prune removes the run folders nothing needs: a run whose every track is
   undone, with nothing set aside, and a backup that never finished; --dry-run first
   shows which.
@@ -96,14 +104,15 @@ Exit codes:
        or a compare with an ERROR row (a tag or sidecar it cannot read, or every
        provider asked failing); or a fix-text track whose wrong text a guard
        kept (a provider that failed or was cooling down, an unread track)
-  2    could not run: bad options, no album or no MP3, the album lock held by
-       another run, no run to check or undo, a chosen run whose manifest could
-       not be read, a --track outside the album, not one of its tracks or not in
-       the run, a --heard-dir that is not a folder, or an unusable --config; an
+  2    could not run: bad options, no album or no supported audio file, the
+       album lock held by another run, no run to check or undo, a chosen run
+       whose manifest could not be read, a --track outside the album, not one
+       of its tracks or not in the run, a --heard-dir that is not a folder, an
+       unreadable --lrc-from, or an unusable --config; an
        accept refused (an unfinished run, an unreadable manifest or run folder,
        an entry lyricsmith did not write, a link), nothing removed, or whose
        records could not be written, nothing removed but an earlier accept's
-       leftover; or an album-level step failed with an OS error before any MP3
+       leftover; or an album-level step failed with an OS error before any track
        changed (the lock, the backup, a manifest read)
   3    the work finished, or stopped part-way, but the run's record (its
        manifest) or the --changed-list file could not be written, or a fix's
@@ -114,10 +123,11 @@ Exit codes:
        compare's or a dry run's: a progress line or the summary that a closed
        stdout or stderr refused, which ends it with no summary; it outranks 1
        and 130, since undo needs the record
-  4    paste only: the track refused by its guards (no transcript record, its
-       text changed since it was heard, its tags or sidecars unreadable),
-       nothing written
-  5    paste only: the run was made, but its one track errored
+  4    paste and expand only: the track refused by its guards (a paste: no
+       transcript record, its text changed since it was heard, its tags or
+       sidecars unreadable; an expansion: no machine-timed text, or a staged
+       .lrc holding more than copies of its lines), nothing written
+  5    paste and expand only: the run was made, but its one track errored
   6    paste only: not written, the paste not sung or not lyrics to write
   130  interrupted (Ctrl-C); once the backup is done, the manifest records the
        tracks that finished; an accept stopped after its rename leaves

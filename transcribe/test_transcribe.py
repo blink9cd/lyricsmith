@@ -35,7 +35,7 @@ _MIN_GROUPED_TESTS_BY_FILE = {
     "test_at_discover.py": 11,
     "test_at_plan.py": 20,
     "test_at_label.py": 5,
-    "test_at_place.py": 5,
+    "test_at_place.py": 6,
     "test_at_summary.py": 5,
     "test_at_models_fetch.py": 18,
     "test_cli_transcribe.py": 20,
@@ -47,6 +47,9 @@ _MIN_GROUPED_TESTS_BY_FILE = {
     "test_cli_flag_defaults.py": 4,
     "test_live_whisper.py": 1,
     "test_at_located.py": 2,
+    "test_at_vocals.py": 7,
+    "test_at_vocals_live.py": 1,
+    "test_cli_vocals.py": 6,
 }
 
 

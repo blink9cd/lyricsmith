@@ -1,0 +1,56 @@
+# album_kit: shared album-run, file-safety, state, and deletion primitives for album tools.
+# Each table below is restated because the gate tools read only the NEAREST pyproject.toml,
+# so the root's setting does not reach here.
+
+[tool.ruff]
+# extend re-applies the root's pinned [tool.ruff.lint] at the ruff layer itself; declared
+# before target-version because ruff merges extend first.
+extend = "../pyproject.toml"
+target-version = "py312"
+
+[tool.mypy]
+# Held to Python 3.12: mypy reads only this key for the version floor.
+python_version = "3.12"
+# Re-declared, not inherited: mypy resolves [tool.mypy] from the nearest pyproject.toml.
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+# The kit's own front folder, src/ and tests/, then each sibling utility it imports as a
+# top-level module, which mypy cannot find on its own.
+mypy_path = [
+  "$MYPY_CONFIG_FILE_DIR",
+  "$MYPY_CONFIG_FILE_DIR/src",
+  "$MYPY_CONFIG_FILE_DIR/tests",
+  "$MYPY_CONFIG_FILE_DIR/../run_lock",
+  "$MYPY_CONFIG_FILE_DIR/../library_walk",
+  "$MYPY_CONFIG_FILE_DIR/../stdio_utf8",
+]
+
+[tool.dep_audit]
+# Re-declared, not inherited: the same pinning-only inner loop as the root.
+offline = "skip"
+
+[tool.gate_tree]
+# This root carries no unit marker of its own, so without `include` a tree sweep would
+# never gate its manifest or docs. The nearest-pyproject walk stops here, hence the
+# re-declaration.
+include = ["."]
+
+[tool.stdio_policy]
+# Re-declared so a folder-scoped lint run applies the stdio policy here.
+paths = ["."]
+
+[tool.pyproject_shadow]
+# ruff.lint.select is re-applied by [tool.ruff].extend above, but pyproject_shadow's guard
+# is presence-only, so it cannot see through extend; re-declaring the list would be a
+# second copy that drifts from the root's.
+allow_shadow = ["ruff.lint.select"]
+
+[tool.cli_doc_consistency]
+# Restated because the tool reads only the nearest pyproject: the workspace's two opt-ins.
+run_help = true
+check_positionals = true
+
+[tool.samples_presence]
+# album_kit is a shared library with no CLI and no input->output file transform;
+# consumers supply a ToolLayout and drive its primitives and lifecycle engines in-process.
+exempt = ["."]

@@ -428,6 +428,8 @@ class SweepCase(IsolatedCase):
         self.run_child: sweep_child.ChildRunner = self.fake
         self.notes: list[str] = []
         self.ledger = self.state / "lyricsmith" / "sweep" / "ledger.jsonl"
+        # The sweep's monotonic clock, in seconds: still unless a test moves it.
+        self.clock_s = 0.0
 
     def _sweep(
         self,
@@ -444,6 +446,7 @@ class SweepCase(IsolatedCase):
             now=fixed_now,
             progress=self.notes.append,
             entry=self.tmp / "album.py",
+            clock=lambda: self.clock_s,
         )
         options = replace(
             OPTIONS, limit=limit, restart=restart, offline=offline, lang=lang, skip=skip

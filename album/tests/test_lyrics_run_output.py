@@ -231,7 +231,7 @@ album undo 20261014T153012Z: 2 tracks under album
  #  track     undo
  1  01 A.mp3  undone  displaced: .lyricsmith/20261014T153012Z/undo/01 A.txt
  2  02 B.mp3  ERROR undo: track missing  displaced: .lyricsmith/20261014T153012Z/undo/02 B.lrc, .lyricsmith/20261014T153012Z/undo/02 B-2.lrc
-undone 1 · already undone 0 · errors 1
+undone 1 · already undone 0 · errors 1 · unchanged 0
 """
 
 

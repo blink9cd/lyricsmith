@@ -396,6 +396,9 @@ REMOVAL_WITHHELD = "removal withheld"
 #: Why a fix given ``--hold-for-genius`` withheld a removal: every source it asked
 #: answered, none sang, and Genius, never asked, might still have the track.
 HELD_FOR_GENIUS = "held for Genius"
+#: How a fix's reason opens when it withheld a removal because a provider's answer
+#: agreed with the stored text: ``another source agrees (<source>, similarity <n>)``.
+ANOTHER_SOURCE_AGREES = "another source agrees"
 
 
 def _split_genre(
@@ -424,7 +427,8 @@ def describe_status(outcome: TrackOutcome) -> str:
     (``kept existing (FLAG: lyrics on a no-lyrics genre (<genre>))``). A silent track
     names its peak, and a miss whose silence check failed names why. A fix's removal
     of a wrong text says so alone (``wrong text removed``): it was not implausible.
-    One a fix withheld on an album that looks spoken, or held for Genius, says why
+    One a fix withheld on an album that looks spoken, held for Genius, or because
+    another source agrees, says why
     (``kept existing: removal withheld, spoken word (genre Comedy)``).
     """
     if outcome.status is OutcomeStatus.REMOVED and outcome.implausible == WRONG_TEXT:

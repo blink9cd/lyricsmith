@@ -32,13 +32,24 @@ this run; or when no provider was asked at all. The track is then its error, not
 changed. A provider left out on purpose (``--no-*``, ``--only-providers``, Genius with
 no key) is not one the run meant to ask, and keeps nothing.
 
+A removal those guards allow is withheld when a provider's answer agrees with the
+wrong text (`lyrics_fix_text.agreeing`: word similarity at least
+`lyrics_fix_text.AGREEMENT_MIN_SIMILARITY`): the transcript sang neither, but two
+sources agreeing is better evidence than a hearing that caught little of a loud
+track. Every answer drawn counts, one `first_sung` passed over unjudged because its
+words are the wrong text's included; another track's text never does. The reason
+names the source and the score (``another source agrees (Genius, similarity
+0.973)``, `lyrics_outcomes.ANOTHER_SOURCE_AGREES`). Agreement is asked first, before
+the hold and the spoken album, so a text a provider confirms is never held for Genius.
+
 On an album that looks spoken (`FixPlan.spoken`, `lyrics_spoken`) a removal those
 guards allow is withheld: the track keeps its text and nothing changes, and it ends
 ``kept existing`` with the reason recorded (`TrackOutcome.withheld`), neither an error
 nor a refusal, so it is counted apart and can be listed later. A fix given
-``--hold-for-genius`` (`FixPlan.hold`) withholds every such removal the same way, its
-reason `HELD_FOR_GENIUS`: every source it asked answered, none sang, and Genius, which
-it never asks, might still have the track, so the fix lists it for a later pass. The
+``--hold-for-genius`` (`FixPlan.hold`) withholds every such removal no source agrees
+with the same way, its reason `HELD_FOR_GENIUS`: every source it asked answered, none
+sang, and Genius, which it never asks, might still have the track, so the fix lists it
+for a later pass. The
 hold is asked before the spoken album, so a held track on a spoken album is recorded
 held for Genius and still listed. Either way the track's record stays in the store: the
 fix only reads it.
@@ -51,6 +62,7 @@ from dataclasses import dataclass, field
 from itertools import chain
 from typing import TYPE_CHECKING
 
+from lyrics_check import shown
 from lyrics_compare import COMPARED, answers_in_turn, timed_answers_in_turn
 from lyrics_cooldown import table_stop
 from lyrics_fix_text import (
@@ -58,6 +70,7 @@ from lyrics_fix_text import (
     Candidate,
     SiblingTexts,
     TextChangedError,
+    agreeing,
     first_sung,
     fix_skip_reason,
     held_to_planned_file,
@@ -76,6 +89,7 @@ from lyrics_model import (
     TrackTags,
 )
 from lyrics_outcomes import (
+    ANOTHER_SOURCE_AGREES,
     FETCH_ERROR,
     HELD_FOR_GENIUS,
     WRONG_TEXT,
@@ -129,13 +143,16 @@ def _answers(
     query: TrackQuery,
     tags: TrackTags,
     attempts: list[ProviderAttempt],
+    drawn: list[Candidate],
     *,
     timed: bool,
 ) -> Iterator[Candidate]:
     """Each provider's answer, as drawn; every attempt is kept in *attempts*.
 
-    The untimed steps alone, or, for a *timed* text, the whole chain, its synced
-    steps first (`timed_answers_in_turn`).
+    Every answer yielded is kept in *drawn* too, so one `first_sung` passes over
+    unjudged is still read for agreement (`agreeing`). The untimed steps alone, or,
+    for a *timed* text, the whole chain, its synced steps first
+    (`timed_answers_in_turn`).
     """
     deadline_s = ctx.options.deadline_s
     draw = timed_answers_in_turn if timed else answers_in_turn
@@ -143,7 +160,9 @@ def _answers(
     for source, lyrics, tried in asked:
         attempts.append(tried)
         if lyrics is not None:
-            yield Candidate(lyrics, source)
+            answer = Candidate(lyrics, source)
+            drawn.append(answer)
+            yield answer
 
 
 def _names(sources: Sequence[Source]) -> str:
@@ -192,24 +211,42 @@ def _kept(
     return None
 
 
+def _agreed_reason(agreed: tuple[Candidate, float]) -> str:
+    """Why a removal was withheld for *agreed*: its source's label and its score."""
+    answer, score = agreed
+    return f"{ANOTHER_SOURCE_AGREES} ({answer.source.label}, similarity {shown(score)})"
+
+
+def _withheld(plan: FixPlan, agreed: tuple[Candidate, float] | None) -> str | None:
+    """Why a removal the guards allow is withheld, in order; None to make it.
+
+    Another source agreeing first, then the hold for Genius, then the spoken album.
+    """
+    if agreed is not None:
+        return _agreed_reason(agreed)
+    return HELD_FOR_GENIUS if plan.hold else plan.spoken
+
+
 def _remove(
     plan: FixPlan,
     ctx: TrackContext,
     track: ManifestTrack,
     tags: TrackTags,
     state: TrackState,
+    agreed: tuple[Candidate, float] | None,
 ) -> TrackOutcome:
     """No text sung: remove the wrong one, unless a guard keeps it (`_kept`).
 
-    A removal the guards allow is withheld when the fix holds for Genius, else on an
-    album that looks spoken.
+    A removal the guards allow is withheld (`_withheld`) when *agreed*, a provider's
+    answer agreeing with the wrong text, is given, else when the fix holds for
+    Genius, else on an album that looks spoken.
     """
     path = ctx.album / track.path
     attempts = list(state.result.attempts) if state.result is not None else []
     kept = _kept(plan, ctx, track.path, attempts)
     if kept is not None:
         return state.outcome(OutcomeStatus.ERROR, kept)
-    withheld = HELD_FOR_GENIUS if plan.hold else plan.spoken
+    withheld = _withheld(plan, agreed)
     if withheld is not None:
         state.withheld = withheld
         return state.outcome(OutcomeStatus.KEPT_EXISTING)
@@ -267,17 +304,20 @@ def _fix_held(
     """Write the first sung candidate for the track, or remove its wrong text."""
     path, query, tags = ctx.album / track.path, turn.query, turn.tags
     attempts: list[ProviderAttempt] = []
+    drawn: list[Candidate] = []
     state.stage, state.in_fetch = ErrorStage.FETCH, True
     siblings = plan.siblings
     others = (siblings.every_besides if turn.timed else siblings.besides)(track.path)
-    answers = _answers(ctx, query, tags, attempts, timed=turn.timed)
+    answers = _answers(ctx, query, tags, attempts, drawn, timed=turn.timed)
     candidates = chain(others, answers)
     refused_words = words_of_text(turn.refused.plain_text())
     winner = first_sung(candidates, turn.record.transcript, refused_words)
     state.in_fetch = False
     if winner is None:
         state.result = FetchResult(None, None, query, tuple(attempts))
-        return _remove(plan, ctx, track, tags, state)
+        # With no winner every answer was drawn, so agreement reads them all.
+        agreed = agreeing(drawn, refused_words)
+        return _remove(plan, ctx, track, tags, state, agreed)
     state.result = FetchResult(winner.lyrics, winner.source, query, tuple(attempts))
     state.origin = winner.origin
     return write_answer(

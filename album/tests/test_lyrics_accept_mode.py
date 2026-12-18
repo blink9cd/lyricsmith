@@ -300,6 +300,31 @@ class EdgesTest(AcceptCase):
         )
         self.assert_refused(laj.RefusalKind.UNKNOWN)
 
+    def test_a_sync_records_folder_goes_with_the_runs(self) -> None:
+        # Sync timing keeps its own records under .lyricsmith/sync/; accept takes them.
+        records = self.album / lr.RUN_FOLDER_NAME / "sync" / "20261209T120000Z"
+        records.mkdir(parents=True)
+        (records / "record.json").write_text(
+            '{"schema": 1, "tracks": []}\n', encoding="utf-8", newline="\n"
+        )
+        report = self.accept(apply=True)
+        self.assertEqual(report.refusals, ())
+        self.assertFalse(os.path.lexists(self.album / lr.RUN_FOLDER_NAME))
+        self.assertEqual((report.removed, report.errors), (1, 0))
+
+    def test_a_linked_sync_folder_refuses_the_album(self) -> None:
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (self.album / lr.RUN_FOLDER_NAME / "sync").symlink_to(outside)
+        self.assert_refused(laj.RefusalKind.UNKNOWN)
+        self.assertTrue(outside.is_dir())
+
+    def test_a_sync_file_refuses_the_album(self) -> None:
+        (self.album / lr.RUN_FOLDER_NAME / "sync").write_text(
+            "x", encoding="utf-8", newline="\n"
+        )
+        self.assert_refused(laj.RefusalKind.UNKNOWN)
+
     def assert_refused(self, kind: laj.RefusalKind) -> None:
         """Accept with apply refuses for *kind*, touching nothing and recording nothing."""
         before = tree_hashes(self.album)

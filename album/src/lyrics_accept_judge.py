@@ -20,9 +20,12 @@ the album is judged first:
 `read_contents` is the one read, and lists the folder through prune's own `scan`, so a
 run-id entry is read exactly as prune reads it; `judge_contents` and everything under it
 are pure. What lyricsmith itself places directly in ``.lyricsmith`` is the lock, the
-run-id folders and prune's ``.pruning`` renames: every atomic-write temporary lands beside
-its target inside a run-id folder, never beside them. A ``.lyricsmith.accepting`` beside
-the folder is an earlier accept's rename, noted for the next one to finish.
+run-id folders, prune's ``.pruning`` renames, and sync timing's ``sync`` records folder:
+every atomic-write temporary lands beside its target inside one of those folders, never
+beside them. The ``sync`` folder holds no backup, so it puts no track at risk, and goes
+with the rest; a ``sync`` that is a link or no folder is an unknown entry. A
+``.lyricsmith.accepting`` beside the folder is an earlier accept's rename, noted for the
+next one to finish.
 """
 
 from __future__ import annotations
@@ -39,7 +42,8 @@ from lyrics_manifest import read_manifest
 from lyrics_prune import Found, Kind, scan
 from lyrics_records import Manifest, ManifestTrack, OutcomeStatus, RunState
 from lyrics_records import TrackBefore, TrackOutcome
-from lyrics_run_folders import LOCK_NAME, RUN_FOLDER_NAME, is_link_or_junction
+from lyrics_run_folders import LOCK_NAME, RUN_FOLDER_NAME, SYNC_RECORDS_NAME
+from lyrics_run_folders import is_link_or_junction
 from lyrics_stages import ReadManifest
 from lyrics_undo import UNDO_DIR
 
@@ -209,12 +213,14 @@ def _others(folder: Path, scanned: set[str]) -> tuple[bool, tuple[str, ...]]:
 
     A lock that is a folder is no lock run_lock made, so it is an unknown entry. A
     linked lock is defense in depth: accept_album cannot reach it, since album_lock
-    refuses a linked lock first, but any other caller still has it refused.
+    refuses a linked lock first, but any other caller still has it refused. Sync
+    timing's records folder is known when it is a real folder, and goes with the rest;
+    one that is a link, a junction or no folder is unknown.
     """
     linked = False
     unknown: list[str] = []
     for entry in sorted(folder.iterdir()):
-        if entry.name in scanned:
+        if entry.name in scanned or _is_sync_records(entry):
             continue
         if entry.name == LOCK_NAME and (
             is_link_or_junction(entry) or not entry.is_dir()
@@ -223,6 +229,15 @@ def _others(folder: Path, scanned: set[str]) -> tuple[bool, tuple[str, ...]]:
         else:
             unknown.append(entry.name)
     return linked, tuple(unknown)
+
+
+def _is_sync_records(entry: Path) -> bool:
+    """Whether *entry* is sync timing's records folder: its name, a real folder."""
+    return (
+        entry.name == SYNC_RECORDS_NAME
+        and not is_link_or_junction(entry)
+        and entry.is_dir()
+    )
 
 
 def _run_entry(album: Path, found: Found, manifest: Manifest | None) -> RunEntry:

@@ -22,6 +22,7 @@ import lyrics_files  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_manifest as lmf  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_model as lm  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_records as lr  # noqa: E402 - import follows the sys.path bootstrap above
+import lyrics_run_folders  # noqa: E402 - import follows the sys.path bootstrap above
 import run_builders as rb  # noqa: E402 - import follows the sys.path bootstrap above
 
 _TXT = "Lanterns on the jetty\nburn until the morning\n"
@@ -123,6 +124,29 @@ class RecordFailureTest(rb.UndoCase):
     def test_a_complete_undo_has_no_record_error(self) -> None:
         rb.simulate_run(self.album, self.back_up(self.track("01.mp3")))
         self.assertIsNone(self.undo().record_error)
+
+
+class SyncRecordBesideTest(rb.UndoCase):
+    """Sync timing's records, under ``.lyricsmith/sync/``, are never taken for a run."""
+
+    def test_undo_still_undoes_the_album_run_beside_a_sync_folder(self) -> None:
+        mp3 = self.track("01.mp3", txt=_TXT)
+        before = rb.snapshots([mp3])
+        manifest = rb.simulate_run(self.album, self.back_up(mp3))
+        # Named as a later run would be, and holding a manifest, as the worst case.
+        sync_run = self.album / lr.RUN_FOLDER_NAME / "sync" / "29991231T235959Z"
+        sync_run.mkdir(parents=True)
+        (sync_run / "record.json").write_text(
+            '{"schema": 1, "tracks": []}\n', encoding="utf-8", newline="\n"
+        )
+        (sync_run / lr.MANIFEST_NAME).write_text("{}\n", encoding="utf-8", newline="\n")
+        report = self.undo()
+        self.assertEqual((report.run_id, report.newest), (manifest.run_id, True))
+        self.assertEqual([t.status for t in report.tracks], [lr.UndoStatus.UNDONE])
+        self.assertEqual(rb.snapshots([mp3]), before)
+        self.assertEqual(
+            lyrics_run_folders.run_ids(self.album), frozenset({manifest.run_id})
+        )
 
 
 if __name__ == "__main__":

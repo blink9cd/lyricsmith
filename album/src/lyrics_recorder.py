@@ -1,119 +1,151 @@
 """A run's record as it stands: the manifest rewritten after each track, and why it stopped.
 
-`RunRecorder` holds the manifest a run is filling in. Each finished track's outcome
-goes into it and the whole manifest is written at once, with Ctrl-C held for the
-write, so a run that stops part-way still records what it changed; the progress line
-for the track follows the write. A write that fails, or does not read back as
-written, ends the run: the manifest is undo's record, so no further track may change.
-Nothing here prints: progress goes to a callback, and a line it cannot send ends the
-run as a lost report.
+Delegates to `ak_recorder.RunRecorder` and `ak_recorder.record_line` with
+`LYRICSMITH_LAYOUT` bound while preserving lyricsmith's `RunRecorder` interface,
+`[n/total] <path>: <verdict>` progress lines, and provider/retry finalization.
 """
 
 from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 
 import lyrics_located  # noqa: F401 - puts the shared libraries on sys.path
-from lyrics_album import deferred_interrupt
-from lyrics_exit import report_not_written
-from lyrics_files import RECORD_ERRORS as _RECORD_ERRORS
+import ak_recorder
 from lyrics_outcomes import describe_outcome
 from lyrics_provider_states import CoolingState
 from lyrics_records import Manifest, RunState, TrackOutcome
 from lyrics_retried import RetriedCounts
+from lyrics_run_folders import LYRICSMITH_LAYOUT
 from lyrics_stages import Stages
-from stdio_utf8 import spell_unsafe
+from stdio_utf8 import spell_unsafe as spell_unsafe
 
 
-@dataclass
+def record_line(run_id: str) -> str:
+    """The line naming run *run_id*'s record folder, as the summary's backup line opens."""
+    return ak_recorder.record_line(LYRICSMITH_LAYOUT, run_id)
+
+
+def _record_outcome(manifest: Manifest, index: int, outcome: TrackOutcome) -> Manifest:
+    """Return *manifest* with track *index*'s outcome recorded."""
+    tracks = list(manifest.tracks)
+    tracks[index] = dataclasses.replace(tracks[index], after=outcome)
+    return dataclasses.replace(manifest, tracks=tuple(tracks))
+
+
+def _mark_complete(manifest: Manifest) -> Manifest:
+    """Return *manifest* marked complete."""
+    return dataclasses.replace(manifest, state=RunState.COMPLETE)
+
+
+def _track_path(manifest: Manifest, index: int) -> str:
+    """Return track *index*'s album-relative path."""
+    return manifest.tracks[index].path
+
+
+def _is_recorded(manifest: Manifest, index: int, outcome: TrackOutcome) -> bool:
+    """True when track *index*'s record already holds *outcome*."""
+    return manifest.tracks[index].after == outcome
+
+
+def _describe(outcome: TrackOutcome) -> str:
+    """Look up `describe_outcome` dynamically so tests may patch it on this module."""
+    return describe_outcome(outcome)
+
+
 class RunRecorder:
     """The run's manifest as it stands, written after each track, and why it stopped.
 
-    *youtube_music*, when given, is read before every write, and its state replaces the
-    manifest's, so the write after a track that stopped YouTube Music records the stop;
-    *tekstowo* is read and written alike, and so is *retried*, the run's retries so far.
+    *youtube_music*, *tekstowo*, and *retried*, when given, are read before every write
+    so run-level provider stops and retries are always recorded even if a run stops
+    part-way. *progress_out*, when given, receives `backup: .lyricsmith/<run-id>/` and
+    each track's count line.
     """
 
-    run_dir: Path
-    manifest: Manifest
-    stages: Stages
-    progress: Callable[[str], None]
-    interrupted: bool = False
-    record_error: str | None = None
-    youtube_music: Callable[[], CoolingState] | None = None
-    tekstowo: Callable[[], CoolingState] | None = None
-    retried: Callable[[], RetriedCounts] | None = None
-
-    def record(self, index: int, outcome: TrackOutcome) -> bool:
-        """Record track *index*'s *outcome* and report it; True when the run must stop.
-
-        The update and the write run with the interrupt deferred, so an interrupt
-        honored as they end still finds the outcome on disk; the progress line follows.
-        """
-        tracks = list(self.manifest.tracks)
-        track = dataclasses.replace(tracks[index], after=outcome)
-        tracks[index] = track
-        verdict = describe_outcome(outcome)
-        line = spell_unsafe(f"[{index + 1}/{len(tracks)}] {track.path}: {verdict}")
-        return self._write(
-            dataclasses.replace(self.manifest, tracks=tuple(tracks)), line
+    def __init__(
+        self,
+        run_dir: Path,
+        manifest: Manifest,
+        stages: Stages,
+        progress: Callable[[str], None],
+        interrupted: bool = False,
+        record_error: str | None = None,
+        youtube_music: Callable[[], CoolingState] | None = None,
+        tekstowo: Callable[[], CoolingState] | None = None,
+        retried: Callable[[], RetriedCounts] | None = None,
+        progress_out: Callable[[str], None] | None = None,
+    ) -> None:
+        """Bind the underlying `ak_recorder.RunRecorder`."""
+        self.run_dir = run_dir
+        self.stages = stages
+        self.progress = progress
+        self.youtube_music = youtube_music
+        self.tekstowo = tekstowo
+        self.retried = retried
+        self.progress_out = progress_out
+        self._inner: ak_recorder.RunRecorder[Manifest, TrackOutcome] = (
+            ak_recorder.RunRecorder(
+                run_dir=run_dir,
+                layout=LYRICSMITH_LAYOUT,
+                manifest=manifest,
+                write_manifest=stages.write_manifest,
+                record_outcome=_record_outcome,
+                mark_complete=_mark_complete,
+                describe_outcome=_describe,
+                track_count=len(manifest.tracks),
+                run_id=manifest.run_id,
+                progress=progress,
+                interrupted=interrupted,
+                record_error=record_error,
+                finalize_manifest=self._finalize_manifest,
+                progress_out=progress_out,
+                track_path=_track_path,
+                is_recorded=_is_recorded,
+            )
         )
 
-    def complete(self) -> None:
-        """Mark the run complete, every track recorded."""
-        self._write(dataclasses.replace(self.manifest, state=RunState.COMPLETE), None)
+    @property
+    def manifest(self) -> Manifest:
+        """The latest manifest held by the recorder."""
+        return self._inner.manifest
 
-    def _write(self, manifest: Manifest, line: str | None) -> bool:
-        """Write *manifest*, then send *line*; True when an interrupt or failed record hit.
+    @property
+    def interrupted(self) -> bool:
+        """Whether Ctrl-C stopped the run."""
+        return self._inner.interrupted
 
-        A failed record is an OS error, or a write that does not read back; its line is
-        not sent. A line that cannot be sent raises `lyrics_exit.ReportNotWrittenError`.
+    @interrupted.setter
+    def interrupted(self, value: bool) -> None:
+        self._inner.interrupted = value
 
-        A write that fails while a Ctrl-C is held surfaces as the interrupt, raised as
-        the hold ends, with the failure as its context: both are kept, the failure as
-        the reason the run could not be recorded.
-        """
+    @property
+    def record_error(self) -> str | None:
+        """Why the manifest could not be written, or None."""
+        return self._inner.record_error
+
+    def _finalize_manifest(self, manifest: Manifest) -> Manifest:
+        """Attach current provider cooling states and retry counts before writing."""
         if self.youtube_music is not None:
             manifest = dataclasses.replace(manifest, youtube_music=self.youtube_music())
         if self.tekstowo is not None:
             manifest = dataclasses.replace(manifest, tekstowo=self.tekstowo())
         if self.retried is not None:
             manifest = dataclasses.replace(manifest, retried=self.retried())
-        try:
-            with deferred_interrupt():
-                self.manifest = manifest
-                self.stages.write_manifest(self.run_dir, manifest)
-        except KeyboardInterrupt as interrupt:
-            self.interrupted = True
-            if isinstance(interrupt.__context__, _RECORD_ERRORS):
-                self._failed(interrupt.__context__)
-        # The manifest is the run's record for undo: once it cannot be written, or does
-        # not read back as written, no further track may change, so the run ends here
-        # with the summary.
-        except _RECORD_ERRORS as error:
-            self._failed(error)
-        if line is not None and self.record_error is None:
-            self._send(line)
-        return self.interrupted or self.record_error is not None
+        return manifest
 
-    def _send(self, line: str) -> None:
-        """Send *line*; one that cannot be sent (a closed stderr) ends the run.
+    def announce_record(self) -> None:
+        """Send the record's line to *progress_out*, when given; call it before any track."""
+        self._inner.announce_record()
 
-        Outside the record's error scope: the track is already recorded, so this is
-        a lost report, never a manifest that could not be written.
-        """
-        try:
-            self.progress(line)
-        except OSError as error:
-            raise report_not_written(error) from error
+    def record(self, index: int, outcome: TrackOutcome) -> bool:
+        """Record track *index*'s *outcome* and report it; True when the run must stop."""
+        return self._inner.record(index, outcome)
 
-    def _failed(self, error: Exception) -> None:
-        """Keep why the manifest could not be written."""
-        self.record_error = f"could not record the run in {self.run_dir}: {error}"
+    def complete(self) -> None:
+        """Mark the run complete, every track recorded."""
+        self._inner.complete()
 
     def recorded(self, index: int, outcome: TrackOutcome) -> bool:
         """True when track *index*'s record already holds *outcome*."""
-        return self.manifest.tracks[index].after == outcome
+        return self._inner.recorded(index, outcome)

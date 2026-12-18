@@ -290,15 +290,16 @@ class EmbedUnitsTest(sy_cases.IsolatedCase):
         )
 
     def test_a_track_of_another_format_stays_a_sidecar(self) -> None:
-        flac = LIB / "Artist" / "Other" / "02 F.FLAC"
-        album = flac.parent
+        wav = LIB / "Artist" / "Other" / "02 F.WAV"
+        album = wav.parent
         self.assertEqual(
-            sy_embed.embed_units((flac,), (flac, OTHER), album),
-            sy_embed.EmbedUnits((), sidecars=(flac,)),
+            sy_embed.embed_units((wav,), (wav, OTHER), album),
+            sy_embed.EmbedUnits((), sidecars=(wav,)),
         )
 
-    def test_in_a_library_only_the_mp3s_make_album_runs(self) -> None:
-        flac = LIB / "Artist" / "Other" / "02 F.flac"
-        units = sy_embed.embed_units((flac, DISC_ONE), (flac, DISC_ONE, OTHER), LIB)
+    def test_in_a_library_only_supported_formats_make_album_runs(self) -> None:
+        wav = LIB / "Artist" / "Other" / "02 F.wav"
+        flac = LIB / "Artist" / "Album" / "CD1" / "02 G.flac"
+        units = sy_embed.embed_units((wav, flac, DISC_ONE), (wav, flac, OTHER), LIB)
         expected = (LIB / "Artist" / "Album",)
-        self.assertEqual(units, sy_embed.EmbedUnits(expected, sidecars=(flac,)))
+        self.assertEqual(units, sy_embed.EmbedUnits(expected, sidecars=(wav,)))

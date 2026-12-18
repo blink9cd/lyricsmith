@@ -45,10 +45,17 @@ def result_lines(result: FileResult, root: Path) -> list[str]:
     return [head, *(f"{DETAIL_INDENT}{line}" for line in result.detail)]
 
 
+def _count_label(outcome: Outcome) -> str:
+    """The short label used for *outcome* in `count_line`."""
+    return outcome.value if outcome is Outcome.UNDER_FLOOR else outcome.name.lower()
+
+
 def count_line(results: Sequence[FileResult]) -> str:
     """A count per outcome, every outcome named, in Outcome order."""
     counts = Counter(result.outcome for result in results)
-    return ", ".join(f"{outcome.name.lower()} {counts[outcome]}" for outcome in Outcome)
+    return ", ".join(
+        f"{_count_label(outcome)} {counts[outcome]}" for outcome in Outcome
+    )
 
 
 def exit_code(results: Sequence[FileResult]) -> int:

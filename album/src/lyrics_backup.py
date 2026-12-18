@@ -284,15 +284,17 @@ def _back_up_sidecar(run_dir: Path, stem: str, sidecar: Path) -> SidecarCopy | N
 
 
 def _claim_stem(path: str, taken: set[str]) -> str:
-    """*path*'s export stem, added to *taken*; a stem already taken is refused.
+    """*path*'s export stem, added case-folded to *taken*; a stem already taken is refused.
 
-    ``Song.mp3`` and ``Song.MP3`` share the stem ``Song``, so the second would
-    overwrite the first's exports: it raises `FileExistsError` instead.
+    ``Song.mp3`` and ``Song.MP3``, or ``Song.flac`` and ``song.mp3`` on a case-insensitive
+    filesystem, share the case-folded stem ``song``, so the second would overwrite the
+    first's exports: it raises `FileExistsError` instead.
     """
     stem = _export_stem(path)
-    if stem in taken:
+    key = stem.casefold()
+    if key in taken:
         raise FileExistsError(f"{path} backs up as {stem!r}, as an earlier track does")
-    taken.add(stem)
+    taken.add(key)
     return stem
 
 
@@ -315,7 +317,7 @@ def back_up_track(
     """Back up *mp3* into *run_dir*; a failure is the track's backup error.
 
     The track's manifest path is *mp3* relative to *album*, in POSIX form. *taken*
-    holds the export stems earlier tracks of this run claimed; this track's is added,
+    holds the case-folded export stems earlier tracks of this run claimed; this track's is added,
     and a track whose stem is already there fails rather than overwrite their exports.
     """
     path = mp3.relative_to(album).as_posix()

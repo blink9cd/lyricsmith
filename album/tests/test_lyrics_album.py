@@ -104,7 +104,9 @@ class DiscoverTracksTest(fixtures.IsolatedCase):
 
     def test_an_album_with_no_mp3_cannot_run(self) -> None:
         (self.tmp / "notes.txt").write_text("none", encoding="utf-8", newline="")
-        with self.assertRaisesRegex(lyrics_album.AlbumUnusableError, "no MP3"):
+        with self.assertRaisesRegex(
+            lyrics_album.AlbumUnusableError, "no supported audio file"
+        ):
             lyrics_album.discover_tracks(self.tmp)
 
     def test_a_walk_of_an_album_with_no_mp3_returns_its_links(self) -> None:

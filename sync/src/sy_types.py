@@ -12,6 +12,19 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Final
 
+import sy_located  # noqa: F401 - puts the shared libraries on sys.path
+from lyricsmith_embed import (
+    EmbedResult as EmbedResult,
+    EmbedStop as EmbedStop,
+)
+from lyricsmith_stems import (
+    DEMUCS_BAG as DEMUCS_BAG,
+    DEMUCS_WEIGHTS as DEMUCS_WEIGHTS,
+    DEMUXERS as DEMUXERS,
+    MAX_TRACK_S as MAX_TRACK_S,
+    MODEL_RATE as MODEL_RATE,
+)
+
 #: The header line that marks a .lrc as this tool's own. This tool only writes it and reads
 #: it back only through album's `machine_label`, which compares it stripped at both ends.
 MACHINE_BY_LINE: Final = "[by:machine timed]"
@@ -23,17 +36,6 @@ LRC_SUFFIX: Final = ".lrc"
 TXT_SUFFIX: Final = ".txt"
 #: The wav2vec2 weights, under the name torchaudio's loader looks for in a model folder.
 WAV2VEC2_FILE: Final = "wav2vec2_fairseq_base_ls960_asr_ls960.pth"
-#: The htdemucs bag: a YAML naming its one model's signature, and that model's weights.
-DEMUCS_BAG: Final = "htdemucs.yaml"
-DEMUCS_WEIGHTS: Final = "955717e8.safetensors"
-#: wav2vec2's sample rate, mono: the rate the vocal stem is scored and heard at.
-MODEL_RATE: Final = 16000
-#: The longest track timed, in seconds. The child holds the whole decoded track in memory,
-#: about 353 KB a second as 32-bit stereo at 44.1 kHz, and separating grows its tree by a
-#: measured 1.7 MiB a second (sync.md's *Child memory bound* row), so a longer track is
-#: skipped before any child starts, and ffmpeg decodes no more than this. It is also the
-#: length the child's bounds assume when a track's own cannot be read.
-MAX_TRACK_S: Final = 3600
 #: whisper-cli's bound in the child, a minute plus half the track's decoded length. It
 #: ran a median 7.8 s a track on the test library, about 0.036 of the track's length,
 #: model load included: half the length leaves over ten times that. The parent's bound
@@ -42,30 +44,6 @@ WHISPER_BASE_S: Final = 60.0
 WHISPER_PER_SECOND: Final = 0.5
 #: --extensions when none is given: comma-separated, as the option takes them.
 DEFAULT_EXTENSIONS: Final = "mp3"
-#: Each extension --extensions may name, and the ffmpeg demuxer that reads it. ffmpeg
-#: opens a track only with one of these, whatever its bytes say: probed freely, a track
-#: holding an ffconcat or HLS playlist would open the files that playlist names. So no
-#: demuxer that reads another file (concat, hls, image2, any playlist) is ever listed.
-DEMUXERS: Final[Mapping[str, str]] = MappingProxyType(
-    {
-        "aac": "aac",
-        "aif": "aiff",
-        "aifc": "aiff",
-        "aiff": "aiff",
-        "flac": "flac",
-        "m4a": "mov",
-        "m4b": "mov",
-        "mka": "matroska",
-        "mp2": "mp3",
-        "mp3": "mp3",
-        "oga": "ogg",
-        "ogg": "ogg",
-        "opus": "ogg",
-        "wav": "wav",
-        "wma": "asf",
-        "wv": "wv",
-    }
-)
 
 EXIT_OK, EXIT_FAILED, EXIT_SETUP = 0, 1, 2
 #: A Ctrl-C while timing: the shell's code for a run stopped by SIGINT.
@@ -196,6 +174,10 @@ class Options:
     heard_dir: Path | None = None
     #: The whisper model a hearing hears with, its file name; None for the default.
     whisper_model: str | None = None
+    #: Whether a run prints `track <n> of <total>` after each finished track's rows.
+    progress_lines: bool = False
+    #: Whether a run keeps its own per-track record (`sy_record`), as the Dock asks.
+    record: bool = False
 
 
 @dataclass(frozen=True)
@@ -205,33 +187,3 @@ class Label:
     tool: str
     demucs: str
     torchaudio: str
-
-
-class EmbedStop(enum.Enum):
-    """Why an --embed folder has no album exit code to go by; its line prints the value."""
-
-    NOT_STARTED = "did not start"
-    TIMED_OUT = "timed out"
-    INTERRUPTED = "interrupted"
-    NOT_REAPED = "would not stop when killed, and may still be running"
-    NOT_RUN = "not run: an earlier album run was interrupted"
-    LOOSE = "in a library but not in an Artist/Album folder"
-
-
-@dataclass(frozen=True)
-class EmbedResult:
-    """One folder's album run under --embed: its exit code, or why it has none to trust.
-
-    A run that timed out or was interrupted is not done whatever it exited with: album
-    stopped part way through the folder.
-    """
-
-    folder: Path
-    code: int | EmbedStop
-    #: The one track to embed, when the folder holds others no run here may take.
-    track: Path | None = None
-
-    @property
-    def ok(self) -> bool:
-        """True when the album run finished by itself and exited 0."""
-        return self.code == EXIT_OK

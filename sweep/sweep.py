@@ -175,6 +175,9 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     parser.add_argument("--strata", **sweep_more_modes.STRATA)
     parser.add_argument("--model", **sweep_more_modes.MODEL)
     parser.add_argument("--compare-model", **sweep_more_modes.COMPARE_MODEL)
+    parser.add_argument("--multiple", **sweep_more_modes.MULTIPLE)
+    parser.add_argument("--match", **sweep_more_modes.MATCH)
+    parser.add_argument("--preview", **sweep_more_modes.PREVIEW)
     parser.add_argument("--tracks-from", **sweep_more_modes.TRACKS_FROM)
     parser.add_argument("--from", dest="from_list", **sweep_more_modes.FROM)
     parser.add_argument("--resume", type=Path, help=sweep_silence.RESUME_HELP)
@@ -263,7 +266,7 @@ def _add_run_options(parser: argparse.ArgumentParser) -> None:
         "--changed-list",
         type=Path,
         default=None,
-        help="run, fix-text and paste only: add the absolute path of every MP3 saved "
+        help="run, fix-text, and paste only: add the absolute path of every track saved "
         "to this file, one per line, for an app that rereads their tags, rewritten "
         "after each album or paste; a run's or fix's --restart starts it empty; no "
         "list when omitted.",

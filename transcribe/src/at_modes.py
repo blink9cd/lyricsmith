@@ -10,26 +10,33 @@ name cannot put a raw control or direction character on the terminal.
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import os
 import shutil
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
 import at_located  # noqa: F401 - puts the shared libraries on sys.path
 import at_discover
+import at_embed
 import at_engine
 import at_label
 import at_models
 import at_place
 import at_plan
 import at_summary
+import at_tracks
+import at_vocals
+import lyricsmith_embed
 import stdio_utf8
 from at_types import (
+    EXIT_FILE_FAILED,
     EXIT_OK,
     EXIT_SETUP,
+    SIDECAR_SUFFIXES,
     Action,
     FileResult,
     Label,
@@ -45,7 +52,7 @@ WHISPER_CLI = "whisper-cli"
 #: not judge (an unreadable folder or output location): reported, never dropped.
 Item = Planned | FileResult
 #: The failed row's reason for a found name that is not a regular file.
-NOT_REGULAR_DETAIL = "not a regular file (a FIFO, socket or device): never opened"
+NOT_REGULAR_DETAIL = "not a regular file (a FIFO, socket, or device): never opened"
 
 
 def terminal_safe(text: str) -> str:
@@ -62,6 +69,26 @@ def _which(name: str) -> Path | None:
     """shutil.which as a Path."""
     found = shutil.which(name)
     return Path(found) if found else None
+
+
+@dataclass(frozen=True)
+class Seams:
+    """External probes and runners swapped in tests for --vocals and --embed."""
+
+    find_spec: Callable[[str], object | None]
+    which: Callable[[str], str | None]
+    embed: lyricsmith_embed.AlbumRunner
+    album_entry: Path
+
+
+def real_seams() -> Seams:
+    """The seams a real run uses."""
+    return Seams(
+        find_spec=importlib.util.find_spec,
+        which=shutil.which,
+        embed=lyricsmith_embed.run_album,
+        album_entry=at_embed.DEFAULT_ALBUM_ENTRY,
+    )
 
 
 @dataclass(frozen=True)
@@ -130,13 +157,17 @@ def _engine_problems(
 
 
 def check_setup(
-    options: Options, run: at_engine.Runner, *, read_version: bool
+    options: Options,
+    run: at_engine.Runner,
+    *,
+    read_version: bool,
+    seams: Seams | None = None,
+    prog: str = "",
 ) -> SetupCheck:
-    """Find whisper-cli, read its version when asked, and look for both models.
+    """Find whisper-cli, read its version when asked, and look for required models.
 
-    The program found is made absolute, so the file checked here is the file run: a
-    relative --whisper-cli, or one found through a relative PATH entry, would
-    otherwise be checked against the working folder and then run by PATH search.
+    When `--vocals` is enabled, also checks the sync PyTorch/demucs stack, ffmpeg, and
+    the pinned htdemucs models under `<model-dir>/sync`.
     """
     named = options.whisper_cli or _which(WHISPER_CLI)
     found = None if named is None else named.absolute()
@@ -150,6 +181,16 @@ def check_setup(
         lines.append(line)
         if problem is not None:
             problems.append(problem)
+    if options.vocals:
+        active = real_seams() if seams is None else seams
+        v_lines, v_problems = at_vocals.vocals_setup(
+            options.model_dir.absolute() / at_vocals.SYNC_SUBFOLDER,
+            prog=prog,
+            find_spec=active.find_spec,
+            which=active.which,
+        )
+        lines.extend(v_lines)
+        problems.extend(v_problems)
     return SetupCheck(tuple(lines), tuple(problems), found, version)
 
 
@@ -174,7 +215,7 @@ def _transcribe_file(
         result = _write_failed(planned, error)
     else:
         result = _run_in_workdir(planned, options, cli, label, run, workdir)
-    if result.outcome is Outcome.FAILED:
+    if result.outcome in (Outcome.FAILED, Outcome.UNDER_FLOOR):
         at_place.prune_folders(created)
     return result
 
@@ -189,15 +230,29 @@ def _run_in_workdir(
 ) -> FileResult:
     """Engine, label and place inside the file's temporary folder, then remove it."""
     try:
+        audio_input = planned.audio
+        if options.vocals:
+            sync_models = options.model_dir.absolute() / at_vocals.SYNC_SUBFOLDER
+            separated = at_vocals.separate_one(
+                planned.audio, sync_models, workdir, run=run
+            )
+            if not separated.ok:
+                return FileResult(planned.audio, Outcome.FAILED, separated.detail)
+            audio_input = separated.wav
         argv = at_engine.build_argv(
             cli,
             options.model,
             options.vad_model,
             options.language,
-            planned.audio,
+            audio_input,
             workdir,
         )
         engine = at_engine.transcribe_one(argv, workdir, run_bounded=run)
+        if options.vocals and options.min_words > 0:
+            words = at_vocals.txt_word_count(workdir)
+            untimed_only = engine.detail == ("the .lrc has no timestamped line",)
+            if (engine.ok or untimed_only) and words < options.min_words:
+                return FileResult(planned.audio, Outcome.UNDER_FLOOR)
         if not engine.ok:
             return FileResult(planned.audio, Outcome.FAILED, engine.detail)
         at_place.place_pair(workdir, at_label.relabel(engine.lrc_text, label), planned)
@@ -280,29 +335,58 @@ def _plan_one(audio: Path, root: Path, options: Options, named: bool) -> Item:
     return planned
 
 
-def _plan(options: Options, path: Path, root: Path) -> list[Item]:
+def _plan(
+    options: Options,
+    path: Path | None,
+    root: Path | None,
+    listed: Sequence[Path] | None = None,
+) -> list[Item]:
     """Discover, then plan each file; unreadable folders lead as failed rows.
 
     A file whose .lrc an earlier file already claims becomes a failed row too.
     """
+    if listed is not None:
+        items: list[Item] = []
+        for audio in listed:
+            item_root = audio.parent if root is None else root
+            if audio.suffix.lower() in SIDECAR_SUFFIXES:
+                detail = ("is a .lrc or .txt sidecar, not audio",)
+                items.append(FileResult(audio, Outcome.FAILED, detail))
+            elif root is not None and (
+                reason := at_tracks.containment_error(audio, root)
+            ):
+                items.append(FileResult(audio, Outcome.FAILED, (reason,)))
+            else:
+                items.append(_plan_one(audio, item_root, options, named=False))
+        display_root = Path("/") if root is None else root
+        return at_plan.claim_outputs(items, display_root)
+    assert path is not None and root is not None  # guarded by resolve_options
     errors: list[OSError] = []
     found = at_discover.find_audio(path, options.extensions, errors)
-    items: list[Item] = [_unreadable_folder(error, root) for error in errors]
+    items = [_unreadable_folder(error, root) for error in errors]
     named = root != path  # walk_root is the file's folder when --path names a file
     items.extend(_plan_one(audio, root, options, named) for audio in found)
     return at_plan.claim_outputs(items, root)
 
 
-def _dry_run(options: Options, path: Path, root: Path, setup: SetupCheck) -> int:
+def _dry_run(
+    options: Options,
+    path: Path | None,
+    root: Path | None,
+    setup: SetupCheck,
+    listed: Sequence[Path] | None = None,
+) -> int:
     """Print the setup check and each file's planned action; touch nothing."""
     for line in setup.lines:
         say(line)
-    items = _plan(options, path, root)
+    items = _plan(options, path, root, listed)
+    display_root = Path("/") if root is None else root
     if not items:
-        say(f"no audio files found under {path}")
+        source = options.tracks_from if path is None else path
+        say(f"no audio files found under {source}")
     failed = [item for item in items if isinstance(item, FileResult)]
     for item in items:
-        for line in _dry_run_lines(item, root):
+        for line in _dry_run_lines(item, display_root):
             say(line)
     return EXIT_SETUP if setup.problems else at_summary.exit_code(failed)
 
@@ -333,29 +417,62 @@ def _run_files(
 
 
 def transcribe_mode(
-    options: Options, run: at_engine.Runner, *, tool_version: str, prog: str
+    options: Options,
+    run: at_engine.Runner,
+    *,
+    tool_version: str,
+    prog: str,
+    seams: Seams | None = None,
 ) -> int:
-    """Setup check first; then each file in turn, and the count line."""
+    """Setup check first; then each file in turn, optional embed, and the count line."""
     path = options.path
-    if path is None:  # pragma: no cover - resolve_options refused it already
-        raise SetupError("--mode transcribe needs --path")
-    root = at_discover.walk_root(path)
-    setup = check_setup(options, run, read_version=not options.dry_run)
+    listed = (
+        at_tracks.read_tracks_from(options.tracks_from)
+        if options.tracks_from is not None
+        else None
+    )
+    if path is None and listed is None:  # pragma: no cover - resolve_options refused it
+        raise SetupError("--mode transcribe needs --path or --tracks-from")
+    if options.embed and options.changed_list is not None:
+        at_embed.check_changed_list(options.changed_list)
+    root = None if path is None else at_discover.walk_root(path)
+    display_root = Path("/") if root is None else root
+    active = real_seams() if seams is None else seams
+    setup = check_setup(
+        options, run, read_version=not options.dry_run, seams=active, prog=prog
+    )
     for problem in setup.problems:
         say(f"{prog}: {problem}", sys.stderr)
     if options.dry_run:
-        return _dry_run(options, path, root, setup)
+        return _dry_run(options, path, root, setup, listed)
     if setup.problems or setup.cli is None or setup.engine_version is None:
         return EXIT_SETUP
     model = at_label.model_name(options.model)
     label = Label(tool_version, setup.engine_version, model)
-    planned = _plan(options, path, root)
+    planned = _plan(options, path, root, listed)
     if not planned:
-        say(f"no audio files found under {path}")
+        source = options.tracks_from if path is None else path
+        say(f"no audio files found under {source}")
         return EXIT_OK
-    results = _run_files(planned, root, options, setup.cli, label, run)
+    results = _run_files(planned, display_root, options, setup.cli, label, run)
+    embed_ok = True
+    if options.embed:
+        discovered = [item.audio for item in planned if isinstance(item, Planned)]
+        embed_lines, embed_ok = at_embed.embed_written(
+            results,
+            discovered,
+            root,
+            entry=active.album_entry,
+            run=active.embed,
+            changed_list=options.changed_list,
+            prog=prog,
+            notice=lambda line: say(line, sys.stderr),
+        )
+        for line in embed_lines:
+            say(line)
     say(at_summary.count_line(results))
-    return at_summary.exit_code(results)
+    code = at_summary.exit_code(results)
+    return code if embed_ok else EXIT_FILE_FAILED
 
 
 def fetch_mode(

@@ -1,0 +1,59 @@
+"""Strict ``--tracks-from`` reader shared with the transcribe option and mode layers.
+
+Reads one absolute path per line, UTF-8, LF-terminated, never through a symlink, using
+the same ``album_kit`` helpers as ``sync`` and ``sweep``.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Final
+
+import at_located  # noqa: F401 - puts shared libraries on sys.path
+import album_kit
+from at_types import SetupError
+
+#: Maximum size of a --tracks-from file, matching album_kit's --changed-list bound.
+MAX_TRACKS_FROM_BYTES: Final = album_kit.ak_changed.MAX_CHANGED_LIST_BYTES
+
+
+def read_tracks_from(target: Path) -> tuple[Path, ...]:
+    """Return the deduplicated absolute track paths in *target*, preserving order."""
+    try:
+        data = album_kit.ak_sweep_ledger.read_unlinked(
+            target, MAX_TRACKS_FROM_BYTES + 1
+        )
+    except OSError as error:
+        raise SetupError(f"--tracks-from {target}: cannot be read ({error})") from None
+    if len(data) > MAX_TRACKS_FROM_BYTES:
+        raise SetupError(
+            f"--tracks-from {target}: more than {MAX_TRACKS_FROM_BYTES} bytes"
+        )
+    paths = album_kit.ak_changed.parse_changed_list(data)
+    if paths is None:
+        raise SetupError(
+            f"--tracks-from {target}: not a track list (one absolute path per line, "
+            "UTF-8, each line ended by a linefeed)"
+        )
+    return tuple(Path(item) for item in dict.fromkeys(paths))
+
+
+def containment_error(audio: Path, root: Path) -> str | None:
+    """Return why a listed *audio* escapes *root* or crosses a symlink, or None."""
+    real_root = os.path.realpath(root)
+    real_audio = os.path.realpath(audio)
+    try:
+        inside = os.path.commonpath((real_root, real_audio)) == real_root
+    except ValueError:  # pragma: no cover - Windows different drives only
+        inside = False
+    if not inside or real_audio == real_root:
+        return f"not under --path {root}"
+    if audio.is_symlink():
+        return "is a symbolic link"
+    for current in audio.parents:
+        if current == root or os.path.realpath(current) == real_root:
+            return None
+        if current.is_symlink():
+            return "is inside a symbolic link"
+    return None  # pragma: no cover - real_audio is strictly inside real_root

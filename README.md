@@ -1,9 +1,11 @@
 # lyricsmith
 
 Four tools for an album's lyrics, run through one command: `lyricsmith album` finds an
-album's lyrics, embeds them and checks them, `lyricsmith sweep` runs `album` over a whole
+album's lyrics, embeds them, and checks them, `lyricsmith sweep` runs `album` over a whole
 library, `lyricsmith transcribe` transcribes audio offline with whisper.cpp, and
 `lyricsmith sync` times a track's untimed lyrics against its own audio, offline.
+
+![Synced lyrics with the line currently being sung highlighted](docs/lyricsmith.webp)
 
 `lyricsmith.py` is a thin dispatcher. Its own parser reads only the command name and
 `--version`; everything after the command goes untouched to that tool's `main()`, whose
@@ -19,14 +21,14 @@ line `lyricsmith sweep`, a sync run's embed lines `lyricsmith album` and its mod
 line `lyricsmith sync`. lyricsmith installs no `lyricsmith` command yet (see
 "Install"), so the `lyricsmith album`, `lyricsmith sweep`, and `lyricsmith sync` in
 those notices and hints stand for the `python lyricsmith.py album`, `python lyricsmith.py
-sweep` and `python lyricsmith.py sync` invocations. Run alone, each tool names its entry
+sweep`, and `python lyricsmith.py sync` invocations. Run alone, each tool names its entry
 file, as one shell word whatever its name holds.
 
 ## Commands
 
 | Command | Runs | What it does | Its options and behavior |
 | --- | --- | --- | --- |
-| `album` | `album/album.py` | Finds an album's lyrics, embeds them and checks them; strips them; undoes a run | `album/album.md` |
+| `album` | `album/album.py` | Finds an album's lyrics (MP3, FLAC, M4A, OGG, and OPUS), embeds them, and checks them; strips them; undoes a run | `album/album.md` |
 | `sweep` | `sweep/sweep.py` | Runs `album` over every album of a library holding a track without synced lyrics | `sweep/sweep.md` |
 | `transcribe` | `transcribe/transcribe.py` | Transcribes audio offline into a timed `.lrc` and a plain `.txt` with whisper.cpp | `transcribe/transcribe.md` |
 | `sync` | `sync/sync.py` | Times a track's untimed lyrics against its own audio, offline, into a labeled `.lrc` | `sync/sync.md` |
@@ -61,10 +63,12 @@ pip install ".[test]"
 Either way, installing puts no code anywhere and installs no `lyricsmith` command: run
 `python lyricsmith.py COMMAND` from the clone's root folder.
 
-- **`transcribe`** needs none of those dependencies, but it needs whisper.cpp's
+- **`transcribe`** needs none of those dependencies for full-mix runs, only whisper.cpp's
   `whisper-cli` program and its two models, about 1.6 GB together, fetched once with
   `python transcribe/transcribe.py --mode fetch-models`, as `transcribe/transcribe.md`
-  ("Prerequisites") describes.
+  ("Prerequisites") describes. Its optional `--vocals` flag separates vocals in a bounded
+  child process before running `whisper-cli`, using `sync`'s interpreter and pinned
+  htdemucs models; `--embed` and `--changed-list` run `album --offline` on changed albums.
 - **`sync`** needs PyTorch and the rest of its stack, the whole resolved set pinned in
   `sync/requirements-sync.txt`, so that installing the other tools never pulls PyTorch in:
   `pip install -r sync/requirements-sync.txt`. PyTorch is a large download, and its size
@@ -90,11 +94,11 @@ readable by you alone, as `album/album.md` ("The config file") describes:
 access_token = "<your Genius client access token>"
 ```
 
-The tools import seven shared libraries, each a folder at the top of this repository:
-`stdio_utf8`, `help_formatter`, `run_lock`, `bounded_run`, `library_walk`, `html_page`
-(the frame of the HTML pages the tools write), and `live_pid_guard`, which `bounded_run`'s
-tests use. `pyproject.toml` names each under
-`[tool.lyricsmith] shared_libraries`, relative to its own folder, and every tool puts
+The tools import the shared libraries listed under `[tool.lyricsmith] shared_libraries`
+in `pyproject.toml`, each a folder at the top of this repository (including `stdio_utf8`,
+`help_formatter`, `run_lock`, `bounded_run`, `library_walk`, `html_page` for HTML pages,
+`live_pid_guard` for `bounded_run`'s tests, and the macOS Dock app's supporting kits),
+relative to the repository root. Every tool puts
 those folders on `sys.path` through the manifest reader in `lyricsmith_project/`
 (`lyricsmith_project/lyricsmith_project.md`). Nothing searches the folders above the
 clone for them, in a shared temporary folder or the home folder, and a named folder that
@@ -115,6 +119,12 @@ Tekstowo steps parse pages a server sends with it.
 lyricsmith.py [--version] COMMAND [the command's own options]
 ```
 
+Quick start (back up, fetch, embed, and check lyrics for one album folder; reverse with `--mode undo`):
+
+```bash
+python lyricsmith.py album --album path/to/album --mode run
+```
+
 | Option | Default | Description |
 | --- | --- | --- |
 | `--version` | off | Print the dispatcher's own name, its entry file's, and the project version from `pyproject.toml` (`unknown` when it cannot be read), then exit `0`. |
@@ -132,10 +142,46 @@ command itself takes, is refused rather than handed on.
 | `2` | From any entry file, the dispatcher's or a tool's, run as a script, and from a tool the dispatcher runs: a shared library or a sibling tool's module it cannot locate, or one a same-named module earlier on `sys.path` would shadow. The `SharedLibraryError` is printed on stderr after the entry file's name, with no traceback. |
 | any other | The tool's own exit code, passed back unchanged: see each tool's `Exit codes` section. |
 
+## From Finder and the Dock
+
+On macOS, `dock/dock.py` installs a Finder Quick Action, **Lyricsmith: Find lyrics**, that runs `album` on each
+album folder you select, and a Dock app, **Lyricsmith**, that runs it on each album folder
+or single audio track (`.mp3`, `.flac`, `.m4a`, `.ogg`, `.opus`) dropped on its icon. Install the Quick Action with the venv's interpreter:
+
+```bash
+python dock/dock.py --mode install-quick-action
+```
+
+Each folder is queued and run in turn as
+`python lyricsmith.py album --album <the folder> --mode run --progress-lines`, and one
+notification per folder says how many tracks got lyrics and how many need a look. Undo
+one with `python lyricsmith.py album --album <the folder> --mode undo`. A drop never
+runs `sync`.
+
+The app's window shows the queue, the running folder's `track <n> of <total>`, and the
+history. A folder's newest finished run offers **Undo**, which undoes that run after
+asking, **Accept** (when applicable), which accepts the run's lyrics, and **Sync timing**,
+offered when the run wrote untimed lyrics, which runs
+`sync --mode run --embed --progress-lines --record` on the folder. Sync timing runs in the
+interpreter that holds sync's PyTorch stack, named when the app is installed.
+
+Install the Dock app from the repository root (`--python "sync=..."` is optional; omit it
+to use the app for `album` runs without installing sync's PyTorch stack, or pass it if you
+want **Sync timing** enabled):
+
+```bash
+python dock/dock.py --mode install-app
+# or, with sync's interpreter:
+python dock/dock.py --mode install-app --python "sync=<sync's interpreter>"
+```
+
+`dock/dock.md` covers the rest, the app's install included; the dispatcher has no `dock`
+command.
+
 ## Lyrics sources and their terms
 
 lyricsmith is meant for home use: for the lyrics of a music library you own, on your own
-computer. It writes the lyrics it finds only into your own files, the MP3s and the
+computer. It writes the lyrics it finds only into your own files, the supported audio files and the
 sidecars beside them, and republishes none of them. Every source below is asked by
 default. Five of them limit how they may be used, and keeping each one's terms is up to
 you. Each has a `--no-*` option on `album` and `sweep` that leaves it out.
@@ -166,18 +212,19 @@ python album/test_album.py
 python sweep/test_sweep.py
 python transcribe/test_transcribe.py
 python sync/test_sync.py
+python dock/test_dock.py
 ```
 
 and each shared library's suite the same way, as `python <library>/test_<library>.py`.
 Album's live provider tests ask the real services; set `LYRICSMITH_OFFLINE=1` to skip
-them. The live whisper.cpp, ffmpeg and sync tests skip themselves when the program, the
-models or the sync install they need is absent.
+them. The live whisper.cpp, ffmpeg, and sync tests skip themselves when the program, the
+models, or the sync install they need is absent.
 
 `test_lyricsmith.py` runs the dispatcher with a fake tool, so no tool runs, and checks
 that each command's `--help` is its tool's own: it runs each entry file with `--help`
 alone and through the dispatcher, and compares the two with the program name replaced
 and whitespace collapsed, since argparse wraps the usage line by the name's length. Each
-tool's own suites check that the name it is given reaches its help, its notices and the
+tool's own suites check that the name it is given reaches its help, its notices, and the
 commands it prints. The located-libraries cases copy the project, its libraries left
 out, into a scratch tree with a decoy of every shared library planted above it and beside
 it, and point the copy's `pyproject.toml` at folders beside the tools; then they run each

@@ -2,8 +2,9 @@
 
 No timed text is removed while a provider the run meant to ask failed, cooled down or
 stopped part-way: the track keeps its ``.lrc`` and frames, as its error. On an album that
-looks spoken a removal is withheld. A track too little heard to judge is skipped. Each
-test drives the entry point with its real wiring; every title and lyric is invented.
+looks spoken a removal is withheld, and so it is when a provider's synced answer agrees
+with the stored words. A track too little heard to judge is skipped. Each test drives
+the entry point with its real wiring; every title and lyric is invented.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import fixtures  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_cooldown as lyc  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_model as lm  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_records as lr  # noqa: E402 - import follows the sys.path bootstrap above
+import lyrics_tags  # noqa: E402 - import follows the sys.path bootstrap above
 from fix_fakes import (  # noqa: E402 - import follows the sys.path bootstrap above
     FOUNDRY,
     HARBOR,
@@ -43,6 +45,8 @@ NETEASE_KEY = lm.ProviderKey(lm.Source.NETEASE, lm.LyricsKind.UNSYNCED)
 TEKSTOWO_KEY = lm.ProviderKey(lm.Source.TEKSTOWO, lm.LyricsKind.UNSYNCED)
 #: How a withheld track's row opens.
 WITHHELD_ROW = "kept existing: removal withheld, spoken word"
+#: The reason a removal is withheld for LRCLIB's synced answer of the stored words.
+AGREED = "another source agrees (LRCLIB, similarity 1.000)"
 
 
 class _Case(TimedFixCase):
@@ -107,6 +111,30 @@ class SpokenTest(TimedFixCase):
         outcome = self.outcome(paths[0].name)
         self.assertIs(outcome.status, lr.OutcomeStatus.KEPT_EXISTING)
         self.assertIsNotNone(outcome.withheld)
+
+
+class AgreedTest(TimedFixCase):
+    """A provider's synced answer of the stored words withholds a timed text's removal."""
+
+    def test_an_agreeing_synced_answer_keeps_the_timed_text(self) -> None:
+        paths = self.build_timed(timed_track(1, HARBOR, QUARRY), sung_neighbor())
+        self.hear(paths[0], HARBOR, held=QUARRY)
+        self.answer_both({TITLES[HARBOR]: lrc_of(QUARRY)}, {TITLES[HARBOR]: FOUNDRY})
+        lrc = paths[0].with_suffix(".lrc").read_bytes()
+        frames = lyrics_tags.read_tags(paths[0]).frames
+        before = raw(paths)
+        result = self.fix()
+        self.assertEqual(result.code, album.EXIT_OK, result.stdout + result.stderr)
+        row = cli_fakes.row_cells(result.stdout, paths[0].name)[-1]
+        self.assertTrue(
+            row.startswith(f"kept existing: removal withheld, {AGREED}"), row
+        )
+        outcome = self.outcome(paths[0].name)
+        self.assertIs(outcome.status, lr.OutcomeStatus.KEPT_EXISTING)
+        self.assertEqual(outcome.withheld, AGREED)
+        self.assertEqual(paths[0].with_suffix(".lrc").read_bytes(), lrc)
+        self.assertEqual(lyrics_tags.read_tags(paths[0]).frames, frames)
+        self.assertEqual(raw(paths), before)
 
 
 class LittleHeardTest(TimedFixCase):

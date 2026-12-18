@@ -241,6 +241,22 @@ _SITES = _locator_call_sites()
 #: Where the copy's manifest names each library: a folder no upward search looks in
 #: first, below the copy's root, where a decoy of each library sits instead.
 _VENDORED = "vendored"
+#: The shared libraries no entry file's --help loads: signed_app and those it imports,
+#: or whose own suites it needs, reached only by the dock's install-app and
+#: uninstall-app modes (dock/test_dock.py imports them).
+_APP_INSTALL_LIBRARIES = frozenset(
+    {
+        "signed_app",
+        "launchd_agent",
+        "os_schedule_gen",
+        "inkscape_locate",
+        "swift_gate",
+        "pyproject_config",
+        "venv_prune",
+        "nested_checkout",
+        "tool_subdirs",
+    }
+)
 #: A planted library's whole body: importing it announces itself and stops the run.
 _PLANTED = "raise SystemExit('PLANTED ' + __file__)\n"
 #: What prefixes each line the child below prints for a shared library it loaded.
@@ -436,35 +452,10 @@ class LocatedLibrariesTest(unittest.TestCase):
                         found["stdio_utf8"].parent, self.vendored / "stdio_utf8"
                     )
                 loaded |= found.keys()
-        # live_pid_guard is imported only by bounded_run's own tests.
-        self.assertEqual(loaded, set(self.names) - {"live_pid_guard"})
-
-
-#: The sibling tool folders an entry file puts on sys.path for itself.
-_SIBLING_TOOLS = ("album", "transcribe", "sweep", "sync")
-#: A child that starts with every tool folder on sys.path, imports the tools that add
-#: their siblings, then prints how often each tool folder is on it.
-_SIBLINGS_CHILD = """
-import sys
-folders = sys.argv[1:]
-sys.path[:0] = folders
-import sweep, sync
-print(" ".join(str(sys.path.count(folder)) for folder in folders))
-"""
-
-
-class SiblingFoldersTest(unittest.TestCase):
-    """A tool that adds its sibling tools' folders adds none already on sys.path."""
-
-    def test_a_sibling_folder_already_on_the_path_is_not_added_again(self) -> None:
-        folders = [str(_HERE / name) for name in _SIBLING_TOOLS]
-        done = bounded_run.run_bounded(
-            [sys.executable, "-I", "-c", _SIBLINGS_CHILD, *folders],
-            timeout=_HELP_TIMEOUT_S,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(done.stdout.split(), ["1"] * len(folders))
+        # live_pid_guard is imported only by bounded_run's own tests, and the libraries
+        # the dock's install-app and uninstall-app modes reach only when those run.
+        unloaded = {"live_pid_guard", *_APP_INSTALL_LIBRARIES}
+        self.assertEqual(loaded, set(self.names) - unloaded)
 
 
 def _loaded_from(stdout: str) -> dict[str, Path]:

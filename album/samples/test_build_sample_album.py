@@ -119,12 +119,12 @@ album undo <run-id>: 6 tracks under sample_album
 
  #  track                     undo
  1  01 The Keeper Counts.mp3  undone
- 2  02 Orchard Wall.mp3       undone
- 3  03 The Mill Bell.mp3      undone
- 4  04 The Long Bit.mp3       undone
+ 2  02 Orchard Wall.mp3       unchanged
+ 3  03 The Mill Bell.mp3      unchanged
+ 4  04 The Long Bit.mp3       unchanged
  5  05 The Short Bit.mp3      undone
  6  06 The Quiet Reel.mp3     undone
-undone 6 · already undone 0 · errors 0
+undone 3 · already undone 0 · errors 0 · unchanged 3
 """
 
 STRIP = """\
@@ -190,7 +190,7 @@ album undo <run-id>: 1 track under sample_album
 
  #  track                 undo
  1  05 The Short Bit.mp3  undone
-undone 1 · already undone 0 · errors 0
+undone 1 · already undone 0 · errors 0 · unchanged 0
 """
 
 #: The run id of the run the README captured; every run takes its own start time.

@@ -32,10 +32,13 @@ sweep's totals, count the same way from a `ManifestTrack` alone:
   With both sides removed apart, the first reason that names a rule decides.
 - A fix's kept track whose removal it withheld (`TrackOutcome.withheld`) counts on
   the ``removal withheld:`` line, so it is never read as a plain ``kept existing``:
-  as ``held for Genius`` when a fix given ``--hold-for-genius`` held it
+  as ``another source agrees`` when a provider's answer agreed with the stored text
+  (its reason opening `lyrics_outcomes.ANOTHER_SOURCE_AGREES`), as ``held for
+  Genius`` when a fix given ``--hold-for-genius`` held it
   (`lyrics_outcomes.HELD_FOR_GENIUS`), else as ``spoken word``, the album looking
-  spoken. The held are counted apart (`OutcomeCategories.held`) and among the
-  withheld too, so a count from before the hold existed reads as spoken word alone.
+  spoken. The held and the agreed are each counted apart (`OutcomeCategories.held`,
+  `OutcomeCategories.agreed`) and among the withheld too, so a count from before
+  either existed reads as spoken word alone.
 
 Pure: no I/O, nothing printed. The runtime floor is Python 3.12.
 """
@@ -56,7 +59,7 @@ from lyrics_records import (
     TrackBefore,
     TrackOutcome,
 )
-from lyrics_outcomes import HELD_FOR_GENIUS, REMOVAL_WITHHELD
+from lyrics_outcomes import ANOTHER_SOURCE_AGREES, HELD_FOR_GENIUS, REMOVAL_WITHHELD
 from lyrics_outcomes import WRONG_TEXT as WRONG_TEXT_REMOVED
 from lyrics_refetch import PLACEHOLDER, REASON_JOINER
 from lyrics_sidecar import MACHINE_LABELS
@@ -116,13 +119,15 @@ _WITHHELD_LABEL = f"{REMOVAL_WITHHELD}:"
 class OutcomeCategories:
     """Written tracks by category, removed tracks by reason, and removals withheld.
 
-    *withheld* counts every withheld removal; *held*, those of them held for Genius.
+    *withheld* counts every withheld removal; *held*, those of them held for Genius;
+    *agreed*, those of them withheld because another source agrees.
     """
 
     written: dict[WrittenCategory, int] = field(default_factory=dict)
     removed: dict[RemovedReason, int] = field(default_factory=dict)
     withheld: int = 0
     held: int = 0
+    agreed: int = 0
 
 
 def _copied(before: TrackBefore, suffix: str) -> bool:
@@ -209,7 +214,7 @@ def count_categories(tracks: Iterable[ManifestTrack]) -> OutcomeCategories:
     """Written tracks by category, removed tracks by reason, removals withheld."""
     written: dict[WrittenCategory, int] = {}
     removed: dict[RemovedReason, int] = {}
-    withheld = held = 0
+    withheld = held = agreed = 0
     for track in tracks:
         category = written_category(track)
         if category is not None:
@@ -220,7 +225,8 @@ def count_categories(tracks: Iterable[ManifestTrack]) -> OutcomeCategories:
         if track.after is not None and track.after.withheld is not None:
             withheld += 1
             held += track.after.withheld == HELD_FOR_GENIUS
-    return OutcomeCategories(written, removed, withheld, held)
+            agreed += track.after.withheld.startswith(ANOTHER_SOURCE_AGREES)
+    return OutcomeCategories(written, removed, withheld, held, agreed)
 
 
 def _line[Key: StrEnum](
@@ -244,13 +250,15 @@ def format_removed(counts: OutcomeCategories) -> str | None:
 def format_withheld(counts: OutcomeCategories) -> str | None:
     """The ``removal withheld:`` line, or None when none was withheld.
 
-    ``spoken word <n>``, then ``held for Genius <n>``, each only when it counts one.
+    ``spoken word <n>``, then ``held for Genius <n>``, then ``another source agrees
+    <n>``, each only when it counts one; spoken word is what the other two leave.
     """
     if not counts.withheld:
         return None
     parts = (
-        (SPOKEN_WORD, counts.withheld - counts.held),
+        (SPOKEN_WORD, counts.withheld - counts.held - counts.agreed),
         (HELD_FOR_GENIUS, counts.held),
+        (ANOTHER_SOURCE_AGREES, counts.agreed),
     )
     shown = _GAP.join(f"{reason} {count}" for reason, count in parts if count)
     return f"{_WITHHELD_LABEL} {shown}"

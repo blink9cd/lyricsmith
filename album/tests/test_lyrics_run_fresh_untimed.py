@@ -270,5 +270,6 @@ class DeclinedRecordTest(FreshUntimedCase):
         self.assertEqual(result.code, album.EXIT_OK, result.stdout)
         self.assertNotIn("displaced", result.stdout)
         (row,) = [line for line in result.stdout.splitlines() if "01 Keeper" in line]
-        self.assertIn("undone", row)
+        # Declined, the run left the track as it was, so its undo writes nothing.
+        self.assertEqual(row.split("01 Keeper.mp3", 1)[1].strip(), "unchanged")
         self.assertEqual(raw(paths), before)

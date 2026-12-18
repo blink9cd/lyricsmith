@@ -47,7 +47,7 @@ _MIN_GROUPED_TESTS_BY_FILE = {
     "test_sy_live.py": 2,
     "test_sy_album.py": 4,
     "test_sy_reads.py": 3,
-    "test_sy_located.py": 3,
+    "test_sy_located.py": 4,
     "test_sy_entries.py": 12,
     "test_sy_by_hand.py": 36,
     "test_sy_by_hand_cli.py": 11,
@@ -60,9 +60,12 @@ _MIN_GROUPED_TESTS_BY_FILE = {
     "test_sy_kind.py": 5,
     "test_sy_heard_dir_spent.py": 6,
     "test_sy_hear_plan.py": 22,
-    "test_sy_hear_cli.py": 31,
+    "test_sy_hear_cli.py": 32,
     "test_sy_hear_live.py": 1,
     "test_sy_inflate.py": 3,
+    "test_sy_dock_lines.py": 16,
+    "test_sy_record.py": 18,
+    "test_sy_dock_rules.py": 9,
 }
 
 

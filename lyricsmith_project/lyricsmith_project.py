@@ -37,6 +37,9 @@ from typing import Final, NoReturn
 
 #: The project root: the parent of this module's own folder.
 PROJECT_ROOT: Final = Path(__file__).resolve().parents[1]
+#: Private helper modules shared across tools (stems, embed), put on sys.path on import.
+SRC_DIR: Final = Path(__file__).resolve().parent / "src"
+sys.path += [] if str(SRC_DIR) in sys.path else [str(SRC_DIR)]
 #: The manifest every reader here defaults to.
 PROJECT_CONFIG: Final = PROJECT_ROOT / "pyproject.toml"
 #: The version reported when the manifest cannot be read.

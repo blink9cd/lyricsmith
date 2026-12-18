@@ -27,7 +27,7 @@ import lyrics_manifest as lmf  # noqa: E402 - import follows the sys.path bootst
 import lyrics_model as lm  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_records as lr  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_summary  # noqa: E402 - import follows the sys.path bootstrap above
-import lyrics_undo  # noqa: E402 - import follows the sys.path bootstrap above
+import lyrics_undo_restore  # noqa: E402 - import follows the sys.path bootstrap above
 import run_builders as rb  # noqa: E402 - import follows the sys.path bootstrap above
 import run_fakes  # noqa: E402 - import follows the sys.path bootstrap above
 from fixtures import TrackSpec  # noqa: E402 - import follows the sys.path bootstrap above
@@ -39,23 +39,25 @@ album undo {run_fakes.RUN_ID}: 2 tracks under album
  #  track     undo
  1  01 A.mp3  undone
  2  02 B.mp3  not reached
-undone 1 · already undone 0 · errors 0
+undone 1 · already undone 0 · errors 0 · unchanged 0
 """
 
 
 def _interrupting_restore() -> AbstractContextManager[object]:
     """Patch the frame restore to finish, then receive a real Ctrl-C, on its first call."""
-    real, calls = lyrics_undo.restore_frames, []
+    real, calls = lyrics_undo_restore.restore_frames, []
 
     def restore(
-        mp3: Path, frames: Sequence[lm.FrameRecord], version: tuple[int, int]
+        mp3: Path,
+        frames: Sequence[lm.FrameRecord],
+        version: tuple[int, int] | None,
     ) -> None:
         real(mp3, frames, version)
         calls.append(mp3)
         if len(calls) == 1:
             signal.raise_signal(signal.SIGINT)
 
-    return mock.patch.object(lyrics_undo, "restore_frames", restore)
+    return mock.patch.object(lyrics_undo_restore, "restore_frames", restore)
 
 
 class UndoInterruptTest(rb.UndoCase):

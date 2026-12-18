@@ -17,25 +17,16 @@ Four properties hold for every write:
   own version. mutagen cannot write v2.2, so a v2.2 tag raises `TagVersionError` before
   anything changes. A file with no ID3v2 header has no version to keep and is written as
   v2.4, or at the recorded version for a restore.
-- **No other frame changes.** mutagen's default load translates a v2.3 tag to v2.4 in
-  memory, and converting it back for a v2.3 save deletes every v2.4-only frame (the sort
-  orders, mood, release time and more) and rewrites the dates. So a writer loads the tag
-  untranslated and saves it at its own version with no conversion, keeping a v2.3
-  frame's several values null-separated rather than joined with mutagen's default
-  slash: only the `SYLT` and `USLT` frames differ after the save. The one exception no load
-  setting avoids: a frame mutagen cannot parse (a lyrics frame whose language is not
-  ASCII, say) is skipped at load, so any save drops it. To avoid converting, a
-  restore whose recorded version differs from the file's current ID3v2 version raises
-  `TagVersionError`, untouched, rather than converting the tag: the recorded version
-  was the file's when the backup was taken, so a different one now means another tool
-  rewrote the tag since, and undoing that is not this tool's to do. Only a file with no
-  ID3v2 header takes the recorded version, since it has no frames to convert but the
-  ID3v1 fields below.
-- **The ID3v1 tail stays byte-identical.** mutagen merges a v1 tag's fields into the v2
-  tag at load and rebuilds the v1 tag from v2 at save. So a file with an ID3v2 header is
-  loaded without its v1 tag, and every save cuts the original v1 bytes off and puts them
-  back exactly. A file with only a v1 tag gains a v2.4 tag holding its v1 fields, and its
-  v1 tail stays as it was. APE tags sit before the v1 tail and are not touched.
+- **No other frame changes.** mutagen's default load translates v2.3 to v2.4 in memory,
+  so writers load untranslated and save at the tag's own version with no conversion,
+  keeping v2.3 multi-values null-separated: only `SYLT` and `USLT` frames differ. Any
+  frame mutagen cannot parse (e.g. non-ASCII lyrics language) is skipped at load and
+  dropped on save. A restore whose recorded version differs from the file's current
+  ID3v2 version raises `TagVersionError` untouched; only a file with no ID3v2 header
+  takes the recorded version.
+- **The ID3v1 tail stays byte-identical.** A file with an ID3v2 header is loaded without
+  its v1 tag, and every save restores the original v1 bytes verbatim. A v1-only file
+  gains a v2.4 tag holding its v1 fields while keeping its v1 tail. APE tags are untouched.
 - **Act, then confirm.** The file is re-read after the save and its lyrics frames are
   compared with what was written, by payload only: kind, language, description, the
   SYLT format and type, and the text and times. Never the encoding byte, because a v2.3
@@ -48,11 +39,10 @@ therefore reads, and survives any save here, as only that last one; an embed who
 frames are already the ones read skips its save, and leaves the duplicates as they were.
 
 The save is mutagen's in-place one, not a temporary copy renamed over the file: a music
-library that tracks files by identity would lose a file given a new one. Every read of
-a track goes through `lyrics_files.open_regular`, and mutagen is handed the open file:
-a FIFO pipe or a device swapped in under a track's name since it was found is
-`NotRegularFileError` at once, never waited on or read without end. A save opens the
-track that way too, for update. The caller holds the album lock. Nothing here prints.
+library that tracks files by identity would lose a file given a new one. Every read and
+save goes through `lyrics_files.open_regular`, handing mutagen the open file so a FIFO
+pipe or device swapped in raises `NotRegularFileError` at once. The caller holds the
+album lock. Nothing here prints.
 """
 
 from __future__ import annotations
@@ -62,8 +52,14 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Protocol, cast
 
-from mutagen import MutagenError
-from mutagen.id3 import (
+import lyrics_inflate
+
+# Installed before any mutagen import so no reader can parse a compressed ID3 frame
+# before the per-frame and per-tag inflate bounds are in place.
+lyrics_inflate.install()
+
+from mutagen import MutagenError  # noqa: E402 - follows lyrics_inflate.install()
+from mutagen.id3 import (  # noqa: E402 - follows lyrics_inflate.install()
     ID3,
     TCON,
     USLT,
@@ -77,18 +73,19 @@ from mutagen.id3 import (
 # mutagen itself reads the tail. Private means no deprecation contract, so any mutagen
 # version bump must re-run the ID3v1 tail tests; a tail it misreads fails closed, since
 # the read-back checks the file still ends in the bytes put back.
-from mutagen.id3._id3v1 import find_id3v1
-from mutagen.mp3 import MP3
+from mutagen.id3._id3v1 import find_id3v1  # noqa: E402 - follows lyrics_inflate.install()
+from mutagen.mp3 import MP3  # noqa: E402 - follows lyrics_inflate.install()
 
-from lyrics_files import NotRegularFileError, open_regular
-from lyrics_frames import (
+from lyrics_files import NotRegularFileError, open_regular  # noqa: E402 - follows install()
+import lyrics_tags_alt as _alt  # noqa: E402 - follows lyrics_inflate.install()
+from lyrics_frames import (  # noqa: E402 - follows lyrics_inflate.install()
     WRITABLE_MINORS,
     new_frames,
     preflight,
     same_frames,
     to_mutagen,
 )
-from lyrics_model import (
+from lyrics_model import (  # noqa: E402 - follows lyrics_inflate.install()
     FrameKind,
     FrameRecord,
     Lyrics,
@@ -97,7 +94,7 @@ from lyrics_model import (
     TagVersionError,
     TrackTags,
 )
-from lyrics_stages import (
+from lyrics_stages import (  # noqa: E402 - follows lyrics_inflate.install()
     CheckWritable,
     ReadTags,
     RestoreFrames,
@@ -260,6 +257,8 @@ def _lyrics_frames(tags: ID3 | None) -> tuple[FrameRecord, ...]:
 
 def read_tags(path: Path) -> TrackTags:
     """Read *path*'s query tags, genres, duration, ID3v2 version and every lyrics frame."""
+    if _alt.is_alt_track(path):
+        return _alt.read_tags(path)
     tags = _load_id3(path)
     artist, title, album = (_first_text(tags, frame_id) for frame_id in _QUERY_FRAMES)
     return TrackTags(
@@ -274,7 +273,9 @@ def read_tags(path: Path) -> TrackTags:
 
 
 def read_track_number(path: Path) -> str | None:
-    """*path*'s TRCK frame as written (``3/12``), or None when absent or blank."""
+    """*path*'s track number as written (``3/12``), or None when absent or blank."""
+    if _alt.is_alt_track(path):
+        return _alt.read_track_number(path)
     return _first_text(_load_id3(path), "TRCK")
 
 
@@ -382,14 +383,13 @@ def _write_target(path: Path) -> tuple[ID3 | None, int]:
 def check_writable(path: Path) -> None:
     """Raise if `write_lyrics` could not save *path*, foreseeably; change nothing.
 
-    Two refusals are foreseen: a tag version the write cannot save, raised as the
-    `TagVersionError` the write raises, since the tag is loaded as the write loads it,
-    and a file the write cannot open for writing, raised as the open's `OSError`. A
-    fresh run asks this before it strips, so it never strips a track either would
-    stop. A name that is no regular file (a FIFO pipe swapped in) raises
-    `lyrics_files.NotRegularFileError`, at once. Nothing else is foreseen: a full disk
-    during the write still leaves a fresh run's track stripped.
+    Checks tag version (ID3v2.2 raises `TagVersionError`) and whether *path* opens for
+    writing (`OSError`, or `NotRegularFileError` for non-regular files). A fresh run asks
+    this before it strips, so it never strips a track either refusal would stop.
     """
+    if _alt.is_alt_track(path):
+        _alt.check_writable(path)
+        return
     _write_target(path)
     # Opened as the save opens it, then closed unwritten: the open itself is the
     # authority on modes, ACLs and flags, where os.access answers for modes alone.
@@ -414,18 +414,12 @@ def _already_written(
 def write_lyrics(path: Path, lyrics: Lyrics, lang: str) -> bool:
     """Embed *lyrics* in *path*, keeping its ID3 version, then confirm by reading back.
 
-    Synced lyrics leave a millisecond `SYLT` and a `USLT` of the same lines without
-    their times; unsynced lyrics leave a `USLT` alone, so no stale `SYLT` can disagree
-    with it. Either way every earlier frame of both kinds goes. Return whether the
-    file was saved: when its lyrics frames already are the ones the write would leave
-    (`_already_written`: `same_frames`, and none stored as UTF-8 in a v2.3 tag), it
-    is not, so its bytes and modification time stay. Nothing else
-    a save would do is the write's to do: the version stays, the other frames and
-    the ID3v1 tail come back as they were, and a file with no ID3v2 header holds no
-    lyrics frame, so it is always saved. Raise what `lyrics_frames.check_encodable`
-    raises, before the file is opened, `TagVersionError` on an ID3v2.2 tag, even one
-    holding these very frames, and `ReadBackError` on a mismatch.
+    Synced lyrics leave a millisecond `SYLT` and a `USLT`; unsynced leave `USLT` alone
+    (non-MP3 formats delegate to `lyrics_tags_alt`). Return whether the file was saved;
+    raises `UnencodableLyricsError`, `TagVersionError` (ID3v2.2), or `ReadBackError`.
     """
+    if _alt.is_alt_track(path):
+        return _alt.write_lyrics(path, lyrics, lang)
     frames = new_frames(lyrics, lang)
     preflight(frames)
     loaded, minor = _write_target(path)
@@ -438,13 +432,9 @@ def write_lyrics(path: Path, lyrics: Lyrics, lang: str) -> bool:
 
 
 def strip_lyrics(path: Path) -> bool:
-    """Remove every `SYLT` and `USLT` frame from *path*, keeping its ID3 version.
-
-    Return True when a lyrics frame was removed. A file with no lyrics frame, a file
-    with no ID3v2 header among them, is left unwritten, and the answer is False, read
-    from the one load the strip itself makes. Raise `TagVersionError` on an ID3v2.2 tag
-    that holds lyrics frames, and `ReadBackError` when a frame survives the save.
-    """
+    """Remove every lyrics frame/tag from *path*; return True when any was removed."""
+    if _alt.is_alt_track(path):
+        return _alt.strip_lyrics(path)
     tags = _load_for_write(path)
     if tags is None or not _lyrics_frames(tags):
         return False
@@ -455,17 +445,19 @@ def strip_lyrics(path: Path) -> bool:
 
 
 def restore_frames(
-    path: Path, frames: Sequence[FrameRecord], id3_version: tuple[int, int]
+    path: Path, frames: Sequence[FrameRecord], id3_version: tuple[int, int] | None
 ) -> None:
-    """Replace *path*'s lyrics frames with *frames*, verbatim, saved as *id3_version*.
+    """Replace *path*'s lyrics frames with *frames*, saved at *id3_version* (ID3 only).
 
-    Every field is written as recorded, the encoding byte included; only a v2.3 save's
-    re-encoding of UTF-8 can change that byte, which the read-back allows. Raise
-    `TagVersionError`, before anything changes, when *id3_version* cannot be written or
-    differs from the file's current ID3v2 version (converting the tag would change
-    frames this tool does not own), and `ReadBackError` when the file does not hold
-    *frames* once written.
+    Non-MP3 tracks delegate to `lyrics_tags_alt` and ignore *id3_version*. MP3 tracks
+    require a writable *id3_version* matching any existing ID3v2 tag, else raise
+    `TagVersionError`; a read-back mismatch raises `ReadBackError`.
     """
+    if _alt.is_alt_track(path):
+        _alt.restore_frames(path, frames)
+        return
+    if id3_version is None:
+        raise TagVersionError("cannot restore MP3 frames without an ID3 version")
     minor = _writable_minor(id3_version)
     loaded = _load_for_write(path)
     tags = _restorable(loaded, minor)

@@ -385,7 +385,7 @@ class ManifestTest(unittest.TestCase):
     def setUp(self) -> None:
         with lp.PROJECT_CONFIG.open("rb") as stream:
             tool = tomllib.load(stream)["tool"]
-        if "project_export" not in tool:  # an exported copy carries no export policy
+        if "project_export" not in tool:  # standalone copies carry no vendor table
             self.skipTest("this tree declares no export vendor list")
         self.vendor = [
             PurePosixPath(entry) for entry in tool["project_export"]["vendor"]
@@ -426,6 +426,14 @@ class MemoryBoundTest(unittest.TestCase):
     def test_the_running_platform_decides_by_default(self) -> None:
         expected = None if sys.platform == "win32" else 7
         self.assertEqual(lp.enforced_memory_limit(7), expected)
+
+
+def load_tests(
+    loader: unittest.TestLoader, tests: unittest.TestSuite, _pattern: str | None
+) -> unittest.TestSuite:
+    """unittest's hook: run this module's own tests plus every suite under tests/."""
+    grouped = loader.discover(str(_HERE / "tests"), top_level_dir=str(_HERE))
+    return unittest.TestSuite([tests, grouped])
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite's own entry point

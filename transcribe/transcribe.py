@@ -46,16 +46,13 @@ import at_modes  # noqa: E402 - import follows the sys.path bootstrap above
 import help_formatter  # noqa: E402 - import follows the sys.path bootstrap above
 import stdio_utf8  # noqa: E402 - import follows the sys.path bootstrap above
 from at_types import (  # noqa: E402 - import follows the sys.path bootstrap above
+    DEFAULT_MIN_WORDS,
     EXIT_SETUP,
-    LRC_SUFFIX,
+    SIDECAR_SUFFIXES,
     TOOL_LABEL,
-    TXT_SUFFIX,
     Options,
     SetupError,
 )
-
-#: A --path naming one of these would be its own output (output_paths keeps the stem).
-SIDECAR_SUFFIXES = frozenset({LRC_SUFFIX, TXT_SUFFIX})
 
 MODE_TRANSCRIBE = "transcribe"
 MODE_FETCH = "fetch-models"
@@ -79,10 +76,11 @@ Output:
   wrote it.
 
 Exit codes:
-  0  every file transcribed, skipped or refused (fetch-models: every model
-     present or downloaded)
+  0  every file transcribed, overwritten, skipped, refused, or left under the
+     floor (fetch-models: every model present or downloaded)
   1  any file failed (an output pair another file already claims among them),
-     or a folder under --path could not be read (fetch-models: any model failed)
+     a folder under --path could not be read, or --embed failed (fetch-models:
+     any model failed)
   2  a setup error found before any file is touched: no working whisper-cli, a
      missing or unreadable model, a --path that does not exist, cannot be read,
      is not a folder or a regular file, or names a .lrc or .txt, or an unusable
@@ -143,7 +141,14 @@ def build_parser(model_dir: Path, prog: str | None = None) -> argparse.ArgumentP
     parser.add_argument(
         "--path",
         type=Path,
-        help="one audio file, or a folder walked recursively [transcribe; required there]",
+        help="one audio file, or a folder walked recursively "
+        "[transcribe; required unless --tracks-from is given]",
+    )
+    parser.add_argument(
+        "--tracks-from",
+        type=Path,
+        help="file listing one absolute audio track path per line "
+        "(UTF-8, LF-terminated) [transcribe]",
     )
     parser.add_argument(
         "--extensions",
@@ -207,6 +212,33 @@ def build_parser(model_dir: Path, prog: str | None = None) -> argparse.ArgumentP
         type=Path,
         help="the whisper-cli executable; when omitted, found on PATH [transcribe]",
     )
+    parser.add_argument(
+        "--vocals",
+        action="store_true",
+        default=None,
+        help="separate vocals with htdemucs in a bounded child before running "
+        "whisper-cli (requires sync's interpreter and pinned models) [transcribe]",
+    )
+    parser.add_argument(
+        "--min-words",
+        type=int,
+        default=DEFAULT_MIN_WORDS,
+        help="minimum words required to write a transcript under --vocals; fewer "
+        "writes nothing and counts the track as under the floor [transcribe]",
+    )
+    parser.add_argument(
+        "--embed",
+        action="store_true",
+        default=None,
+        help="run album --offline on each folder that gained or changed a transcript "
+        "[transcribe]",
+    )
+    parser.add_argument(
+        "--changed-list",
+        type=Path,
+        help="write the absolute paths of embedded tracks here, one per line; "
+        "requires --embed [transcribe]",
+    )
     return parser
 
 
@@ -225,15 +257,13 @@ def _parse_extensions(text: str) -> frozenset[str]:
     return frozenset(items)
 
 
-def _check_path(path: Path | None) -> Path:
-    """The transcribe --path: given, existing, a folder or a regular file, not a sidecar.
+def _check_path(path: Path) -> Path:
+    """The transcribe --path: existing, a folder or a regular file, not a sidecar.
 
     A file is judged by what a link at it points to (`is_file` follows it): naming a
     linked file is the operator's choice. A FIFO, socket or device is refused, since
     whisper-cli would block on it for its whole bound or read it without end.
     """
-    if path is None:
-        raise SetupError("--mode transcribe needs --path")
     try:
         exists = path.exists()
         is_dir = exists and path.is_dir()
@@ -244,7 +274,7 @@ def _check_path(path: Path | None) -> Path:
         raise SetupError(f"--path {path} does not exist")
     if not is_dir and not is_file:
         raise SetupError(
-            f"--path {path} is not a regular file (a FIFO, socket or device)"
+            f"--path {path} is not a regular file (a FIFO, socket, or device)"
         )
     if is_dir and not os.access(path, os.R_OK | os.X_OK):
         # The walk would fail on its very first folder; that is setup, not one file.
@@ -270,9 +300,18 @@ def resolve_options(namespace: argparse.Namespace) -> Options:
     ./-x into -x.
     """
     path = _absolute(namespace.path)
+    tracks_from = _absolute(namespace.tracks_from)
+    output_dir = _absolute(namespace.output_dir)
+    changed_list = _absolute(namespace.changed_list)
+    vocals = bool(namespace.vocals)
+    embed = bool(namespace.embed)
+    min_words: int = namespace.min_words
     extensions: frozenset[str] = frozenset()
     if namespace.mode == MODE_TRANSCRIBE:  # fetch-models reads none of these
-        path = _check_path(path)
+        if path is None and tracks_from is None:
+            raise SetupError("--mode transcribe needs --path or --tracks-from")
+        if path is not None:
+            path = _check_path(path)
         if not LANGUAGE.match(namespace.language):
             raise SetupError(
                 f"--language {namespace.language!r}: give auto or a two- or three-letter code"
@@ -283,12 +322,20 @@ def resolve_options(namespace: argparse.Namespace) -> Options:
                 "--whisper-model is for --mode fetch-models only: a transcribe run "
                 "hears with --model"
             )
+        if min_words < 0:
+            raise SetupError("--min-words must be 0 or more")
+        if not vocals and min_words != DEFAULT_MIN_WORDS:
+            raise SetupError("--min-words is for --vocals only")
+        if changed_list is not None and not embed:
+            raise SetupError("--changed-list requires --embed")
+        if embed and output_dir is not None:
+            raise SetupError("--embed cannot be used with --output-dir")
     model_dir = namespace.model_dir
     return Options(
         mode=namespace.mode,
         path=path,
         extensions=extensions,
-        output_dir=_absolute(namespace.output_dir),
+        output_dir=output_dir,
         overwrite=bool(namespace.overwrite),
         dry_run=bool(namespace.dry_run),
         language=namespace.language,
@@ -299,6 +346,11 @@ def resolve_options(namespace: argparse.Namespace) -> Options:
         model_dir=model_dir,
         whisper_cli=namespace.whisper_cli,
         whisper_model=namespace.whisper_model,
+        vocals=vocals,
+        tracks_from=tracks_from,
+        min_words=min_words,
+        embed=embed,
+        changed_list=changed_list,
     )
 
 
@@ -309,6 +361,7 @@ def main(
     opener: at_models.Opener = at_models.https_open,
     manifest: Sequence[at_models.ModelFile] = at_models.MANIFEST,
     prog: str | None = None,
+    seams: at_modes.Seams | None = None,
 ) -> int:
     """Parse, validate, run the mode; a setup error is exit 2.
 
@@ -330,6 +383,7 @@ def main(
             run,
             tool_version=lyricsmith_project.project_version(),
             prog=parser.prog,
+            seams=seams,
         )
     except SetupError as error:
         at_modes.say(f"{parser.prog}: {error}", sys.stderr)

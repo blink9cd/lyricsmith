@@ -23,6 +23,7 @@ import sy_lrc  # noqa: E402 - import follows the sys.path bootstrap above
 from lyrics_model import Source  # noqa: E402 - follows the bootstrap above
 from lyrics_sidecar import machine_label  # noqa: E402 - follows the bootstrap
 import sy_models  # noqa: E402 - import follows the sys.path bootstrap above
+import sy_in_hand  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_modes  # noqa: E402 - import follows the sys.path bootstrap above
 import sync  # noqa: E402 - import follows the sys.path bootstrap above
 from sy_cases import (  # noqa: E402 - follows the bootstrap above
@@ -139,15 +140,15 @@ class CliTest(sy_cases.IsolatedCase):
         (row,) = (index for index, line in enumerate(rows) if "ERROR text" in line)
         self.assertTrue(rows[row + 1].startswith("    01 A.txt"), rows[row + 1])
 
-    def test_a_flac_only_album_embeds_nothing_and_keeps_its_sidecar(self) -> None:
-        flac_album = self.tmp / "Flac"
-        track = fixtures.TrackSpec("01 F.flac", seconds=1.0, txt="\n".join(LINES))
-        (flac,) = fixtures.build_album(flac_album, (track,))
-        argv = ("--path", str(flac_album), "--extensions", "flac")
+    def test_a_wav_only_album_embeds_nothing_and_keeps_its_sidecar(self) -> None:
+        wav_album = self.tmp / "Wav"
+        track = fixtures.TrackSpec("01 F.wav", seconds=1.0, txt="\n".join(LINES))
+        (wav,) = fixtures.build_album(wav_album, (track,))
+        argv = ("--path", str(wav_album), "--extensions", "wav")
         code, out, _ = self.main(*argv, "--embed")
         self.assertEqual(code, 0)
         self.assertEqual(self.embed.calls, [])
-        self.assertIn(f"stays a sidecar: {flac.with_suffix('.lrc')}", out)
+        self.assertIn(f"stays a sidecar: {wav.with_suffix('.lrc')}", out)
         self.assertNotIn("embed not done", out)
         code, out, _ = self.main(*argv, "--overwrite")
         self.assertEqual(code, 0)
@@ -274,10 +275,10 @@ class CliTest(sy_cases.IsolatedCase):
         )
         for name, make, remove in cases:
             with self.subTest(entry=name):
-                in_hand = sy_modes.InHand(0, planned, sy_modes.lrc_identity(lrc))
+                in_hand = sy_in_hand.InHand(0, planned, sy_in_hand.lrc_identity(lrc))
                 make()
                 try:
-                    self.assertEqual(sy_modes._written_in_hand(in_hand, 0), ())
+                    self.assertEqual(sy_in_hand.written_in_hand(in_hand, 0), ())
                 finally:
                     remove()
 
@@ -285,16 +286,16 @@ class CliTest(sy_cases.IsolatedCase):
         lrc = self.audio.with_suffix(".lrc")
         timed = Planned(self.audio, Action.TIME, lines=LINES)
         skipped = Planned(self.audio, Action.SKIP_NO_TEXT)
-        fresh = sy_modes.InHand(0, timed, None)
+        fresh = sy_in_hand.InHand(0, timed, None)
         lrc.write_bytes(b"[00:01.00]la la\n")
         named = TrackResult(self.audio, Outcome.TIMED)
-        self.assertEqual(sy_modes._written_in_hand(fresh, 0), (named,))
-        self.assertEqual(sy_modes._written_in_hand(fresh, 1), ())
-        self.assertEqual(sy_modes._written_in_hand(None, 0), ())
-        unplanned = sy_modes.InHand(0, skipped, None)
-        self.assertEqual(sy_modes._written_in_hand(unplanned, 0), ())
-        same = sy_modes.InHand(0, timed, sy_modes.lrc_identity(lrc))
-        self.assertEqual(sy_modes._written_in_hand(same, 0), ())
+        self.assertEqual(sy_in_hand.written_in_hand(fresh, 0), (named,))
+        self.assertEqual(sy_in_hand.written_in_hand(fresh, 1), ())
+        self.assertEqual(sy_in_hand.written_in_hand(None, 0), ())
+        unplanned = sy_in_hand.InHand(0, skipped, None)
+        self.assertEqual(sy_in_hand.written_in_hand(unplanned, 0), ())
+        same = sy_in_hand.InHand(0, timed, sy_in_hand.lrc_identity(lrc))
+        self.assertEqual(sy_in_hand.written_in_hand(same, 0), ())
 
     def test_lrc_or_txt_extensions_are_refused(self) -> None:
         for extensions in ("lrc", "mp3,.TXT"):

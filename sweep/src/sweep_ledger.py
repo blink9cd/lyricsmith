@@ -50,23 +50,27 @@ the sweep over it. Nothing here prints.
 
 from __future__ import annotations
 
-import errno
-import hashlib
 import json
+import sys
+import types
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Final, Protocol
 
 import sweep_located  # noqa: F401 - puts album and the libraries on sys.path
+import ak_sweep_ledger
+from ak_sweep_ledger import LedgerTooLargeError as LedgerTooLargeError
+from ak_sweep_ledger import ledger_bytes as ledger_bytes
+from ak_sweep_ledger import read_unlinked as read_unlinked
 from album import DEFAULT_LANG
-from lyrics_files import NotRegularFileError, read_regular
 from lyrics_model import Source
+from lyrics_run_folders import LYRICSMITH_LAYOUT
 
 # The album tool's one state-folder rule, re-exported: the silence pass's list reads it
 # from here, so the ledger and the list never disagree about where the sweep keeps state.
 from lyrics_state import state_root as state_root
-from lyrics_state import write_state_file
 from sweep_ledger_fields import (
     ByKey,
     ByReason,
@@ -87,20 +91,11 @@ from sweep_tally import Counts
 
 #: The folder under the state directory that holds every ledger.
 LEDGER_DIR_NAME = Path("lyricsmith") / "sweep"
-#: The largest ledger read. A line is one album's visit, about a kilobyte, and the
-#: ledger keeps every visit of every pass, so even a large library swept many times
-#: over stays far under it; past it, a whole rewrite per album would already crawl.
-#: A bound on what a file swapped in can make the sweep hold in memory.
-MAX_LEDGER_BYTES = 256 * 1024 * 1024
-#: How many hex digits of the library's hash name its ledger: plenty to keep two
-#: libraries apart, short enough to read.
-_HASH_DIGITS = 16
 _KIND_ALBUM, _KIND_RESTART = "album", "restart"
 #: The pass's key in a line: ``pass`` is a Python keyword, so the field is ``pass_``.
 _PASS_KEY, _PASS_FIELD = "pass", "pass_"
 #: Whether a line held its owed providers: read from the line, never written to it.
 _OWED_KEY, _RECORDED_FIELD = "owed_providers", "owed_recorded"
-_ENCODING = "utf-8"
 
 
 class SweepPass(StrEnum):
@@ -210,10 +205,7 @@ class LedgerRead:
 
 def ledger_path(library: Path, environ: Mapping[str, str]) -> Path:
     """The ledger file of *library*, under the state directory *environ* names."""
-    digest = hashlib.sha256(str(library.resolve()).encode(_ENCODING)).hexdigest()
-    return (
-        state_root(environ) / LEDGER_DIR_NAME / f"ledger-{digest[:_HASH_DIGITS]}.jsonl"
-    )
+    return ak_sweep_ledger.ledger_path(library, LYRICSMITH_LAYOUT, environ)
 
 
 # --- Writing ---------------------------------------------------------------------------
@@ -237,52 +229,12 @@ def encode_record(record: LedgerRecord) -> str:
     return json.dumps(document, ensure_ascii=True, sort_keys=True)
 
 
-class LedgerTooLargeError(OSError):
-    """A ledger past `MAX_LEDGER_BYTES`: refused, as one that cannot be read is."""
-
-
-def read_unlinked(path: Path, limit: int) -> bytes:
-    """At most *limit* bytes of the regular file at *path*, never through a link.
-
-    `lyrics_files.read_regular` without following a link. Its refusal of a link at
-    *path* is an ``ELOOP`` (on POSIX, one swapped in after its look is the kernel's,
-    whose text names a loop, not a link), so it is raised as `NotRegularFileError`
-    saying *path* is a symbolic link instead. Any other ``ELOOP`` (a loop in a folder
-    on the way) keeps the OS's own error.
-    """
-    try:
-        return read_regular(path, limit, follow=False)
-    except OSError as error:
-        if error.errno == errno.ELOOP and path.is_symlink():
-            raise NotRegularFileError(f"{path.name} is a symbolic link") from error
-        raise
-
-
-def ledger_bytes(path: Path) -> bytes:
-    """The bytes of the ledger at *path*; none when there is no ledger.
-
-    A link, a FIFO pipe or a device raises `NotRegularFileError` (an `OSError`)
-    naming it, and a ledger past `MAX_LEDGER_BYTES` `LedgerTooLargeError`, before
-    more than the cap is read.
-    """
-    try:
-        data = read_unlinked(path, MAX_LEDGER_BYTES + 1)
-    except (FileNotFoundError, NotADirectoryError):
-        return b""
-    if len(data) > MAX_LEDGER_BYTES:
-        raise LedgerTooLargeError(f"{path.name} is more than {MAX_LEDGER_BYTES} bytes")
-    return data
-
-
 def append_record(path: Path, record: LedgerRecord) -> None:
     """Add *record* to the ledger at *path*, rewriting the file atomically.
 
     Missing folders are created, and every byte already there is kept as it was.
     """
-    existing = ledger_bytes(path)
-    if existing and not existing.endswith(b"\n"):
-        existing += b"\n"
-    write_state_file(path, existing + encode_record(record).encode(_ENCODING) + b"\n")
+    ak_sweep_ledger.append_line(path, encode_record(record))
 
 
 def append_unless_last(path: Path, record: LedgerRecord) -> None:
@@ -291,10 +243,7 @@ def append_unless_last(path: Path, record: LedgerRecord) -> None:
     So an append retried after a Ctrl-C cut the first short writes the record once,
     whether or not the first attempt's atomic replace had landed.
     """
-    line = encode_record(record).encode(_ENCODING) + b"\n"
-    if ledger_bytes(path).endswith(line):
-        return
-    append_record(path, record)
+    ak_sweep_ledger.append_line_unless_last(path, encode_record(record))
 
 
 # --- Reading ---------------------------------------------------------------------------
@@ -369,14 +318,6 @@ def parse_record(line: str) -> LedgerRecord:
     raise LedgerLineError("unknown kind")
 
 
-def _decode(raw: bytes) -> str:
-    """*raw* as text, refused unless it is UTF-8."""
-    try:
-        return raw.decode(_ENCODING)
-    except UnicodeDecodeError as error:
-        raise LedgerLineError("not UTF-8") from error
-
-
 def read_ledger(path: Path) -> LedgerRead:
     """Every record of the ledger at *path*; a missing ledger is an empty one.
 
@@ -384,16 +325,8 @@ def read_ledger(path: Path) -> LedgerRead:
     reported by its number. A ledger that cannot be read at all (`ledger_bytes`)
     raises `OSError`.
     """
-    records: list[LedgerRecord] = []
-    problems: list[str] = []
-    for number, raw in enumerate(ledger_bytes(path).split(b"\n"), start=1):
-        if not raw.strip():
-            continue
-        try:
-            records.append(parse_record(_decode(raw)))
-        except LedgerLineError as error:
-            problems.append(f"line {number}: {error}")
-    return LedgerRead(tuple(records), tuple(problems))
+    records, problems = ak_sweep_ledger.read_jsonl(path, parse_record)
+    return LedgerRead(records, problems)
 
 
 def read_records(
@@ -456,3 +389,53 @@ def owed_albums(
         for album, entry in newest.items()
         if entry.outcome is Outcome.OWED
     }
+
+
+if TYPE_CHECKING:  # pragma: no cover - static re-export for type checkers only
+    from ak_sweep_ledger import MAX_LEDGER_BYTES as MAX_LEDGER_BYTES
+    from ak_sweep_ledger import write_state_file as write_state_file
+
+
+class _WriteStateFile(Protocol):
+    """Protocol matching `ak_sweep_ledger.write_state_file` for the test seam."""
+
+    def __call__(self, path: Path, data: bytes) -> None:
+        """Atomically write *data* to *path* with user-only permissions."""
+
+
+#: Originals restored when a patch exits.
+_ORIG_MAX_LEDGER_BYTES: Final[int] = ak_sweep_ledger.MAX_LEDGER_BYTES
+_ORIG_WRITE_STATE_FILE: Final[_WriteStateFile] = ak_sweep_ledger.write_state_file
+
+
+class _LedgerModule(types.ModuleType):
+    """Module proxy forwarding `MAX_LEDGER_BYTES` and `write_state_file` patches."""
+
+    @property
+    def MAX_LEDGER_BYTES(self) -> int:
+        """The largest ledger read by `ak_sweep_ledger.ledger_bytes`."""
+        return ak_sweep_ledger.MAX_LEDGER_BYTES
+
+    @MAX_LEDGER_BYTES.setter
+    def MAX_LEDGER_BYTES(self, value: int) -> None:
+        ak_sweep_ledger.MAX_LEDGER_BYTES = value
+
+    @MAX_LEDGER_BYTES.deleter
+    def MAX_LEDGER_BYTES(self) -> None:
+        ak_sweep_ledger.MAX_LEDGER_BYTES = _ORIG_MAX_LEDGER_BYTES
+
+    @property
+    def write_state_file(self) -> _WriteStateFile:
+        """The atomic state-file writer used by `ak_sweep_ledger.append_line`."""
+        return ak_sweep_ledger.write_state_file
+
+    @write_state_file.setter
+    def write_state_file(self, value: _WriteStateFile) -> None:
+        ak_sweep_ledger.write_state_file = value
+
+    @write_state_file.deleter
+    def write_state_file(self) -> None:
+        ak_sweep_ledger.write_state_file = _ORIG_WRITE_STATE_FILE
+
+
+sys.modules[__name__].__class__ = _LedgerModule

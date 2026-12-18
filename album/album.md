@@ -1,10 +1,14 @@
 # album.py
 
-Finds lyrics for every track of one album, embeds them in the MP3s, checks what it wrote, and
+Finds lyrics for every track of one album (`.mp3`, `.flac`, `.m4a`, `.ogg`, and `.opus`),
+embeds them, checks what it wrote, and
 can put the album back exactly as it was. It can also strip an album's lyrics, and every
-strip is undone the same way. Timed lyrics are preferred: a track given new lyrics gets an
+strip is undone the same way. Timed lyrics are preferred: an MP3 given new lyrics gets an
 ID3 `SYLT` frame and a `USLT` frame with the same words, or a `USLT` frame alone when only
-untimed lyrics exist, plus a matching `.lrc` or `.txt` sidecar beside the MP3. A track
+untimed lyrics exist; FLAC, OGG, and OPUS tracks use Vorbis comments (`LYRICS` for synced
+LRC text and `UNSYNCEDLYRICS` for plain text, removing `LYRICS` when writing plain text);
+M4A tracks use the `\xa9lyr` MP4 atom (synced LRC text or plain text); each also gets a
+matching `.lrc` or `.txt` sidecar beside the track. A track
 served by its own lyrics frames keeps them as they are and gains only the sidecar it
 lacked, and a track that already holds exactly what a run would write is not written at
 all: it is reported `unchanged`.
@@ -35,29 +39,30 @@ it searches by each track's artist, title and album tags and its length.
 ## Usage
 
 ```text
-album.py --album <dir> [--mode run|check|undo|strip|compare|prune|accept|fix-text|paste]
+album.py --album <dir> [--mode run|check|undo|strip|compare|prune|accept|fix-text|paste|expand]
                 [--apply] [--heard-dir <dir>] [--hold-for-genius <file>]
-                [--text-from <file>]
+                [--text-from <file>] [--lrc-from <file>]
                 [--track <file>] [--run-id <id>]
                 [--lang <code>] [--config <file>] [--dry-run] [--offline] [--no-genius]
                 [--no-netease] [--no-bandcamp] [--no-youtube-music] [--no-tekstowo]
                 [--only-providers <name>[,<name>...]]
                 [--fresh | [--refetch-untimed] [--refetch-implausible]]
-                [--changed-list <file>]
+                [--changed-list <file>] [--progress-lines]
 ```
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--album` | required | The album folder. Every MP3 under it, in any subfolder, is a track. |
-| `--mode` | `run` | `run` backs up, fetches, embeds and checks. `check` re-checks a finished run. `undo` puts a run's backup back. `strip` backs up, then removes every track's lyrics frames and sidecars. `compare` asks each provider for every untimed-only track and reports whether a provider other than its lyrics' source agrees; it writes nothing. `prune` removes the run folders nothing needs. `accept` keeps the album as it is and reports what removing every run's backup would lose; with `--apply` it removes them (*`--mode accept`*). `fix-text` replaces each untimed or provider-timed text `sync` found not sung with the first text its transcript sings, the album's other texts tried before the providers', or removes it as `wrong text removed`, a removal withheld on an album that looks spoken (*`--mode fix-text`*). `paste` writes the one `--text-from` text, copied from Genius in a browser, into the one `--track`, only when its `--heard-dir` transcript sings it, and asks no provider (*`--mode paste`*). |
+| `--album` | required | The album folder. Every supported audio file under it, in any subfolder, is a track. |
+| `--mode` | `run` | `run` backs up, fetches, embeds and checks. `check` re-checks a finished run. `undo` puts a run's backup back. `strip` backs up, then removes every track's lyrics frames and sidecars. `compare` asks each provider for every untimed-only track and reports whether a provider other than its lyrics' source agrees; it writes nothing. `prune` removes the run folders nothing needs. `accept` keeps the album as it is and reports what removing every run's backup would lose; with `--apply` it removes them (*`--mode accept`*). `fix-text` replaces each untimed or provider-timed text `sync` found not sung with the first text its transcript sings, the album's other texts tried before the providers', or removes it as `wrong text removed`, a removal withheld when a provider's answer agrees with the stored text or on an album that looks spoken (*`--mode fix-text`*). `paste` writes the one `--text-from` text, copied from Genius in a browser, into the one `--track`, only when its `--heard-dir` transcript sings it, and asks no provider (*`--mode paste`*). `expand` writes the `--lrc-from` text, `sync`'s timing of the one `--track`'s machine-timed text with each line sung again copied in, into both its lyrics frames and its `.lrc`, only when it adds nothing but copies of the track's own lines, and asks no provider (*`--mode expand`*). |
 | `--heard-dir` | none | `fix-text` and `paste` only, and required there: the transcript store `sync --heard-dir` wrote. Each only reads it: every record is kept (*`--mode fix-text`*, *`--mode paste`*). |
 | `--text-from` | none | `paste` only, and required there: a UTF-8 file holding the text to paste, as copied from the track's Genius page; only read (*`--mode paste`*). |
-| `--hold-for-genius` | no list, and such a text removed | `fix-text` only: leave Genius unasked, as `--no-genius` does; a track whose wrong text every provider asked answered without singing is kept, its removal withheld as `held for Genius`, and its absolute path written to this file, one per line, as `--changed-list` writes. Refused with `--no-genius`, and when it names the same file as `--changed-list`. See *Holding for Genius* under *`--mode fix-text`*. |
+| `--lrc-from` | none | `expand` only, and required there: the staged `.lrc` `sync` timed from the track's expanded text, which must hold only the track's own lines with copies added; only read (*`--mode expand`*). |
+| `--hold-for-genius` | no list, and such a text removed | `fix-text` only: leave Genius unasked, as `--no-genius` does; a track whose wrong text every provider asked answered without singing, and no provider's answer agrees with, is kept, its removal withheld as `held for Genius`, and its absolute path written to this file, one per line, as `--changed-list` writes. Refused with `--no-genius`, and when it names the same file as `--changed-list`. See *Holding for Genius* under *`--mode fix-text`*. |
 | `--apply` | off | `accept` only: record each run's manifest outside the album, then remove the album's `.lyricsmith` folder, every backup and its undo with it. Without it, accept only reports. |
-| `--track` | every track | `run`, `strip`, `check`, `undo`, `compare` and `fix-text`: one MP3 under `--album`, relative to the working directory. Required by `paste`. |
+| `--track` | every track | `run`, `strip`, `check`, `undo`, `compare` and `fix-text`: one supported audio file under `--album`, relative to the working directory. Required by `paste` and `expand`. |
 | `--run-id` | the newest run | `check` and `undo` only: which run to read. |
-| `--changed-list` | no list | `run`, `strip`, `undo`, `fix-text` and `paste`: write the absolute path of every MP3 this saved to this file, one per line, for a library app or script that rereads those files' tags. See [The changed list](#the-changed-list). |
-| `--lang` | `eng` | `run`, `compare`, `fix-text` and `paste` only: the language whose frames rank first when a track's own frames serve it, and rank first among the frames `compare` may judge; `run`, `fix-text` and `paste` also write this ISO 639-2 code into new lyrics frames. |
+| `--changed-list` | no list | `run`, `strip`, `undo`, `fix-text`, `paste` and `expand`: write the absolute path of every track this saved to this file, one per line, for a library app or script that rereads those files' tags. See [The changed list](#the-changed-list). |
+| `--lang` | `eng` | `run`, `compare`, `fix-text`, `paste` and `expand` only: the language whose frames rank first when a track's own frames serve it, and rank first among the frames `compare` may judge; `run`, `fix-text`, `paste` and `expand` also write this ISO 639-2 code into new lyrics frames. |
 | `--config` | the environment, then the default config paths | `run`, `compare` and `fix-text` only: a config file holding the Genius key, the `[no_lyrics]` genres and the `[musicbrainz]` contact; when given, the only place any is read. |
 | `--dry-run` | off | `run`, `prune` and `fix-text` only: report what each track would use, which run folders would go, or what a fix would try, and change no file. |
 | `--offline` | off | `run` only: no network; only what the tracks already hold, their sidecars and lyrics frames, is used, and the local silence measurement (*Silent tracks*) still runs. |
@@ -70,6 +75,7 @@ album.py --album <dir> [--mode run|check|undo|strip|compare|prune|accept|fix-tex
 | `--fresh` | off | `run` only: ask the providers for every track, even one a sidecar or its own frames would serve; an accepted answer replaces the track's old frames and sidecars, and a track with no accepted answer keeps them. An answer unlike the old lyrics frames is not accepted, nor an untimed one for a track whose lyrics are synced. Refused with `--offline`, `--refetch-untimed` and `--refetch-implausible`. |
 | `--refetch-untimed` | off | `run` only: ask the providers again for each track whose lyrics are untimed only, as though it held none; any accepted answer replaces its old frames and sidecars, however unlike them, and a track with no answer keeps them exactly as they were, except that its sidecar and its frames, each judged alone, are removed when implausible (more words a second than any song is sung at, a `.txt` too large to read, or placeholder lyrics); a lyrics frame over the size cap is junk, asked again and removed when nothing answers (*Oversized lyrics frames*). Synced tracks and tracks with no lyrics run as without it; a track holding only placeholder lyrics is asked again in any run (*Placeholder lyrics*). Refused with `--fresh` and `--offline`. |
 | `--refetch-implausible` | off | `run` only: ask the providers again for each track whose serving lyrics are implausible, synced lines starting past the audio's end or more words a second than any song is sung at, as though it held none; a plausible answer replaces them, and a track with none has the implausible side, its sidecars or its frames, removed, backed up for undo. A lyrics frame over the size cap is junk, asked again and removed when nothing answers (*Oversized lyrics frames*). Plausible tracks run as without it. Combines with `--refetch-untimed`, asking the union of the two; refused with `--fresh` and `--offline`. |
+| `--progress-lines` | off | `run` only: also print `backup: .lyricsmith/<run id>/` to stdout once the backup has written the run's record, before any track, then `track <n> of <total>` as each track's record is written, each flushed at once and before the summary, for a program reading stdout through a pipe. Neither line names a track. A dry run prints neither. See [What goes to stdout and stderr](#what-goes-to-stdout-and-stderr). |
 
 An option a mode has no use for is refused with exit `2` rather than silently ignored: `run`
 refuses `--run-id`; `check` and `undo` refuse every option the table marks `run` only,
@@ -83,9 +89,9 @@ refuses `--run-id`, `--dry-run`, `--offline`, `--fresh`, `--refetch-untimed`,
 its rules, asks no provider and saves no MP3, so it takes `--album` and `--dry-run`
 alone and refuses `--run-id`, `--track`, `--changed-list`, `--lang`, `--config`,
 `--offline`, `--no-genius`, `--no-netease`, `--no-bandcamp`, `--no-youtube-music`,
-`--no-tekstowo`, `--only-providers`, `--fresh`, `--refetch-untimed` and
-`--refetch-implausible`. `--fresh`, `--refetch-untimed`, `--refetch-implausible` and
-`--only-providers` are each refused together with `--offline`, since an offline run asks
+`--no-tekstowo`, `--only-providers`, `--fresh`, `--refetch-untimed`,
+`--refetch-implausible` and `--progress-lines`. `--fresh`, `--refetch-untimed`,
+`--refetch-implausible` and `--only-providers` are each refused together with `--offline`, since an offline run asks
 no provider (and would remove implausible lyrics unasked), and `--fresh` with either
 refetch, since it declines the very answers a refetch is there to accept. The two refetches combine: a run with both asks again every
 track either would. `accept` takes every run, as `prune` does, so it takes `--album` and
@@ -100,9 +106,13 @@ same path, another spelling of it, or a link to it: each list is written whole, 
 file would keep only the list written last. `paste` is a new run of one track that asks
 no provider, so it takes `--album`, `--track`, `--heard-dir`, `--text-from` and
 `--changed-list` alone, needs the first four, and refuses every other option; every
-other mode refuses `--text-from`.
+other mode refuses `--text-from`. `expand` is a new run of one track that asks no
+provider either, so it takes `--album`, `--track`, `--lrc-from`, `--changed-list` and
+`--lang` alone, needs the first three, and refuses every other option; every other mode
+refuses `--lrc-from`.
 `--changed-list` is refused by `check` and with `--dry-run`: neither changes anything, so
-its list would always be empty.
+its list would always be empty. `--progress-lines` is refused by every mode but `run`,
+`compare` and `fix-text` included: only a run prints a line per finished track.
 
 ## The modes
 
@@ -464,6 +474,17 @@ is that track's error, refused before any frame is restored, and is left as it i
 A track undo cannot restore is that track's `ERROR undo: <message>` row, the shape a run's
 and a check's errors take, and the exit code is `1`.
 
+The undo report counts only what it put back. A track whose frames were saved, or a
+sidecar written back, replaced, set aside, or removed, reads `undone`. A track already as
+its backup found it, one the run found nothing for or never reached, is left unwritten
+and reads `unchanged`; it is still marked undone in the manifest, so the run reads
+`undone` once every track is. A track an earlier undo already put back reads `already
+undone`. The report closes with its counts, the fourth added at the end:
+
+```text
+undone 2 · already undone 0 · errors 0 · unchanged 9
+```
+
 **`--mode strip`** removes every track's lyrics, or with `--track` one track's: its `SYLT`
 and `USLT` frames, in any language, and its `.lrc` and `.txt` sidecars. It runs as a run
 does, with its own run id: it takes the album lock, backs up every track, or the one
@@ -590,9 +611,10 @@ answer keeps its stamps, since synced providers are matched by duration: its `SY
 `USLT` frames and an unlabeled millisecond-stamped `.lrc` replace the old, its blank
 stamped lines kept. With none sung, the text and its timing go as `wrong text removed`,
 every lyrics frame and both sidecar names, under the same guards as an untimed text's
-removal, and are withheld on an album that looks spoken. Every frame and sidecar replaced
-or removed is backed up, and `--mode undo` restores the track byte for byte. An untimed
-track's candidates are unchanged: a neighbor holding timed lyrics is never one. On the
+removal, and are withheld as an untimed text's are: when another source agrees, when held
+for Genius, or on an album that looks spoken. Every frame and sidecar replaced or removed
+is backed up, and `--mode undo` restores the track byte for byte. An untimed track's
+candidates are unchanged: a neighbor holding timed lyrics is never one. On the
 `written:` line a timed track's fix counts as `synced replaced` when a synced answer
 wins, and as `replaced by untimed` when a sibling or an untimed answer does.
 
@@ -613,6 +635,26 @@ error, and a later fix tries it again. A provider left out on purpose, by its `-
 option, by `--only-providers`, or Genius with no key found, is not one the run meant to
 ask, and blocks nothing.
 
+*When another source agrees.* A loud, screamed or distorted vocal can defeat the
+hearing, so its transcript sings neither the stored text nor any answer; yet a provider
+returning the stored text, or one close to it, is better evidence the text is right than
+a transcript that heard little. So a removal those guards allow is withheld when a
+provider's answer for the track has a word similarity to the stored text of at least
+0.90 (`AGREEMENT_MIN_SIMILARITY` in `lyrics_fix_text.py`), measured as a fresh run
+compares a new answer with its backup: `difflib`'s ratio over the two texts' words. Every
+answer the fix drew counts, one identical to the stored text included (such an answer is
+never judged against the transcript, since its words are the ones already found not
+sung). Only a provider's answer counts: another track's text matching this one is a
+duplicate or a reprise, no evidence this text is right. The first answer in the chain's
+order at or above the minimum decides. The track keeps its text and its record, nothing
+is written, and the row names the source and the score, truncated as a fresh run's
+similarity is: `kept existing: removal withheld, another source agrees (Genius,
+similarity 0.973)`. The manifest records that reason as the outcome's `withheld`, and the
+summary counts it on the `removal withheld:` line as `another source agrees`. It is no
+error: the fix exits `0` for it. Agreement is asked after the guards above, so a provider
+that failed still keeps the track as its error, and before the hold for Genius and the
+spoken album below, so a text a provider confirms is never written to the hold list.
+
 *On an album that looks spoken.* A stand-up or spoken-word track's transcript is speech,
 which sings no text, so a removal there would take a text that was right. So a removal
 those guards allow is withheld when the album looks spoken, by either of two signals:
@@ -630,17 +672,21 @@ transcript does sing is still written on such an album, since speech matching a 
 that text. A single-track album whose one track is heard not sung is over half, and so
 withholds its removal too.
 
-*Holding for Genius.* Genius challenges every request a script sends, so a fix that asks
-it gets only refusals: each keeps the track as its error, and a sweep counts the album
-refused. With Genius left out by `--no-genius` instead, a track no other provider has is
-removed. `--hold-for-genius <file>` keeps such a track for a later pass instead: Genius
-is left out exactly as `--no-genius` leaves it (no key is looked for, the summary's
-Genius label reads `skipped`, and no request goes to Genius), and a removal the guards
-above allow is withheld, so the track keeps its text and its record, nothing is written,
-and the row reads `kept existing: removal withheld, held for Genius`. The manifest
-records the outcome as `kept existing` with `held for Genius` as its `withheld`, and the
-summary counts it on the `removal withheld:` line as `held for Genius`. Only a track
-every provider asked answered without singing is held: one a provider failed for is
+*Holding for Genius.* Genius's site, its lyrics pages and its unkeyed search, has at times
+challenged every request a script sends (from 2026-11-09; on 2026-12-08 it answered this
+tool again), and while it does, a fix that asks it gets only refusals: each keeps the
+track as its error, and a sweep counts the album refused. With Genius left out by
+`--no-genius` instead, a track no other provider has is removed.
+`--hold-for-genius <file>` keeps such a track for a later pass instead: Genius is left
+out exactly as `--no-genius` leaves it (no key is looked for, the summary's Genius label
+reads `skipped`, and no request goes to Genius), and a removal the guards above allow is
+withheld, so the track keeps its text and its record, nothing is written, and the row
+reads `kept existing: removal withheld, held for Genius`. The manifest records the
+outcome as `kept existing` with `held for Genius` as its `withheld`, and the summary
+counts it on the `removal withheld:` line as `held for Genius`. Only a track
+every provider asked answered without singing, none agreeing with its text, is held: a
+track another source agrees with is withheld as agreed instead, and never listed
+(*When another source agrees*). One a provider failed for is
 still the error the guards above make, and a provider after Genius in the chain
 (Tekstowo) is still asked, so its sung answer still replaces the text. The hold is
 asked before the spoken album, so on an album that looks spoken a held track reads
@@ -673,8 +719,8 @@ prints that plan too, ending `nothing to fix: nothing was written`, and makes no
 folder.
 
 **`--mode paste`** writes one text a person copied from the track's Genius page in a
-browser, in place of the wrong text `sync` found not sung. Genius challenges every
-request a script sends (*Holding for Genius*), but a browser reaches the page, so the
+browser, in place of the wrong text `sync` found not sung. While Genius challenges the
+requests a script sends (*Holding for Genius*), a browser still reaches the page, so the
 person fetches it and this mode checks it, against the same transcript a fix judges by.
 `sweep --mode paste` walks the Genius check's `has-it.tsv` and runs this mode for each row
 (`../sweep/sweep.md`, *Pasting from Genius*); run alone it takes `--track`, `--heard-dir`
@@ -742,6 +788,55 @@ not lyrics to write; `130` interrupted. Not sung has a code of its own, so a cal
 reads a crash's `1` as not sung. `--changed-list` is
 written whatever the end once the guards are read, empty when nothing was written, so a
 caller merging it adds nothing.
+
+**`--mode expand`** writes one track's machine-timed text expanded: the text `sync`
+timed, with each whole line its transcript sings again copied in where it was heard,
+timed again by `sync` on a staged copy of the track. `sync` places each text line once,
+so a line sung again but written once is timed only at its first place; the sweep finds
+such tracks, expands and times their texts, and runs this mode for each
+(`../sweep/sweep.md`, *The expansion*). Run alone it takes `--track` and `--lrc-from`, the
+staged `.lrc`, never prompts, and asks no provider. It takes `--lang` as `paste` does:
+the language the new frames are written under, `eng` when omitted.
+
+*The staged file.* `--lrc-from` is read as any sidecar is read (bounded by the lyrics
+cap, UTF-8): one that cannot be read is exit `2`.
+
+*The guard.* The track is refused, exit `4`, nothing written and no run made, unless the
+expansion can only add copies of its own lines: the track holds a machine-timed text now
+(a timed `.lrc` labeled `[by:machine timed]`, read by the sidecar rules), the staged file
+is timed and carries that label too, every staged line is one of the track's lines, and
+the track's lines all appear among the staged ones in their own order. Lines are
+compared stripped, as a `.lrc` stores them, and blank lines are passed over on both
+sides. A track whose sidecars cannot be read is refused too (`its sidecars cannot be
+read`, with what was raised). Each refusal is one notice on stderr naming why.
+
+*Recording.* The expansion is written by one run of the one track: the album lock, the
+backup, a run id and the manifest, the guard read again under the lock (a text changed
+in between is the track's error), then the write a paste makes, afresh, so the old
+frames give way: a timed `SYLT` frame and an untimed `USLT` frame, both of the expanded
+text, and the library's `.lrc`, written as the staged file's own bytes, so its machine
+label stays and a later run reads it as `machine timed` and finds its frames already
+holding it. A `.txt` beside the track is removed. The manifest records the source
+`machine timed`; no provider is asked, so the summary's Genius label reads `not asked
+(expanded)`.
+
+*The untimed frame.* This is the one place the untimed frame takes words the provider's
+text did not hold: elsewhere a machine-timed text only ever replaces an untimed text by
+itself, now timed. An expanded track carries the expanded text in both its timed and
+its untimed lyrics, so a player's two views of it agree; the rule is set aside for
+expanded tracks alone. The provider's text stays in the
+run's backup.
+
+*Undo.* The run is undone as any run is, by `--mode undo` (with `--run-id` naming it,
+once a later run exists), which puts the old frames and the old `.lrc` back byte for
+byte.
+
+*Exit codes.* `0` written; `2` could not run, as any mode (a bad option, the album, the
+lock, an unreadable `--lrc-from`); `3` the record, the `--changed-list` or the report
+could not be written; `4` the track refused by its guard; `5` the run was made but its
+one track errored (its text changed under the lock, or its write failed); `130`
+interrupted. `--changed-list` is written whatever the end once the guard is read, empty
+when nothing was written.
 
 **`--mode prune`** removes the run folders nothing needs, for the one `--album`. It takes the
 album lock for the whole pass, as undo does, and refuses a linked `.lyricsmith` or `lock`
@@ -845,8 +940,10 @@ its at-risk list before adding `--apply`.
 
 Every run of the album is taken, always; no option picks a run, a track or an age. With
 `--apply`, each run's `manifest.json` is copied to a records folder outside the library,
-and then the album's whole `.lyricsmith` folder goes, its `lock` included. The pass asks
-no provider and touches no MP3 and no sidecar.
+and then the album's whole `.lyricsmith` folder goes, its `lock` included, and sync
+timing's own per-track records in its `sync` folder with it (`sync.md`, *The run's
+record*): they hold no backup, so nothing in them is at risk, and they are not copied. The
+pass asks no provider and touches no MP3 and no sidecar.
 
 **Accept runs on every host.** It deletes through the same delete as prune, which never
 follows a link out of the folder (*The delete that never follows a link*, under
@@ -860,7 +957,7 @@ follows a link out of the folder (*The delete that never follows a link*, under
 | A run whose manifest says `backed_up`, a run that never finished | `unfinished run`: undo it, or run the album again, first |
 | A manifest that cannot be read, which could be neither judged nor recorded | `unreadable manifest`, with the reason |
 | A run whose manifest reads but whose `undo` folder cannot be listed, so its set-aside files could not be judged | `unreadable run folder`, with the reason |
-| An entry in `.lyricsmith` that is not the `lock`, a run-id folder or a `.pruning` leftover | `unknown entry`, each named: deleting the folder would delete something lyricsmith did not write |
+| An entry in `.lyricsmith` that is not the `lock`, a run-id folder, a `.pruning` leftover or sync timing's `sync` records folder (a real folder, never a link or a junction) | `unknown entry`, each named: deleting the folder would delete something lyricsmith did not write |
 | A linked `.lyricsmith` or `lock`, or a link or non-folder at `.lyricsmith.accepting` | one error on stderr and no report, before anything is read, as the other modes refuse a link |
 
 The album lock held by another run refuses it too, as one error on stderr and no report.
@@ -1331,12 +1428,15 @@ So it is when a retry's turn times out, the pace wait or the lock outlasting the
 deadline: no request went out, so the challenge is what Genius last answered, not a
 timeout.
 Any other HTTP error status from Genius is that step's error at once.
-A Genius lookup makes up to four requests through the library, the search, a fallback
-search, the keyed song record and the lyrics page. Only the song record goes to
-`api.genius.com`, with the key; the searches and the page go to `genius.com`, with none.
-So a refusal records the host that refused (`host`, *Each refusal is recorded on its
-track*), which tells a refused key from a refused site, though not a search from the
-page.
+A Genius lookup makes up to five requests through the library: the keyed search, then,
+only when it finds no match, two unkeyed searches, then the keyed song record and the
+lyrics page. The keyed search and the song record go to `api.genius.com`, with the key;
+the unkeyed searches and the page go to `genius.com`, with none. So every lookup's first
+request carries the key, and a refused or revoked key (`401`) is the step's error on
+every track, where it once read as nothing found for a song Genius lacks. A refusal
+records the host that refused (`host`, *Each refusal is recorded on its track*), which
+tells a refusal of the keyed API from one of the site, though not which request of
+either.
 
 **A breaker per provider.** LRCLIB, NetEase, Genius and Bandcamp each have a breaker,
 which stops asking a provider that keeps refusing; MusicBrainz's requests are Bandcamp's
@@ -1946,12 +2046,25 @@ frames, except that a file with no ID3v2 header also gains its ID3v1 fields as v
 
 ## What goes to stdout and stderr
 
-The end summary goes to stdout and nothing else does, so `> summary.txt` captures exactly the
+The end summary goes to stdout, and with `--progress-lines` the record's line and one line
+per finished track before it; nothing else does, so without that option `> summary.txt` captures exactly the
 report. Progress lines, notices and errors go to stderr. A track whose search fell back to its
 file name, because a tag was missing, is marked `query: filename` in the summary, one found
 by the stripped-title retry `query: stripped`, one whose sidecar link led out of the album
 `sidecar link outside the album ignored: <name>`, and an undo report marks each sidecar
 copy it set aside with `displaced:` on that track's row.
+
+With `--progress-lines`, a run first prints `backup: .lyricsmith/<run id>/` to stdout,
+once, flushed, right after its backup has written the run's record and before any track,
+so a program reading stdout can open the record and follow each track's outcome as it is
+recorded. It is the summary's backup line without its `undo:` part, with the same run id.
+A run refused before its backup (the lock held, the backup failing) prints none. The run
+then prints `track <n> of <total>` to stdout as each track
+finishes, right after that track's record is written and its stderr line sent, flushed at
+once so a program reading stdout through a pipe sees it while the run goes on. A track
+whose record cannot be written prints none, since the run ends there. The line names no
+track, so it never matches a summary row or the counts line, which stays the last line
+of stdout that starts `synced`.
 
 A run's summary has one row per track, its source, kind and check columns, then a counts
 line:
@@ -2026,12 +2139,13 @@ decides.
 
 After those, a `removal withheld:` line counts the `kept existing` tracks whose removal a
 fix withheld, read from the outcome's `withheld`: as `spoken word` because the album
-looks spoken, and as `held for Genius` under `--hold-for-genius` (*`--mode fix-text`*),
-each part shown only when it counts one. Each is counted as `kept existing` too, and the
+looks spoken, as `held for Genius` under `--hold-for-genius`, and as `another source
+agrees` when a provider's answer agreed with the stored text (*`--mode fix-text`*), each
+part shown only when it counts one. Each is counted as `kept existing` too, and the
 line is left out when it counts none:
 
 ```text
-removal withheld: spoken word 4, held for Genius 2
+removal withheld: spoken word 4, held for Genius 2, another source agrees 3
 ```
 
 After the counts line, a line each says whether the run asked Bandcamp, YouTube Music
@@ -2162,11 +2276,11 @@ The manifest keeps the true names.
 | Code | When |
 | --- | --- |
 | `0` | Every track was processed with no error. A track with no lyrics found, or one the check flagged, is not an error, and neither is a compare FLAG nor a hint, whatever the count. |
-| `1` | At least one track errored: its backup, sidecar, fetch, strip, embed or check, or its undo. A prune exits `1` when a run folder's rename or removal failed, and an accept when the removal of `.lyricsmith`, or of an earlier accept's leftover, failed. A compare exits `1` when any row is an `ERROR`: a tag or sidecar it cannot read, or every provider asked failing. A fix exits `1` when a track's text could not be written or removed, the guards that keep a wrong text included, or when a track changed between its plan and its turn: its text, or the file its name names (*`--mode fix-text`*). A paste has codes of its own, `4`, `5` and `6`, and exits `1` only on an unforeseen error, as a traceback (*`--mode paste`*). A dry run exits `1` when it cannot plan a track: its tag or sidecar unreadable, or, with `--fresh`, or for a track asked again (one holding only placeholder lyrics, or one `--refetch-untimed` or `--refetch-implausible` picks), a sidecar name its strip, or an MP3 its embed, would fail on. |
-| `2` | The run could not start: a bad or misplaced option, no album or no MP3 under it, the album lock held by another run, no run to check or undo or a chosen run whose manifest could not be read (*Which folders are runs*), an accept that refused the album or could not write its records (*`--mode accept`*), a `--track` outside the album or the run or not one of its tracks (*`--track` paths*), a `--heard-dir` that is not a folder, or an unusable `--config` (unreadable, holding none of the three tables, a malformed `[no_lyrics]` table, or an unusable `[musicbrainz] contact`). Also an album-level error before any MP3 changed, as below. |
+| `1` | At least one track errored: its backup, sidecar, fetch, strip, embed or check, or its undo. A prune exits `1` when a run folder's rename or removal failed, and an accept when the removal of `.lyricsmith`, or of an earlier accept's leftover, failed. A compare exits `1` when any row is an `ERROR`: a tag or sidecar it cannot read, or every provider asked failing. A fix exits `1` when a track's text could not be written or removed, the guards that keep a wrong text included, or when a track changed between its plan and its turn: its text, or the file its name names (*`--mode fix-text`*). A paste has codes of its own, `4`, `5` and `6`, and an expansion `4` and `5`, and each exits `1` only on an unforeseen error, as a traceback (*`--mode paste`*, *`--mode expand`*). A dry run exits `1` when it cannot plan a track: its tag or sidecar unreadable, or, with `--fresh`, or for a track asked again (one holding only placeholder lyrics, or one `--refetch-untimed` or `--refetch-implausible` picks), a sidecar name its strip, or an MP3 its embed, would fail on. |
+| `2` | The run could not start: a bad or misplaced option, no album or no MP3 under it, the album lock held by another run, no run to check or undo or a chosen run whose manifest could not be read (*Which folders are runs*), an accept that refused the album or could not write its records (*`--mode accept`*), a `--track` outside the album or the run or not one of its tracks (*`--track` paths*), a `--heard-dir` that is not a folder, an unreadable `--lrc-from`, or an unusable `--config` (unreadable, holding none of the three tables, a malformed `[no_lyrics]` table, or an unusable `[musicbrainz] contact`). Also an album-level error before any MP3 changed, as below. |
 | `3` | The work finished, or stopped part-way, but its record could not be written: the run's manifest after a track finished (an OS error, or a write that does not read back as written), the `--changed-list` file, or a fix's `--hold-for-genius` file. Each is said on stderr after the report. So is a prune's or an accept's report that could not be written, and so is a report that could not be written once any mode's work began, a dry run's, a check's and a compare's included: a progress line or the summary refused by a closed stderr or stdout (below). It outranks `1` and `130`, since undo depends on the record: a run with track errors, or one a Ctrl-C stopped, whose record also failed exits `3`, its errors still in the summary. |
-| `4` | A paste only: the track refused by its guards (no transcript record, a text changed since it was heard, its tags or sidecars unreadable), nothing written (*`--mode paste`*). |
-| `5` | A paste only: the run was made, but its one track errored (its text changed under the lock, another file under its name, or its write failed). |
+| `4` | A paste or an expansion only: the track refused by its guards (for a paste, no transcript record, a text changed since it was heard, its tags or sidecars unreadable; for an expansion, a track holding no machine-timed text, a staged `.lrc` that is not timed, not labeled machine timed or holding more than copies of the track's own lines, or sidecars unreadable), nothing written (*`--mode paste`*, *`--mode expand`*). |
+| `5` | A paste or an expansion only: the run was made, but its one track errored (its text changed under the lock, another file under its name, or its write failed). |
 | `6` | A paste only: not written, the paste not sung or not lyrics to write. |
 | `130` | Interrupted with Ctrl-C. Once the backup is done, the manifest records the tracks that finished; before it, the run stops with no summary and no track changed. An accept stopped after its rename (on Windows, its first move) leaves `.lyricsmith.accepting`, which the next accept finishes; stopped before it, none of the album's runs was removed. |
 
@@ -2527,7 +2641,7 @@ Each track records:
 | `path` | The MP3's path inside the album. |
 | `id3_version` | The ID3v2 version the file had before the run, as `[2, 4]`, or `null` when it had no ID3v2 header. |
 | `before` | What undo restores: `frames`, each frame's kind, language, description, encoding, SYLT format and type, its export `file` and any `exact` copy; and `sidecars`, each sidecar's `name` and either its copy's `file` or, for a symbolic link, its `link` target, the other `null` (either left out reads as `null`, and an entry with neither is refused); an entry with no `link` field, as a manifest written before links were recorded has, is a file copy. `null` when the track's backup failed. |
-| `after` | What the run did, filled in as the track finishes: `status` (`written`, `unchanged`, `not found`, `no lyrics expected`, `silent`, `kept existing`, `removed`, `stripped` or `error`; a manifest written before `unchanged` existed reads as it always did), `source` (a provider's name, `sidecar`, `frames`, `machine transcript`, `machine timed` or `album text`, another track's text a fix wrote), `kind` (`synced` or `unsynced`), `query`, `sidecar_written`, `sidecars_removed`, `sidecars_renamed`, `sidecar_hashes`, `frames_written`, `check`, `error` and `sidecar_links_ignored`, each sidecar link left unread because it leads out of the album (left out, as a manifest written before it existed has, it reads as none), and `refusals`, each provider call that refused or failed instead of answering, in the order asked, as its `provider`, its `step` (`synced` or `unsynced`, the kind it was asked for) and a short `detail` such as `HTTP 503` or `timeout`, one line of at most 80 characters, never a reply body, and its facts (*Each refusal is recorded on its track*): `reason`, `status`, `retries`, `retry_after_s`, `server` and `unsent` (left out, `refusals` reads as none; an entry written before its facts reads its `reason` from its `provider` and `detail`, no `retries` and the rest as `null`; one written before `unsent` reads it as `false`, and any value but `true` or `false` is refused), then `refetch_untimed`, `sidecar_unreadable`, `implausible` and `refetch_implausible` (below), and the silence check's `peak_dbfs`, a number set on a `silent` track alone, and `silence_failed`, a string naming why a missed track's measurement failed (both left out, they read as none), and `held`, what the track held before the run changed anything: `nothing`, `untimed` or `synced` (`null`, or left out, it reads as unknown: for a sidecar that could not be read, a frame over the lyrics cap, a track that errored before `held` was read, and a manifest written before the field existed, which leaves it out; any other value is refused), and `origin`, the album-relative path of the MP3 whose stored text a fix wrote, or `pasted by hand` for a text `--mode paste` wrote (`null`, or left out, for any other write; any other value that is not a path to an MP3 inside the album is refused), and `withheld`, why a fix kept a `kept existing` track's wrong text rather than remove it, the album looking spoken (`spoken word (genre Comedy)`; `null`, or left out, for any other outcome). `null` until then. |
+| `after` | What the run did, filled in as the track finishes: `status` (`written`, `unchanged`, `not found`, `no lyrics expected`, `silent`, `kept existing`, `removed`, `stripped` or `error`; a manifest written before `unchanged` existed reads as it always did), `source` (a provider's name, `sidecar`, `frames`, `machine transcript`, `machine timed` or `album text`, another track's text a fix wrote), `kind` (`synced` or `unsynced`), `query`, `sidecar_written`, `sidecars_removed`, `sidecars_renamed`, `sidecar_hashes`, `frames_written`, `check`, `error` and `sidecar_links_ignored`, each sidecar link left unread because it leads out of the album (left out, as a manifest written before it existed has, it reads as none), and `refusals`, each provider call that refused or failed instead of answering, in the order asked, as its `provider`, its `step` (`synced` or `unsynced`, the kind it was asked for) and a short `detail` such as `HTTP 503` or `timeout`, one line of at most 80 characters, never a reply body, and its facts (*Each refusal is recorded on its track*): `reason`, `status`, `retries`, `retry_after_s`, `server` and `unsent` (left out, `refusals` reads as none; an entry written before its facts reads its `reason` from its `provider` and `detail`, no `retries` and the rest as `null`; one written before `unsent` reads it as `false`, and any value but `true` or `false` is refused), then `refetch_untimed`, `sidecar_unreadable`, `implausible` and `refetch_implausible` (below), and the silence check's `peak_dbfs`, a number set on a `silent` track alone, and `silence_failed`, a string naming why a missed track's measurement failed (both left out, they read as none), and `held`, what the track held before the run changed anything: `nothing`, `untimed` or `synced` (`null`, or left out, it reads as unknown: for a sidecar that could not be read, a frame over the lyrics cap, a track that errored before `held` was read, and a manifest written before the field existed, which leaves it out; any other value is refused), and `origin`, the album-relative path of the MP3 whose stored text a fix wrote, or `pasted by hand` for a text `--mode paste` wrote (`null`, or left out, for any other write; any other value that is not a path to an MP3 inside the album is refused), and `withheld`, why a fix kept a `kept existing` track's wrong text rather than remove it: the album looking spoken (`spoken word (genre Comedy)`), `held for Genius`, or a provider's answer agreeing with it (`another source agrees (Genius, similarity 0.973)`); `null`, or left out, for any other outcome. `null` until then. |
 | `undone` | Whether an undo has put the track back. |
 | `displaced` | Every copy an undo of this track set aside in `undo/`, by its path inside the album, an undo that then failed included. |
 
@@ -2579,7 +2693,11 @@ tell a sidecar the run wrote from one edited since.
   from its `exact` copy when it has one, else from its export, with every recorded
   field, then saved at the recorded ID3 version and read back to confirm. A track whose
   frames already match the backup is not saved at all. A track with no `before` frame
-  ends with none.
+  ends with none. For non-MP3 tracks (FLAC, M4A, OGG, and OPUS), synced lyrics in
+  Vorbis `LYRICS` or MP4 `\xa9lyr` tags round-trip through `parse_lrc` at backup and
+  `format_lrc` on restore, so undo normalizes them rather than restoring raw bytes: LRC
+  header tags (such as `[ar:]` and `[offset:]`) are dropped, enhanced inline word
+  timestamps are stripped, and multi-timestamp lines are expanded.
 - **A track that had no ID3v2 header** before the run keeps the v2.4 tag the run's write
   gave it: undo removes its lyrics frames and leaves the tag, with the ID3v1 artist and
   title the write carried into it and any frame another tool has added since. Returning

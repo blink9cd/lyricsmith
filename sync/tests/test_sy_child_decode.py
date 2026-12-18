@@ -1,8 +1,7 @@
 """The child's ffmpeg decode: its argument list, and its bounded run's outcomes.
 
-Moved out of test_sy_child.py, which holds the rest of the child's tests, when the
-decode's memory bound grew its cases past that file's length. The live decodes, a real
-ffmpeg refusing a playlist named as a track, stay there with the whitelist they prove.
+The rest of the child's tests, including live decodes with a real ffmpeg refusing a
+playlist named as a track, live in test_sy_child.py with the whitelist they prove.
 """
 
 from __future__ import annotations

@@ -1,0 +1,110 @@
+{
+  "name": "lyricsmith",
+  "action_title": "Lyricsmith: Find lyrics",
+  "accepts": {"folders": true, "extensions": [".mp3", ".flac", ".m4a", ".ogg", ".opus"]},
+  "actions": {
+    "run": {
+      "label": "Find lyrics",
+      "command": ["{python}", "./dock.py", "--dispatch", "run", "--item", "{item}"],
+      "timeout_seconds": 3600,
+      "summary": {
+        "pattern": "^synced (?P<synced>\\d+) · unsynced (?P<unsynced>\\d+) · unchanged (?P<unchanged>\\d+) · not found (?P<not_found>\\d+) .*· errors (?P<errors>\\d+) · flagged (?P<flagged>\\d+)",
+        "sums": {"got": ["synced", "unsynced"], "look": ["not_found", "errors", "flagged"]},
+        "template": "{got} got lyrics, {look} {look:needs|need} a look"
+      },
+      "progress": {"pattern": "^track (?P<done>\\d+) of (?P<total>\\d+)$", "template": "track {done} of {total}"},
+      "stop": {"signal": "SIGINT", "grace_seconds": 360}
+    },
+    "undo": {
+      "label": "Undo",
+      "symbol": "arrow.uturn.backward",
+      "command": ["{python}", "./dock.py", "--dispatch", "undo", "--item", "{item}"],
+      "timeout_seconds": 600,
+      "summary": {
+        "pattern": "^undone (?P<undone>\\d+) · already undone (?P<already>\\d+) · errors (?P<errors>\\d+)",
+        "sums": {},
+        "template": "{undone} {undone:track|tracks} restored, {errors} {errors:error|errors}"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 360},
+      "confirm": "Undo the newest Find lyrics run on {item_name}? Each track's lyrics, and any sidecar files the run wrote or removed, go back to how they were before it."
+    },
+    "sync": {
+      "label": "Sync timing",
+      "symbol": "metronome",
+      "command": ["{python:sync}", "../lyricsmith.py", "sync", "--path", "{item}", "--mode", "run", "--embed", "--progress-lines", "--record"],
+      "timeout_seconds": 7200,
+      "progress": {"pattern": "^track (?P<done>\\d+) of (?P<total>\\d+)$", "template": "track {done} of {total}"},
+      "summary": {
+        "pattern": "^(?:nothing to time|(?:[A-Za-z:().-]+(?: [A-Za-z:().-]+)* \\d+, )*timed (?P<timed>\\d+)(?:, [A-Za-z:().-]+(?: [A-Za-z:().-]+)* \\d+)*|[A-Za-z:().-]+(?: [A-Za-z:().-]+)* \\d+(?:, [A-Za-z:().-]+(?: [A-Za-z:().-]+)* \\d+)*)$",
+        "sums": {},
+        "defaults": {"timed": "0"},
+        "template": "{timed} {timed:track|tracks} timed"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 360},
+      "offer_when": {"field": "unsynced", "above": 0, "reason": "No track got lyrics in this run"},
+      "record": {"pattern": "^record: (?P<dir>\\.lyricsmith/sync/[^/\\s]+)/", "file": "record.json"},
+      "tracks": {
+        "schema": {"field": "schema", "equals": 1},
+        "list": "tracks", "name": "path", "outcome": "outcome", "unreached": "outcome",
+        "details": [],
+        "look_if_nonempty": [],
+        "outcomes": {
+          "timed": "done", "re-timed": "done",
+          "skip: already timed": "quiet", "skip: no untimed text": "quiet",
+          "skip: untimed .lrc (run album first)": "quiet", "skip: linked": "quiet",
+          "skip: listed for timing by hand": "quiet", "skip: listed as not sung": "quiet",
+          "skip: track too long": "quiet", "skip: text longer than the track": "quiet",
+          "not sung: left untimed": "quiet",
+          "low confidence: time by hand": "look",
+          "ERROR text": "look", "ERROR audio": "look", "ERROR align": "look", "ERROR write": "look"
+        },
+        "reasons": [{"path": "reason", "text": "{line}"}]
+      }
+    },
+    "accept": {
+      "label": "Accept",
+      "symbol": "checkmark.circle",
+      "command": ["{python}", "./dock.py", "--dispatch", "accept", "--item", "{item}"],
+      "timeout_seconds": 600,
+      "summary": {
+        "pattern": "^removed (?P<removed>\\d+) · at risk (?P<at_risk>\\d+) · errors (?P<errors>\\d+)$|^\\S+ accept: .* has no run$",
+        "sums": {},
+        "defaults": {"removed": "0", "errors": "0"},
+        "template": "{removed} {removed:run|runs} accepted, {errors} {errors:error|errors}"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 360},
+      "confirm": "Accept and remove .lyricsmith/ backups for {item_name}'s album? Undo will no longer be available for any run in that album."
+    }
+  },
+  "app": {
+    "display_name": "Lyricsmith",
+    "icon": "./icon/app-icon.svg",
+    "small_icon": "./icon/app-icon-small.svg",
+    "menu_icon": "./icon/menu-icon.svg",
+    "help_line": "Also in Finder: right-click a folder or audio track, Quick Actions, Lyricsmith: Find lyrics (switch it on once in Customize…)",
+    "cover": {
+      "files": ["cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.jpeg", "folder.png", "front.jpg", "front.png"],
+      "embedded": true
+    }
+  },
+  "record": {"pattern": "^backup: (?P<dir>\\.lyricsmith/[^/\\s]+)/", "file": "manifest.json"},
+  "tracks": {
+    "schema": {"field": "schema", "equals": 1},
+    "list": "tracks", "name": "path", "outcome": "after.status", "unreached": "after",
+    "details": [["Source", "after.source"], ["Kind", "after.kind"]],
+    "look_if_nonempty": ["after.check.flags"],
+    "outcomes": {
+      "written": "done", "unchanged": "done", "kept existing": "done", "removed": "done",
+      "stripped": "done", "no lyrics expected": "quiet", "silent": "quiet",
+      "not found": "look", "error": "look"
+    },
+    "overrides": [
+      {"path": "after.error.exc_type", "equals": "KeyboardInterrupt", "outcome": "stopped", "tone": "quiet"}
+    ],
+    "reasons": [
+      {"path": "after.check.flags", "text": "flagged: {rule} ({detail})"},
+      {"path": "after.error", "text": "failed at {stage}: {message}"}
+    ],
+    "notes": {"not found": "no lyrics source had this track"}
+  }
+}

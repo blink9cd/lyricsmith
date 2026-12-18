@@ -7,10 +7,11 @@ for), silent
 (a track whose audio measured as silence, which nothing was found for), kept
 (nothing new found, the old lyrics kept), errors, and those whose check flagged; and
 the written tracks by category, the removed ones by reason, and the kept ones whose
-removal a fix withheld on an album that looks spoken or held for Genius (``withheld``,
-counted among the kept too, and the held among them ``held``), counted as the album
-summary counts them (`lyrics_categories`). A track
-the run never reached has no end state and is counted nowhere.
+removal a fix withheld on an album that looks spoken, held for Genius, or because
+another source agrees (``withheld``, counted among the kept too, the held among them
+``held`` and the agreed ``agreed``), counted as the album summary counts them
+(`lyrics_categories`). A track the run never reached has no end state and is counted
+nowhere.
 
 Refusals are counted by TRACK and by PROVIDER, never refusal by refusal: one failed call
 to a provider can leave a refusal at the synced step and another at the untimed step,
@@ -168,12 +169,15 @@ class Counts:
     #: Counted apart from not found since the ledger first recorded it; an older
     #: ledger line's not found still includes its removals.
     removed: int = 0
-    #: The kept tracks whose removal a fix withheld, the album looking spoken; each
-    #: counts among the kept too. An older ledger line holds none.
+    #: The kept tracks whose removal a fix withheld, for any reason; each counts
+    #: among the kept too. An older ledger line holds none.
     withheld: int = 0
     #: The withheld tracks a fix held for Genius (``--hold-for-genius``); each counts
     #: among the withheld too. An older ledger line holds none.
     held: int = 0
+    #: The withheld tracks a fix kept because another source agrees with their text;
+    #: each counts among the withheld too. An older ledger line holds none.
+    agreed: int = 0
     written_by: Mapping[WrittenCategory, int] = field(default_factory=dict)
     removed_by: Mapping[RemovedReason, int] = field(default_factory=dict)
 
@@ -217,6 +221,7 @@ def _count(tracks: tuple[ManifestTrack, ...]) -> Counts:
         errors=statuses.count(OutcomeStatus.ERROR),
         withheld=categories.withheld,
         held=categories.held,
+        agreed=categories.agreed,
         flagged=sum(
             1
             for outcome in outcomes

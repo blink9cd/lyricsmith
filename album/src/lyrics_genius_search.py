@@ -1,14 +1,14 @@
 """Genius's keyed search: whether Genius has a song, asked without fetching its lyrics.
 
 The Genius step (`lyrics_genius`) asks lyricsgenius's ``search_song``, which searches
-through Genius's unkeyed site and then scrapes the song's page; Cloudflare now
-challenges both for a script. The keyed API, ``api.genius.com``, still answers a
-script holding a key, but never with lyrics. Its search does say which songs Genius
-has, and whether their lyrics are complete, so `GeniusSearcher` asks it alone:
-lyricsgenius's ``API.search_songs``, one ``GET /search`` with the key as the bearer
-header and `SEARCH_PER_PAGE` results. Nothing here calls the library's ``search``,
-``search_all``, ``search_song``, ``song`` or ``lyrics``: each goes to the unkeyed site,
-or fetches a page.
+the keyed API first, falls back to Genius's unkeyed site, and then scrapes the song's
+page; Cloudflare has at times challenged the site for a script. The keyed API,
+``api.genius.com``, answers a script holding a key, but never with lyrics. Its search
+does say which songs Genius has, and whether their lyrics are complete, so
+`GeniusSearcher` asks it alone: lyricsgenius's ``API.search_songs``, one ``GET /search``
+with the key as the bearer header and `SEARCH_PER_PAGE` results. Nothing here calls the
+library's ``search``, ``search_all``, ``search_song``, ``song`` or ``lyrics``: each asks
+more than that one search, goes to the unkeyed site, or fetches a page.
 
 The client is the Genius step's own (`lyrics_genius.build_genius_client`), so its
 session's rules hold here too: a host allowlist, refused foreign redirects, capped

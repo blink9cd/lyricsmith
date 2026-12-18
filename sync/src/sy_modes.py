@@ -12,10 +12,8 @@ from __future__ import annotations
 
 import importlib.metadata
 import importlib.util
-import os
 import shlex
 import shutil
-import stat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,13 +27,16 @@ import at_models
 import sy_by_hand
 import sy_embed
 import sy_heard_dir
+import sy_in_hand
 import sy_models
 import sy_plan
+import sy_record
 import sy_summary
 import sweep_report
 from lyrics_album import deferred_interrupt
 from at_modes import NOT_REGULAR_DETAIL, say
 from lyrics_heard_store import HeardRecord
+from lyricsmith_stems import REQUIRED_STEM_MODULES as REQUIRED_MODULES
 from sy_track import time_or_skip
 from sy_types import (
     FAILED,
@@ -48,22 +49,12 @@ from sy_types import (
     Action,
     Label,
     Options,
-    Outcome,
     Planned,
     SetupError,
     TrackResult,
     Whisper,
 )
 
-#: The packages the child process imports, checked without importing them.
-REQUIRED_MODULES: Final = (
-    "torch",
-    "torchaudio",
-    "demucs",
-    "safetensors",
-    "yaml",
-    "numpy",
-)
 FFMPEG: Final = "ffmpeg"
 #: The program the child hears the vocals with, found on PATH as the transcribe tool
 #: finds it.
@@ -72,12 +63,6 @@ WHISPER_CLI: Final = "whisper-cli"
 #: ``.py``, its entry file's: the setup check names its model fetch by them.
 TRANSCRIBE_DIR: Final = Path(at_engine.__file__).resolve().parents[1]
 REQUIREMENTS: Final = Path(__file__).resolve().parent.parent / "requirements-sync.txt"
-#: Each action that writes a .lrc, and the outcome a write it finished ends as.
-WRITING_OUTCOMES: Final = MappingProxyType(
-    {Action.TIME: Outcome.TIMED, Action.RETIME: Outcome.RETIMED}
-)
-#: A directory entry's identity: its inode and its modification time in nanoseconds.
-Identity = tuple[int, int]
 
 
 @dataclass(frozen=True)
@@ -90,34 +75,6 @@ class Seams:
     find_spec: Callable[[str], object | None]
     which: Callable[[str], str | None]
     version: Callable[[str], str]
-
-
-@dataclass(frozen=True)
-class InHand:
-    """The track being timed: its place in the plan, its plan, its .lrc entry before."""
-
-    index: int
-    planned: Planned
-    before: Identity | None
-
-
-def _entry(lrc: Path) -> os.stat_result | None:
-    """The entry named *lrc*, never followed; None when there is none to read."""
-    try:
-        return os.lstat(lrc)
-    except OSError:
-        return None
-
-
-def lrc_identity(lrc: Path) -> Identity | None:
-    """The identity of the entry named *lrc*, never followed; None when there is none."""
-    entry = _entry(lrc)
-    return None if entry is None else _identity(entry)
-
-
-def _identity(entry: os.stat_result) -> Identity:
-    """*entry*'s inode and modification time, which an atomic replace both change."""
-    return entry.st_ino, entry.st_mtime_ns
 
 
 def real_seams(album_entry: Path) -> Seams:
@@ -305,13 +262,15 @@ def run_mode(
         # Without whisper-cli the setup check failed, and only a dry run gets past it.
         return _dry_run(plans, problems, root)
     label = Label(tool_version, seams.version("demucs"), seams.version("torchaudio"))
-    kept = sy_heard_dir.Kept(sy_by_hand.Recorder(options.by_hand_list, listed), keeper)
+    recorder = sy_by_hand.Recorder(options.by_hand_list, listed)
+    log = sy_record.open_log(root, plans) if options.record and plans else None
+    kept = sy_heard_dir.Kept(recorder, keeper, log)
     whisper = Whisper(whisper_cli, options.whisper_model_dir)
     results, interrupted, in_hand = _time_each(
-        plans, options.model_dir, label, seams, root, kept, whisper
+        plans, options, label, seams, root, kept, whisper
     )
     if interrupted:
-        ended = _interrupted(plans, results, in_hand, discovered, root, album)
+        ended = _interrupted(plans, results, in_hand, discovered, root, album, log)
         _say_listed(kept)
         return ended
     written = sy_summary.written_tracks(results)
@@ -347,14 +306,17 @@ def _say_listed(kept: sy_heard_dir.Kept) -> None:
 
 def _time_each(
     plans: Sequence[Planned],
-    model_dir: Path,
+    options: Options,
     label: Label,
     seams: Seams,
     root: Path,
     kept: sy_heard_dir.Kept,
     whisper: Whisper,
-) -> tuple[list[TrackResult], bool, InHand | None]:
+) -> tuple[list[TrackResult], bool, sy_in_hand.InHand | None]:
     """Each plan's result, its rows printed as it ends; whether a Ctrl-C stopped it.
+
+    *options* gives the model folder, and whether each finished track's rows are
+    followed by its progress line (`sy_summary.progress_line`), as album counts them.
 
     The child shares the terminal, so a Ctrl-C reaches it too, and the interrupted
     track's temporary folder is removed on the way out; its .lrc is written atomically
@@ -368,12 +330,14 @@ def _time_each(
     its row or its record.
     """
     results: list[TrackResult] = []
-    in_hand: InHand | None = None
+    in_hand: sy_in_hand.InHand | None = None
     try:
         for index, planned in enumerate(plans):
-            before = lrc_identity(planned.audio.with_suffix(LRC_SUFFIX))
-            in_hand = InHand(index, planned, before)
-            result = time_or_skip(planned, model_dir, label, seams.run, whisper=whisper)
+            before = sy_in_hand.lrc_identity(planned.audio.with_suffix(LRC_SUFFIX))
+            in_hand = sy_in_hand.InHand(index, planned, before)
+            result = time_or_skip(
+                planned, options.model_dir, label, seams.run, whisper=whisper
+            )
             # Held, so a Ctrl-C can never fall between keeping the result and
             # recording its row: it is raised once both are done.
             with deferred_interrupt():
@@ -381,6 +345,8 @@ def _time_each(
                 result = results[-1] = kept.record(planned, result)
             for line in sy_summary.result_lines(result, root):
                 say(line)
+            if options.progress_lines:
+                say(sy_summary.progress_line(index, len(plans)))
     except KeyboardInterrupt:
         # Not swallowed: the caller prints the footer with the album commands for
         # what was written, embeds nothing, and exits 130.
@@ -388,41 +354,25 @@ def _time_each(
     return results, False, None
 
 
-def _written_in_hand(in_hand: InHand | None, done: int) -> tuple[TrackResult, ...]:
-    """The result of the track a Ctrl-C stopped in hand, when it wrote its .lrc.
-
-    *done* counts the results kept; a track in hand at that place has none. A .lrc
-    may sit beside a track planned to be timed and stay there (a stamps-only file a
-    .txt with words outranks, a link, a folder), so only a regular file whose entry
-    differs from the one before the track was taken counts. The write replaces the
-    entry atomically, under a new inode, so a re-time is told apart too.
-    """
-    if in_hand is None or in_hand.index != done:
-        return ()
-    outcome = WRITING_OUTCOMES.get(in_hand.planned.action)
-    audio = in_hand.planned.audio
-    entry = _entry(audio.with_suffix(LRC_SUFFIX))
-    if outcome is None or entry is None or not stat.S_ISREG(entry.st_mode):
-        return ()
-    if _identity(entry) == in_hand.before:
-        return ()
-    return (TrackResult(audio, outcome),)
-
-
 def _interrupted(
     plans: Sequence[Planned],
     results: Sequence[TrackResult],
-    in_hand: InHand | None,
+    in_hand: sy_in_hand.InHand | None,
     discovered: Sequence[Path],
     root: Path,
     album: Sequence[str],
+    log: sy_record.Log | None,
 ) -> int:
     """After a Ctrl-C while timing: the footer with the album commands, no embed; 130.
 
     *album* names the album tool in each command. The track in hand counts as timed
-    when its new .lrc was already in place.
+    when its new .lrc was already in place, in the footer and in the run's *log*.
     """
-    ended = [*results, *_written_in_hand(in_hand, len(results))]
+    written = sy_in_hand.written_in_hand(in_hand, len(results))
+    if log is not None:
+        for result in written:  # the track in hand is the log's next entry
+            log.add(result)
+    ended = [*results, *written]
     units = sy_embed.embed_units(sy_summary.written_tracks(ended), discovered, root)
     footer = sy_summary.footer_lines(
         ended,

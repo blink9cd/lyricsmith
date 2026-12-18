@@ -28,7 +28,7 @@ which would hide the older-sidecars group.
 A track no entry decides has no manifest record.
 
 **The wrong-text marks.** An album is a wrong-text album when any entry of any of its
-runs records a ``wrong text removed`` outcome, a withheld removal (the spoken-album guard's),
+runs records a ``wrong text removed`` outcome, a withheld removal (whatever its reason),
 or a fix's write of another track's text, one naming the track it came from
 (`marks_wrong_text`), or when the ledger
 holds a fix-text visit of it (read by `sweep_draw_library`). An undone entry still

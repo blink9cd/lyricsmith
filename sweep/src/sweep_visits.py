@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -68,7 +69,8 @@ class SweepSeams:
     *entry* is the album tool's entry point. *changed* is the ``--changed-list`` union,
     None when no list was asked for, and *held* the ``--hold-for-genius`` one.
     *holds* reads every provider's hold afresh (`sweep_waiting.read_holds`); the
-    default holds none, so passes nothing over.
+    default holds none, so passes nothing over. *clock* is the monotonic clock that
+    times the progress line's elapsed and time-left suffix (`ak_progress`).
     """
 
     run_child: sweep_child.ChildRunner
@@ -79,6 +81,7 @@ class SweepSeams:
     changed: ChangedUnion | None = None
     holds: Callable[[], HoldsRead] = no_holds
     held: ChangedUnion | None = None
+    clock: Callable[[], float] = time.monotonic
 
     def unions(self) -> tuple[ChangedUnion, ...]:
         """The lists the sweep keeps: the changed one, then the held one, when asked."""

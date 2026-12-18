@@ -29,6 +29,7 @@ MODE_RUN, MODE_CHECK, MODE_UNDO, MODE_STRIP, MODE_COMPARE, MODE_PRUNE, MODE_ACCE
 )
 MODE_FIX_TEXT = "fix-text"
 MODE_PASTE = "paste"
+MODE_EXPAND = "expand"
 #: The language code a run writes into new frames when --lang is not given.
 DEFAULT_LANG = "eng"
 #: An ISO 639-2 language code, as ID3 stores one: three lowercase letters.
@@ -44,6 +45,8 @@ _ONLY_PROVIDERS = ("only_providers", ONLY_FLAG)
 _DRY_RUN = ("dry_run", "--dry-run")
 _OFFLINE = ("offline", "--offline")
 _FRESH = ("fresh", "--fresh")
+#: A stdout line per finished track: only a run finishes tracks it reports there.
+_PROGRESS_LINES = ("progress_lines", "--progress-lines")
 #: The language new frames are written under: every new run takes it, a paste too.
 _LANG = ("lang", "--lang")
 #: The two refetch options, each asking some tracks again as though they held nothing.
@@ -66,6 +69,7 @@ _RUN_ONLY = (
     _LANG,
     _FRESH,
     *_REFETCHES,
+    _PROGRESS_LINES,
 )
 #: The option that picks a run of a finished run: a new run refuses it.
 _RUN_PICKER = ("run_id", "--run-id")
@@ -85,6 +89,12 @@ _FIX_ONLY = (_HEARD_DIR, _HOLD)
 _TEXT_FROM = ("text_from", "--text-from")
 #: What a paste needs: the one track, the store, the text.
 _PASTE_NEEDS = (("track", "--track"), _HEARD_DIR, _TEXT_FROM)
+#: The staged, re-timed text an expansion writes: it needs it, every other mode refuses it.
+_LRC_FROM = ("lrc_from", "--lrc-from")
+#: What an expansion needs: the one track and its staged ``.lrc``.
+_EXPAND_NEEDS = (("track", "--track"), _LRC_FROM)
+#: What each mode needs, by the mode.
+_NEEDS = {MODE_PASTE: _PASTE_NEEDS, MODE_EXPAND: _EXPAND_NEEDS}
 #: Options a mode has no use for, refused rather than silently ignored. A strip is a
 #: new run that asks no provider, of every track or the one --track names, so it
 #: refuses --run-id and every run-only option. A check changes nothing, so its list
@@ -100,22 +110,28 @@ _PASTE_NEEDS = (("track", "--track"), _HEARD_DIR, _TEXT_FROM)
 #: replacing options, whose work it does itself; it alone takes --hold-for-genius,
 #: and it and a paste alone --heard-dir. A paste is a new run of one track that asks
 #: no provider: it takes --track, --heard-dir, --text-from, --changed-list and --lang
-#: alone (the frame's language, as a fix's), and only it takes --text-from.
+#: alone (the frame's language, as a fix's), and only it takes --text-from. An
+#: expansion is a new run of one track that asks no provider either: it takes --track,
+#: --lrc-from, --changed-list and --lang alone, and only it takes --lrc-from. Only a
+#: run prints a stdout line per finished track, so every other mode refuses
+#: --progress-lines.
 _REFUSED: dict[str, tuple[tuple[str, str], ...]] = {
-    MODE_RUN: (_RUN_PICKER, _APPLY, *_FIX_ONLY, _TEXT_FROM),
-    MODE_CHECK: (*_RUN_ONLY, _CHANGED_LIST, _APPLY, *_FIX_ONLY, _TEXT_FROM),
-    MODE_UNDO: (*_RUN_ONLY, _APPLY, *_FIX_ONLY, _TEXT_FROM),
-    MODE_STRIP: (_RUN_PICKER, *_RUN_ONLY, _APPLY, *_FIX_ONLY, _TEXT_FROM),
+    MODE_RUN: (_RUN_PICKER, _APPLY, *_FIX_ONLY, _TEXT_FROM, _LRC_FROM),
+    MODE_CHECK: (*_RUN_ONLY, _CHANGED_LIST, _APPLY, *_FIX_ONLY, _TEXT_FROM, _LRC_FROM),
+    MODE_UNDO: (*_RUN_ONLY, _APPLY, *_FIX_ONLY, _TEXT_FROM, _LRC_FROM),
+    MODE_STRIP: (_RUN_PICKER, *_RUN_ONLY, _APPLY, *_FIX_ONLY, _TEXT_FROM, _LRC_FROM),
     MODE_COMPARE: (
         _RUN_PICKER,
         _DRY_RUN,
         _OFFLINE,
         _FRESH,
         *_REFETCHES,
+        _PROGRESS_LINES,
         _CHANGED_LIST,
         _APPLY,
         *_FIX_ONLY,
         _TEXT_FROM,
+        _LRC_FROM,
     ),
     MODE_PRUNE: (
         _RUN_PICKER,
@@ -125,6 +141,7 @@ _REFUSED: dict[str, tuple[tuple[str, str], ...]] = {
         _APPLY,
         *_FIX_ONLY,
         _TEXT_FROM,
+        _LRC_FROM,
     ),
     MODE_ACCEPT: (
         _RUN_PICKER,
@@ -133,20 +150,31 @@ _REFUSED: dict[str, tuple[tuple[str, str], ...]] = {
         _CHANGED_LIST,
         *_FIX_ONLY,
         _TEXT_FROM,
+        _LRC_FROM,
     ),
     MODE_FIX_TEXT: (
         _RUN_PICKER,
         _OFFLINE,
         _FRESH,
         *_REFETCHES,
+        _PROGRESS_LINES,
         _APPLY,
         _TEXT_FROM,
+        _LRC_FROM,
     ),
     MODE_PASTE: (
         _RUN_PICKER,
         *(option for option in _RUN_ONLY if option != _LANG),
         _APPLY,
         _HOLD,
+        _LRC_FROM,
+    ),
+    MODE_EXPAND: (
+        _RUN_PICKER,
+        *(option for option in _RUN_ONLY if option != _LANG),
+        _APPLY,
+        *_FIX_ONLY,
+        _TEXT_FROM,
     ),
 }
 
@@ -167,9 +195,9 @@ def refuse_misplaced(parser: argparse.ArgumentParser, args: argparse.Namespace) 
             parser.error(f"{flag} cannot be used with --mode {args.mode}")
     if args.mode == MODE_FIX_TEXT and getattr(args, _HEARD_DIR[0]) is None:
         parser.error(f"{_HEARD_DIR[1]} is required with --mode {MODE_FIX_TEXT}")
-    for attr, flag in _PASTE_NEEDS if args.mode == MODE_PASTE else ():
+    for attr, flag in _NEEDS.get(args.mode, ()):
         if getattr(args, attr) is None:
-            parser.error(f"{flag} is required with --mode {MODE_PASTE}")
+            parser.error(f"{flag} is required with --mode {args.mode}")
     # Holding for Genius already leaves Genius out; beside --no-genius the one choice
     # would be made twice, so the pair is refused rather than read either way.
     if getattr(args, _HOLD[0]) is not None and args.no_genius:

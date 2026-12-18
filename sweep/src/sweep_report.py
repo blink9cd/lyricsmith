@@ -185,7 +185,7 @@ def format_survey(
     ]
     empty = len(surveys) - len(albums)
     if empty:
-        lines.append(f"folders with no MP3: {empty}")
+        lines.append(f"folders with no supported audio: {empty}")
     refetches = refetch_options(
         refetch_untimed=refetch_untimed, refetch_implausible=refetch_implausible
     )

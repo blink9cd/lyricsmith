@@ -39,9 +39,10 @@ def report_undo(
     notice: Callable[[str], None],
 ) -> int:
     """Warn of a newer run, write the --changed-list, and print an undo's report."""
-    # Only a newer run changing a track this undo restored, or began to, is warned of.
-    if not report.newest:
-        restored = restored_paths(report.tracks)
+    # Only a newer run changing a track this undo restored, or began to, is warned of;
+    # an undo that restored nothing overwrote nothing, so it reads no newer manifest.
+    restored = restored_paths(report.tracks)
+    if restored and not report.newest:
         # Read after the lock is released: a run started since can add a false alarm,
         # never hide a warning.
         overlap = newer_overlap(album, report.run_id, restored, wiring.stages)

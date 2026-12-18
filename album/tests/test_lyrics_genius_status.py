@@ -1,10 +1,10 @@
 """The real Genius client's error statuses: a challenge is retried, anything else is not.
 
-lyricsgenius answers a non-OK API status with a bare ``AssertionError``, so these tests
-drive the real client, as `build_genius_client` builds it, rather than a fake that says
-what the library is supposed to raise. Its HTTP transport answers from memory
-(`http_fakes`), so no request leaves the process, and the clock and sleeper are fakes,
-so the retry schedule runs in no time.
+lyricsgenius raises ``requests``' ``HTTPError`` on an error status, which its song
+search catches and skips, so these tests drive the real client, as `build_genius_client`
+builds it, rather than a fake that says what the library is supposed to raise. Its HTTP
+transport answers from memory (`http_fakes`), so no request leaves the process, and the
+clock and sleeper are fakes, so the retry schedule runs in no time.
 """
 
 from __future__ import annotations
@@ -36,6 +36,10 @@ from genius_fakes import (  # noqa: E402 - import follows the sys.path bootstrap
 
 #: What the search endpoints answer when nothing matched.
 NO_HITS = {"response": {"sections": [{"type": "top_hit", "hits": []}], "hits": []}}
+#: Where the keyed developer API's search goes, the one search that carries the key.
+KEYED_SEARCH = "https://api.genius.com/search?"
+#: The bearer header the real client sends the fake key in.
+BEARER = f"Bearer {FAKE_TOKEN}"
 
 
 class Recorder:
@@ -47,15 +51,26 @@ class Recorder:
         self.calls = 0
         self.authorizations: list[str | bytes | None] = []
         self.user_agents: list[str | bytes | None] = []
+        self.urls: list[str] = []
 
     def __call__(self, request: requests.PreparedRequest) -> requests.Response:
         """The next scripted response to *request*."""
         self.calls += 1
+        self.urls.append(request.url or "")
         self.authorizations.append(request.headers.get("Authorization"))
         self.user_agents.append(request.headers.get("User-Agent"))
         if self.statuses:
             return http_fakes.response(request, self.statuses.pop(0))
         return http_fakes.response(request, 200, http_fakes.json_body(NO_HITS))
+
+
+def _challenge_off_the_keyed_api(
+    request: requests.PreparedRequest,
+) -> requests.Response:
+    """The keyed search finds nothing; every other request is challenged with a 403."""
+    if (request.url or "").startswith(KEYED_SEARCH):
+        return http_fakes.response(request, 200, http_fakes.json_body(NO_HITS))
+    return http_fakes.response(request, 403)
 
 
 def _genius(clock: FakeClock) -> lg.GeniusProvider:
@@ -109,11 +124,37 @@ class RealGeniusStatusTest(fixtures.IsolatedCase):
             mock.patch.dict(os.environ, {"NETRC": str(netrc)}),
             http_fakes.transport(answer),
         ):
-            # The search goes to the key-free public API; a song lookup carries the key.
+            # The keyed search and a song lookup carry the key; the public searches
+            # the search falls back to carry nothing, netrc login included.
             client.search_song(QUERY.title, QUERY.artist)
             typing.cast(lyricsgenius.Genius, client).song(1)
-        self.assertEqual(answer.authorizations[-1], f"Bearer {FAKE_TOKEN}")
-        self.assertEqual(set(answer.authorizations[:-1]), {None})
+        keyed = [url.startswith("https://api.genius.com/") for url in answer.urls]
+        self.assertEqual(keyed, [True, False, False, True])
+        for url, authorization in zip(answer.urls, answer.authorizations, strict=True):
+            with self.subTest(url=url):
+                expected = BEARER if url.startswith("https://api.genius.com/") else None
+                self.assertEqual(authorization, expected)
+
+    def test_the_search_asks_the_keyed_api_first(self) -> None:
+        # The keyed developer API is the search Cloudflare does not challenge.
+        answer = Recorder([])
+        client = lg.build_genius_client(lr.Secret(FAKE_TOKEN))
+        with http_fakes.transport(answer):
+            client.search_song(QUERY.title, QUERY.artist)
+        self.assertTrue(answer.urls[0].startswith(KEYED_SEARCH), answer.urls[0])
+        self.assertEqual(answer.authorizations[0], BEARER)
+
+    def test_a_challenged_public_search_is_still_a_challenge(self) -> None:
+        # The library skips a search it sees refused, but the status hook raises the
+        # tool's own error, which it does not catch: so a challenge stays an error on
+        # the retry schedule, never a quiet nothing-found.
+        clock = FakeClock()
+        with http_fakes.transport(_challenge_off_the_keyed_api):
+            with self.assertRaises(lg.GeniusChallengeError) as raised:
+                _genius(clock)(QUERY)
+        self.assertEqual(clock.sleeps, list(lg.GENIUS_RETRY_WAITS_S))
+        # The refusal names the host that challenged, the site, not the keyed API.
+        self.assertEqual(raised.exception.facts.host, "genius.com")
 
     def test_every_request_names_the_tool_and_nothing_about_the_machine(self) -> None:
         answer = Recorder([])

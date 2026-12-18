@@ -269,6 +269,15 @@ class HearCliTest(sy_hear_cases.HearCliCase):
         self.assertIsNotNone(self.record())
         self.assertIsNone(hl.read_hearing(self.log, str(second), TURBO))
 
+    def test_the_record_option_is_ignored_by_a_hearing(self) -> None:
+        # --record is read only in run mode, as --progress-lines is: a hearing given it
+        # hears as before and keeps no sync record anywhere under the library.
+        code, out, _ = self.hear("--record", child=RequestingChild(SUNG))
+        self.assertEqual(code, 0)
+        self.assertNotIn("record:", out)
+        kept = [p for p in self.library.rglob("sync") if p.parent.name == ".lyricsmith"]
+        self.assertEqual(kept, [])
+
 
 class HearOptionsTest(sy_hear_cases.HearCliCase):
     def test_the_hearing_log_is_required(self) -> None:

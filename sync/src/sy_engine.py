@@ -8,22 +8,26 @@ are files in a work folder the caller owns and removes.
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Final
 
 import sy_located  # noqa: F401 - puts the other tools and libraries on sys.path
-from lyrics_files import open_regular
-import at_engine
-import bounded_run
-import mutagen
-from at_models import LARGE_MODEL_NAME, WHISPER_MODEL_NAME
-from sy_request import (
+import lyrics_inflate
+
+# Installed before mutagen so compressed ID3 frames stay within album's inflate bounds.
+lyrics_inflate.install()
+
+from lyrics_files import open_regular  # noqa: E402 - follows lyrics_inflate.install()
+import at_engine  # noqa: E402 - follows lyrics_inflate.install()
+import bounded_run  # noqa: E402 - follows lyrics_inflate.install()
+import mutagen  # noqa: E402 - follows lyrics_inflate.install()
+from at_models import LARGE_MODEL_NAME, WHISPER_MODEL_NAME  # noqa: E402 - follows install()
+from sy_request import (  # noqa: E402 - follows lyrics_inflate.install()
     HeardOnly,
     NotSung,
     Reply,
@@ -33,30 +37,22 @@ from sy_request import (
     load_heard,
     load_reply,
 )
-from sy_types import MAX_TRACK_S
-from sy_whisper import whisper_timeout
+from lyricsmith_stems import (  # noqa: E402 - follows lyrics_inflate.install()
+    CAP_FRACTION as CAP_FRACTION,
+    CHILD_BASE_S as CHILD_BASE_S,
+    CHILD_MEMORY_BASE as CHILD_MEMORY_BASE,
+    CHILD_MEMORY_PER_SECOND as CHILD_MEMORY_PER_SECOND,
+    SEPARATE_PER_SECOND as SEPARATE_PER_SECOND,
+    physical_memory as physical_memory,
+)
+from sy_types import MAX_TRACK_S  # noqa: E402 - follows lyrics_inflate.install()
+from sy_whisper import whisper_timeout  # noqa: E402 - follows lyrics_inflate.install()
 
 CHILD: Final = Path(__file__).resolve().with_name("sy_child.py")
 REQUEST_NAME: Final = "request.json"
 REPLY_NAME: Final = "reply.json"
-#: Loading both models takes most of a minute on a cold start.
-CHILD_BASE_S: Final = 60.0
 #: Timing ran at about 0.2 times the track's length; twice its length leaves ten times that.
 CHILD_PER_SECOND: Final = 2.0
-#: A hearing child only separates before it hears: no wav2vec2 to load or score with,
-#: and nothing aligned. Separation took a median 59 s a track on the test library,
-#: whose median track whisper-cli's 7.8 s at 0.036 of its length puts at about 3.6
-#: minutes, so about 0.27 of the length: the length again leaves near four times that.
-SEPARATE_PER_SECOND: Final = 1.0
-#: The child's memory bound, for its whole process tree, whisper-cli included: a base,
-#: plus a share a second of the track, plus the larger whisper model's extra. Measured on
-#: synthetic stereo MP3s (a voice-like tone over a sine) timed with the turbo model, as the
-#: tree's peak footprint: 2.7 GiB on 30 s, 4.0 GiB on 300 s and 5.0 GiB on 900 s, whisper-cli
-#: running at the peak each time. The base covers both models loaded with half again to
-#: spare; the share a second is over twice the 1.7 MiB a second measured past 300 s, and
-#: over the 2.4 MiB a second the stems, the mix and its normalized copy hold at 44.1 kHz.
-CHILD_MEMORY_BASE: Final = 5 << 30
-CHILD_MEMORY_PER_SECOND: Final = 4 << 20
 #: What a whisper model needs over the default one's, in the child's tree: large-v3
 #: peaked 2.1 GiB over the turbo in whisper-cli alone (3.9 GiB against 1.8). On 300 s the
 #: child's tree with large-v3 peaked at 3.7 GiB, under the turbo's 4.0: there the peak
@@ -64,14 +60,6 @@ CHILD_MEMORY_PER_SECOND: Final = 4 << 20
 WHISPER_MODEL_EXTRA: Final[Mapping[str, int]] = MappingProxyType(
     {WHISPER_MODEL_NAME: 0, LARGE_MODEL_NAME: 3 << 30}
 )
-#: The share of the machine's physical memory the child's bound may reach. The formula
-#: above is measured to 900 s; past that it is an extrapolation, and on a long track it
-#: can exceed the machine itself (19 GiB at the longest track's 3600 s), where it would
-#: fire only after the system had compressed and swapped heavily. Held to this share, the
-#: bound stays one the machine can honor; the rest is left to the system and the parent.
-CAP_FRACTION: Final = 0.75
-#: os.sysconf, where the system has it (not on Windows, where no bound is enforced).
-_SYSCONF: Final[Callable[[str], int] | None] = getattr(os, "sysconf", None)
 
 
 @dataclass(frozen=True)
@@ -123,17 +111,6 @@ def child_timeout(
     per_second = CHILD_PER_SECOND if align else SEPARATE_PER_SECOND
     timing = CHILD_BASE_S + per_second * length
     return timing + whisper_timeout(length, model)
-
-
-def physical_memory(sysconf: Callable[[str], int] | None = _SYSCONF) -> int | None:
-    """The machine's physical memory in bytes, from *sysconf*; None when it cannot say."""
-    if sysconf is None:
-        return None
-    try:
-        page, pages = sysconf("SC_PAGE_SIZE"), sysconf("SC_PHYS_PAGES")
-    except (ValueError, OSError):
-        return None
-    return page * pages if page > 0 and pages > 0 else None
 
 
 def child_memory_limit(

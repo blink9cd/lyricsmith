@@ -5,7 +5,7 @@ Turns audio into a timed `.lrc` and a plain `.txt`, offline, by running whisper.
 formats itself; this tool adds what a one-file command lacks for a music library: a folder
 walk, a rule for lyrics already present, a machine-made label, a per-file summary, and a
 checked model download. Every `.lrc` it writes opens with two label lines naming the tool, the
-engine and the model, so a machine transcript is never mistaken for a hand-made or provider
+engine, and the model, so a machine transcript is never mistaken for a hand-made or provider
 one, and `--overwrite` replaces only the files the tool wrote itself.
 
 It makes no claim for sung lyrics: Whisper's error rate on sung vocals is far higher than on
@@ -34,7 +34,7 @@ speech, and the tool was chosen and checked on spoken audio.
 | Linux and the rest | `${XDG_DATA_HOME:-$HOME/.local/share}/lyricsmith/models` |
 
 `--model-dir` moves it, and `--help` prints the live value and both default file names. All
-three files are pinned by name, size and SHA-256 in the manifest in `src/at_models.py`, the one
+three files are pinned by name, size, and SHA-256 in the manifest in `src/at_models.py`, the one
 place those values are written; read them there.
 
 Each file is streamed into a temporary partial beside its target, hashed and size-bounded on
@@ -62,7 +62,8 @@ already reaches everything the run could protect.
 | Option | Modes | Default | Meaning |
 | --- | --- | --- | --- |
 | `--mode` | all | `transcribe` | `transcribe` or `fetch-models` |
-| `--path` | transcribe | required there | one audio file, or a folder walked recursively |
+| `--path` | transcribe | required unless `--tracks-from` is given | one audio file, or a folder walked recursively |
+| `--tracks-from` | transcribe | none | file listing one absolute audio track path per line (UTF-8, LF-terminated, no symlinks) |
 | `--extensions` | transcribe | `mp3` | comma-separated, matched case-insensitively |
 | `--output-dir` | transcribe | beside each file | write into this folder, mirroring the tree under `--path` |
 | `--overwrite` | transcribe | off | replace a `.lrc` this tool wrote |
@@ -73,6 +74,10 @@ already reaches everything the run could protect.
 | `--model-dir` | all | the per-user data folder | where `fetch-models` writes and the model defaults point |
 | `--whisper-cli` | transcribe | found on `PATH` | the `whisper-cli` executable |
 | `--whisper-model` | fetch-models | `ggml-large-v3-turbo.bin` | fetch the files a run hearing with this pinned whisper model reads; `ggml-large-v3.bin` fetches large-v3 |
+| `--vocals` | transcribe | off | separate vocals with htdemucs in a bounded child process before running `whisper-cli` (requires `sync`'s interpreter and pinned models) |
+| `--min-words` | transcribe | `10` | minimum words required to write a transcript under `--vocals`; fewer writes nothing and counts the track as `under the floor` |
+| `--embed` | transcribe | off | run `album --offline` on each folder that gained or changed a transcript (refused with `--output-dir`) |
+| `--changed-list` | transcribe | none | write the absolute paths of embedded tracks here, one per line; requires `--embed` |
 
 `fetch-models` neither reads nor validates the transcribe options. A transcribe run refuses a
 `--whisper-model` other than the default as a setup error: it hears with `--model`, and
@@ -82,14 +87,14 @@ kept), and so is the `whisper-cli` the setup check finds, whether named by `--wh
 found on `PATH`: the file checked is the file run, and no path handed to `whisper-cli` can
 start with `-` and read as one of its options. A `--path` naming one file is taken as named,
 whatever its extension, and followed when it is a link, because naming it is the operator's
-choice. It must be a regular file: a FIFO, socket or device is a setup error, since
+choice. It must be a regular file: a FIFO, socket, or device is a setup error, since
 `whisper-cli` would block on it for its whole bound or read it without end. A `.lrc` or `.txt`
 (in any case) is a setup error too: its outputs would be the file itself. `--extensions` filters only a folder walk,
 and refuses `lrc` and `txt` (in any case, with or without the dot) for the same reason. The
 walk skips every file and folder whose name starts with `.`, and does not follow a symlinked
 folder. A linked file it finds is a `skipped (linked)` row and is never transcribed, as
-`lyricsmith album` skips a linked MP3; name it with `--path` to transcribe it. A matching name
-that is not a regular file (a FIFO, socket or device, judged by `os.stat`) is a `failed` row
+`lyricsmith album` skips a linked audio track; name it with `--path` to transcribe it. A matching name
+that is not a regular file (a FIFO, socket, or device, judged by `os.stat`) is a `failed` row
 and is never opened. A folder below `--path` that it cannot read is a `failed` row naming that
 folder, never a silent gap; a `--path` folder that cannot itself be listed is a setup error,
 exit `2`.
@@ -109,7 +114,7 @@ mirror under `--output-dir`.
 A `.lrc` is **ours** when one of its header lines, the lines before its first timestamped
 line, is exactly `[by:machine transcript]` once surrounding whitespace is stripped. A `.lrc`
 that cannot be read counts as not ours, and so does one that is not a regular file: a FIFO,
-socket or device under the name is opened without waiting on it and never read, even one
+socket, or device under the name is opened without waiting on it and never read, even one
 swapped in after the name was looked at. Only its first 64 KiB is read (`LRC_READ_CAP_BYTES` in
 `src/at_plan.py`), far more than any header block, so a huge or sparse planted sidecar costs no
 more; a by-line past that point is not judged ours. A `.txt` carries no label, so a `.txt` alone is never
@@ -204,6 +209,35 @@ whisper-cli runs with this tool's own environment less one variable: the album t
 Genius key, `GENIUS_ACCESS_TOKEN`. The engine decodes audio files of unknown origin, so a
 key exported in the shell for `lyricsmith album` never reaches it.
 
+## Vocal-stem transcription (`--vocals`) and embedding (`--embed`)
+
+Full-mix runs stay completely free of PyTorch. When `--vocals` is passed, `transcribe`
+first checks that `sync`'s Python stack (`torch`, `torchaudio`, `demucs`, `safetensors`,
+`yaml`, `numpy`), `ffmpeg`, and the pinned htdemucs model files (`htdemucs.yaml` and
+`955717e8.safetensors` under `<model-dir>/sync`) are present; a missing dependency exits
+`2` before touching any track, naming `sync`'s interpreter
+(`~/.local/share/lyricsmith/venv-sync/bin/python`) and `sync/requirements-sync.txt`.
+
+For each track, `src/at_vocals_child.py` runs as a separate bounded process (network
+refused, wall-clock timeout and process-tree memory bound from the parent), decodes and
+separates the audio using the shared helpers in `../lyricsmith_project/src/lyricsmith_stems.py`,
+and writes the vocal stem as a 16 kHz mono WAV inside a private temporary folder. The
+parent then runs `whisper-cli` with the same fixed settings so every timestamp stays the
+track's. When the resulting transcript has fewer than `--min-words` words (default `10`),
+no sidecar is written, empty created destination folders are pruned, and the track is
+counted as `under the floor` (exit `0`). `--min-words` other than the default is refused
+without `--vocals`. A rerun skips tracks that already hold a sidecar.
+
+`--tracks-from <file>` reads a UTF-8, LF-terminated list of one absolute track path per
+line (never through a symlink), matching `sync` and `sweep`. `--path` may be omitted when
+`--tracks-from` is given; when `--path` is also given, it provides the root for relative
+display, `--output-dir` mirroring, and `--embed` library-depth grouping.
+
+`--embed` routes changed albums through the shared `../lyricsmith_project/src/lyricsmith_embed.py`
+step (`album --mode run --offline`). Tracks whose format `album` cannot embed stay as
+sidecars. `--changed-list <file>` collects the absolute paths of embedded tracks across
+every album run into one atomic, LF-terminated list file; it requires `--embed`.
+
 ## Output and progress
 
 A transcribe run prints its rows to stdout as each file finishes: the outcome, padded to a
@@ -218,7 +252,7 @@ transcribed            a/one.mp3
 failed                 b/two.mp3
     whisper-cli exited 3
     error: failed to read audio
-transcribed 1, overwritten 0, skipped 0, refused 0, failed 1, linked 0
+transcribed 1, overwritten 0, skipped 0, refused 0, failed 1, linked 0, under the floor 0
 ```
 
 `--dry-run` prints the setup check (the `whisper-cli` found, and each model present, missing
@@ -252,8 +286,8 @@ bound (as its platform table says), so there the call is bounded in time only.
 
 | Code | Meaning |
 | --- | --- |
-| `0` | every file transcribed, skipped (a linked one among them) or refused; under `fetch-models`, every model present or downloaded |
-| `1` | any file failed (an output pair another file already claims, or a name that is not a regular file, among them), or a folder under `--path` could not be read; under `fetch-models`, any model failed |
+| `0` | every file transcribed, overwritten, skipped (a linked one among them), refused, or left `under the floor` (and `--embed`, if given, succeeded); under `fetch-models`, every model present or downloaded |
+| `1` | any file failed (an output pair another file already claims, or a name that is not a regular file, among them), a folder under `--path` could not be read, or `--embed` failed; under `fetch-models`, any model failed |
 | `2` | a setup error found before any file is touched: no working `whisper-cli` (missing, unreadable, not executable, or printing no version), a missing or unreadable model, a `--path` that does not exist, cannot be read, is not a folder or a regular file, or names a `.lrc` or `.txt`, or an unusable option value (`--extensions lrc` or `txt` among them) |
 
 A shared library or a sibling tool's module that cannot be located, or that a same-named

@@ -19,6 +19,11 @@ from dataclasses import fields
 from typing import TypeVar
 
 import sweep_located  # noqa: F401 - puts album and the libraries on sys.path
+from ak_sweep_ledger import LedgerLineError as LedgerLineError
+from ak_sweep_ledger import count as count
+from ak_sweep_ledger import field as field
+from ak_sweep_ledger import member as member
+from ak_sweep_ledger import optional as optional
 from lyrics_categories import RemovedReason, WrittenCategory
 from lyrics_model import Source
 from lyrics_refusal import Refusal
@@ -26,7 +31,6 @@ from lyrics_refusal_tally import RefusalCounts, refusal_key
 from lyrics_tally import PROVIDERS
 from sweep_tally import Counts
 
-_T = TypeVar("_T")
 _K = TypeVar("_K")
 #: A count per provider and reason: the retries.
 ByReason = dict[Source, dict[Refusal, int]]
@@ -35,7 +39,7 @@ ByKey = RefusalCounts
 #: The ``counts`` numbers added after the ledger was first written, each read as 0
 #: from a line that predates it.
 _LATER_COUNTS = frozenset(
-    {"no_lyrics_expected", "silent", "removed", "withheld", "held"}
+    {"no_lyrics_expected", "silent", "removed", "withheld", "held", "agreed"}
 )
 #: The ``counts`` maps added later, each read as empty from a line that predates it.
 _LATER_MAPS = frozenset({"written_by", "removed_by"})
@@ -45,39 +49,6 @@ _ASKABLE = frozenset(PROVIDERS)
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 #: The records digest's key in a line.
 DIGEST_KEY = "records_digest"
-
-
-class LedgerLineError(ValueError):
-    """A ledger line that is not one this tool writes."""
-
-
-def field(document: Mapping[str, object], name: str, kind: type[_T]) -> _T:
-    """*document*'s *name*, refused unless it is a *kind*; a boolean is never a number."""
-    value = document.get(name)
-    if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
-        raise LedgerLineError(f"{name} is not {kind.__name__}")
-    return value
-
-
-def optional(document: Mapping[str, object], name: str, kind: type[_T]) -> _T | None:
-    """*document*'s *name* when it is not null, refused unless it is a *kind*."""
-    return None if document.get(name) is None else field(document, name, kind)
-
-
-def member(value: str, enum: Callable[[str], _T]) -> _T:
-    """*value* as a member of *enum*, else refused."""
-    try:
-        return enum(value)
-    except ValueError as error:
-        raise LedgerLineError(f"unknown value {value!r}") from error
-
-
-def count(document: Mapping[str, object], name: str) -> int:
-    """*document*'s *name*, refused unless it is a whole number of 0 or more."""
-    value = field(document, name, int)
-    if value < 0:
-        raise LedgerLineError(f"{name} is below 0")
-    return value
 
 
 def _tally(raw: object, name: str, enum: Callable[[str], _K]) -> dict[_K, int]:

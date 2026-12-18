@@ -110,7 +110,7 @@ class SurveyTest(CliCase):
     def test_a_folder_with_no_mp3_is_counted_apart(self) -> None:
         (self.library / "Artist" / "Empty").mkdir(parents=True)
         result = self.main("--mode", "survey")
-        self.assertIn("folders with no MP3: 1", result.stdout)
+        self.assertIn("folders with no supported audio: 1", result.stdout)
 
     def test_survey_is_the_default_mode(self) -> None:
         sf.needy_album(self.library, "Artist", "Needs")

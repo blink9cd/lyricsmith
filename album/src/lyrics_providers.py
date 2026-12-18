@@ -8,16 +8,16 @@ or above. ``requests`` runs it inside the send, before the caller sees the reply
 
 The LRC adapters (`lyrics_lrclib`, `lyrics_netease`) pass it with each request, naming
 the statuses a caller falls back on rather than fails (`absent`): LRCLIB's exact lookup
-names its 404, no record matched, and any server error, and goes on to its search.
-Every other error status raises. Their requests follow no redirect, so the hook raises
-on a redirect status (300 to 399) too, whatever *absent* names: an unfollowed redirect
-is never a reply. lyricsgenius answers a non-OK API status with a bare
-``AssertionError`` whose only record of the status is its message text, so
-`lyrics_genius` puts the hook on that client's session instead (`hook_status_errors`),
-naming the refusing host; the error is not an exception type the library catches, so it
-reaches the adapter unchanged. That hook leaves redirects alone: the library follows
-them, and the hook sees each response on the way, so refusing a redirect there would
-fail a Genius page that has merely moved. Which redirects that
+names its 404, no record matched, and any server error, and goes on to its search. Every
+other error status raises. Their requests follow no redirect, so the hook raises on a
+redirect status (300 to 399) too, whatever *absent* names: an unfollowed redirect is
+never a reply. lyricsgenius raises ``requests``' ``HTTPError`` on an error status, and
+its song search catches a refused search's and tries the next, so a challenge would read
+as nothing found; `lyrics_genius` puts the hook on that client's session instead
+(`hook_status_errors`), naming the refusing host; the error is not an exception type the
+library catches, so it reaches the adapter unchanged. That hook leaves redirects alone:
+the library follows them, and the hook sees each response on the way, so refusing a
+redirect there would fail a Genius page that has merely moved. Which redirects that
 client may follow is `lyrics_genius`'s own hook's to decide.
 
 A failure keeps a short detail for the run's record of refusals (`error_detail`):

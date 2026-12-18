@@ -138,8 +138,8 @@ class ParserTest(fixtures.IsolatedCase):
             "130 interrupted (Ctrl-C); once the backup is done, the manifest "
             "records the tracks that finished",
             "or, in a prune, a run folder whose rename or removal failed",
-            "a --heard-dir that is not a folder, or an unusable --config; an accept "
-            "refused",
+            "a --heard-dir that is not a folder, an unreadable --lrc-from, or an "
+            "unusable --config; an accept refused",
             "or, in an accept, the removal of .lyricsmith",
             "an accept refused (an unfinished run, an unreadable manifest or run "
             "folder, an entry "

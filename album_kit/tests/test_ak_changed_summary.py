@@ -1,0 +1,365 @@
+"""Tests for `ak_changed` and `ak_summary`.
+
+Exercises the changed-list codec, atomic save/retry, `ChangedUnion` parameterized by
+`ToolLayout`, existing-list guards, Hypothesis fuzzing of `parse_changed_list`, and
+the generic summary formatting helpers.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+settings.register_profile(
+    "album_kit_deterministic",
+    derandomize=True,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+settings.load_profile("album_kit_deterministic")
+
+_HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(_HERE.parent / "src")]
+
+import ak_changed as ac  # noqa: E402 - import follows the sys.path bootstrap above
+import ak_files  # noqa: E402 - import follows the sys.path bootstrap above
+import ak_layout  # noqa: E402 - import follows the sys.path bootstrap above
+import ak_summary  # noqa: E402 - import follows the sys.path bootstrap above
+
+_LAYOUT = ak_layout.ToolLayout(
+    tool_name="sample_tool",
+    run_folder_name=".sample_tool",
+    is_track_name=lambda name: name.lower().endswith(".flac"),
+)
+_NO_FALLBACK = ac.ListKind(
+    "--held-list",
+    every_mp3=False,
+    advice="inspect what it names, then remove it or name another file",
+)
+
+
+class _TempCase(unittest.TestCase):
+    """Base test case providing a resolved temporary directory."""
+
+    def setUp(self) -> None:
+        self._tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tempdir.cleanup)
+        self.tmp = Path(self._tempdir.name).resolve()
+
+
+class ChangedCodecTest(_TempCase):
+    """Formatting, strict parsing, notices, saving, and joining changed lists."""
+
+    def test_format_normalizes_deduplicates_and_refuses_bad_paths(self) -> None:
+        self.assertEqual(ac.format_changed_list([]), (b"", ()))
+        paths = [
+            "/m/./b.flac",
+            "/m/a.flac",
+            "/m/x/../b.flac",
+            "/m/a\rb.flac",
+            "/m/a\nb.flac",
+            "/m/a.flac\r",
+            "/m/a\x00.flac",
+            "/m/\udcff.flac",
+            "rel.flac",
+            "rel.flac",
+        ]
+        data, left = ac.format_changed_list(paths)
+        self.assertEqual(data, b"/m/b.flac\n/m/a.flac\n/m/a\rb.flac\n")
+        self.assertEqual(
+            left,
+            (
+                ac.LeftOut("/m/a\nb.flac", ac.REASON_LINEFEED),
+                ac.LeftOut("/m/a.flac\r", ac.REASON_CR),
+                ac.LeftOut("/m/a\x00.flac", ac.REASON_NUL),
+                ac.LeftOut("/m/\udcff.flac", ac.REASON_NOT_UTF8),
+                ac.LeftOut("rel.flac", ac.REASON_RELATIVE),
+            ),
+        )
+
+    def test_parse_strict_rules(self) -> None:
+        self.assertEqual(ac.parse_changed_list(b""), ())
+        self.assertEqual(
+            ac.parse_changed_list(b"/m/a.flac\n\n/m/./b.flac\n"),
+            ("/m/a.flac", "/m/b.flac"),
+        )
+        for bad in (
+            b"/m/a.flac",
+            b"/m/a.flac\r\n",
+            b"/m/a\x00.flac\n",
+            b"/m/\xff.flac\n",
+            b"rel.flac\n",
+        ):
+            with self.subTest(bad=bad):
+                self.assertIsNone(ac.parse_changed_list(b"/m/ok.flac\n" + bad))
+
+    @given(st.binary())
+    def test_fuzz_parse_changed_list(self, data: bytes) -> None:
+        parsed = ac.parse_changed_list(data)
+        if parsed is not None:
+            for item in parsed:
+                self.assertIsNone(ac.refusal(item))
+                self.assertEqual(os.path.normpath(item), item)
+
+    def test_left_out_notice_and_said_once(self) -> None:
+        item = ac.LeftOut("/m/a\nb.flac", ac.REASON_LINEFEED)
+        self.assertEqual(
+            ac.left_out_notice(item),
+            f"--changed-list: left out '/m/a\\nb.flac': {ac.REASON_LINEFEED}",
+        )
+        self.assertEqual(
+            ac.left_out_notice(item, flag="--custom"),
+            f"--custom: left out '/m/a\\nb.flac': {ac.REASON_LINEFEED}",
+        )
+        seen: list[str] = []
+        once = ac.said_once(seen.append)
+        once("first")
+        once("first")
+        once("second")
+        self.assertEqual(seen, ["first", "second"])
+
+    def test_save_write_and_joined(self) -> None:
+        seen: list[str] = []
+        self.assertIsNone(ac.save_changed_list(None, ["/m/a.flac"], seen.append))
+        target = self.tmp / "changed.list"
+        err = ac.save_changed_list(target, ["/m/a.flac", "rel.flac"], seen.append)
+        self.assertIsNone(err)
+        self.assertEqual(target.read_bytes(), b"/m/a.flac\n")
+        self.assertEqual(len(seen), 1)
+
+        with mock.patch.object(
+            ak_files, "replace_atomically", side_effect=OSError("disk full")
+        ):
+            fail = ac.save_changed_list(target, ["/m/a.flac"], seen.append)
+        self.assertIsNotNone(fail)
+        self.assertIn("disk full", fail or "")
+
+        # write_changed_list: normal and retry-once on KeyboardInterrupt.
+        seen.clear()
+        self.assertEqual(
+            ac.write_changed_list(target, lambda: ["/m/b.flac"], seen.append),
+            (None, False),
+        )
+        self.assertEqual(target.read_bytes(), b"/m/b.flac\n")
+
+        calls = 0
+
+        def _interrupt_first() -> list[str]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise KeyboardInterrupt
+            return ["/m/c.flac", "rel.flac"]
+
+        seen.clear()
+        self.assertEqual(
+            ac.write_changed_list(target, _interrupt_first, seen.append),
+            (None, True),
+        )
+        self.assertEqual(target.read_bytes(), b"/m/c.flac\n")
+        self.assertEqual(len(seen), 1)
+
+        self.assertEqual(ac.joined((None, False), (None, False)), (None, False))
+        self.assertEqual(
+            ac.joined(("err1", False), (None, True), ("err2", False)),
+            ("err1; err2", True),
+        )
+
+
+class ExistingPathsAndUnionTest(_TempCase):
+    """`existing_paths`, `ChangedUnion`, `changed_union`, and `list_errors`."""
+
+    def test_existing_paths_handles_missing_valid_and_refused(self) -> None:
+        missing = self.tmp / "nope.list"
+        self.assertEqual(ac.existing_paths(missing), ())
+
+        as_file = self.tmp / "file"
+        as_file.write_bytes(b"x")
+        self.assertEqual(ac.existing_paths(as_file / "child"), ())
+
+        valid = self.tmp / "valid.list"
+        valid.write_bytes(b"/m/1.flac\n/m/2.flac\n")
+        self.assertEqual(ac.existing_paths(valid), ("/m/1.flac", "/m/2.flac"))
+
+        bad = self.tmp / "bad.list"
+        bad.write_bytes(b"/m/1.flac")
+        with self.assertRaisesRegex(ac.ExistingListError, "not a readable list"):
+            ac.existing_paths(bad)
+
+        with mock.patch.object(
+            ak_files, "read_regular", side_effect=PermissionError("denied")
+        ):
+            with self.assertRaisesRegex(ac.ExistingListError, "could not read"):
+                ac.existing_paths(valid)
+
+        with mock.patch.object(ac, "MAX_CHANGED_LIST_BYTES", 4):
+            with self.assertRaisesRegex(ac.ExistingListError, "more than 4 bytes"):
+                ac.existing_paths(valid)
+
+    def test_changed_union_none_target_and_scratch_error(self) -> None:
+        seen: list[str] = []
+        with ac.changed_union(None, seen.append, layout=_LAYOUT) as union:
+            self.assertIsNone(union)
+        target = self.tmp / "out.list"
+        with mock.patch("tempfile.mkdtemp", side_effect=OSError("no tmp")):
+            with self.assertRaisesRegex(ac.ScratchFolderError, "scratch folder"):
+                with ac.changed_union(target, seen.append, layout=_LAYOUT):
+                    pass
+
+    def test_changed_union_prefix_resume_restart_and_absorb(self) -> None:
+        target = self.tmp / "union.list"
+        target.write_bytes(b"/m/prev.flac\n")
+        seen: list[str] = []
+        album = self.tmp / "alb"
+        album.mkdir()
+
+        with ac.changed_union(target, seen.append, layout=_LAYOUT) as union:
+            assert union is not None
+            self.assertTrue(union.folder.name.startswith("sample_tool-sweep-changed-"))
+            scratch = union.folder
+            child = union.child_list(album, "alb")
+            child.write_bytes(b"/m/new.flac\n")
+            union.absorb(album)
+            # Re-absorbing a non-pending album is a no-op.
+            union.absorb(album)
+            self.assertEqual(target.read_bytes(), b"/m/prev.flac\n/m/new.flac\n")
+            self.assertFalse(child.exists())
+        self.assertFalse(scratch.exists())
+
+        # restart=True starts empty.
+        with ac.changed_union(
+            target, seen.append, layout=_LAYOUT, restart=True
+        ) as union:
+            assert union is not None
+            self.assertEqual(target.read_bytes(), b"")
+
+    def test_union_fallback_discovery_errors_and_no_fallback_kind(self) -> None:
+        target = self.tmp / "union.list"
+        seen: list[str] = []
+        album = self.tmp / "alb"
+        album.mkdir()
+        track = album / "01.flac"
+        track.write_bytes(b"audio")
+        empty_album = self.tmp / "empty"
+        empty_album.mkdir()
+
+        with ac.changed_union(target, seen.append, layout=_LAYOUT) as union:
+            assert union is not None
+            # Missing child list with started=True falls back to discover_tracks.
+            union.child_list(album, "alb")
+            union.absorb(album, started=True)
+            self.assertEqual(target.read_bytes(), f"{track}\n".encode())
+            self.assertTrue(any("every MP3 of the album" in s for s in seen))
+
+            # Unstarted child on empty album -> discover_tracks raises AlbumUnusableError.
+            seen.clear()
+            union.child_list(empty_album, "empty")
+            union.absorb(empty_album, started=False)
+            self.assertTrue(any("could not be listed" in s for s in seen))
+
+            # Refused path in _add emits notice and is skipped.
+            seen.clear()
+            union._add(["rel.flac"])
+            self.assertEqual(len(seen), 1)
+
+            # _remove_child OSError is noticed, not raised.
+            seen.clear()
+            child = union.child_list(album, "alb")
+            child.write_bytes(b"")
+            with mock.patch.object(Path, "unlink", side_effect=OSError("locked")):
+                union.absorb(album)
+            self.assertTrue(any("could not remove" in s for s in seen))
+
+            # Pending album still open at close() is absorbed on exit.
+            union.child_list(album, "alb")
+
+        # No-fallback kind: silent when made_nothing() is True, noticed otherwise.
+        seen.clear()
+        with ac.changed_union(
+            target, seen.append, layout=_LAYOUT, restart=True, kind=_NO_FALLBACK
+        ) as union:
+            assert union is not None
+            union.child_list(album, "alb")
+            union.absorb(album, started=True, made_nothing=lambda: True)
+            self.assertEqual(seen, [])
+
+            union.child_list(album, "alb")
+            union.absorb(album, started=True)
+            self.assertEqual(len(seen), 1)
+            self.assertIn("left no readable --held-list list", seen[0])
+
+            seen.clear()
+            union.child_list(album, "alb")
+            union.absorb(album, started=False)
+            self.assertEqual(len(seen), 1)
+            self.assertIn("could not start", seen[0])
+
+    def test_write_error_tracking_and_list_errors(self) -> None:
+        target = self.tmp / "err.list"
+        seen: list[str] = []
+        with ac.changed_union(target, seen.append, layout=_LAYOUT) as union:
+            assert union is not None
+            self.assertEqual(ac.list_errors(None, union), [])
+            with mock.patch.object(
+                ak_files, "replace_atomically", side_effect=OSError("rofs")
+            ):
+                union.write()
+            self.assertIsNotNone(union.error)
+            self.assertEqual(ac.list_errors(None, union), [union.error])
+            union.write()
+            self.assertIsNone(union.error)
+            self.assertEqual(ac.list_errors(union), [])
+
+
+class SummaryHelpersTest(unittest.TestCase):
+    """Generic summary formatting helpers in `ak_summary`."""
+
+    def test_constants_header_and_report_text(self) -> None:
+        self.assertEqual(ak_summary.EMPTY, "-")
+        self.assertEqual(ak_summary.NOT_REACHED, "not reached")
+        self.assertEqual(
+            ak_summary.header_lines(
+                "/bin/tool.py", "run 01", "2 tracks", Path("/a/My Album")
+            ),
+            ["tool run 01: 2 tracks under My Album", ""],
+        )
+        self.assertEqual(
+            ak_summary.report_text(["ok", "bad\x1bline"]),
+            "ok\nbad\\x1bline\n",
+        )
+
+    def test_table_counts_line_and_command_prefix(self) -> None:
+        lines = ak_summary.table(
+            ("#", "track", "status"),
+            [("01.flac", "ok"), ("02\x1b.flac", "done")],
+            ["note1", "note\x1b2"],
+        )
+        self.assertEqual(
+            lines,
+            [
+                " #  track        status",
+                " 1  01.flac      ok  note1",
+                " 2  02\\x1b.flac  done  note\\x1b2",
+            ],
+        )
+        # Note the column width matches the escaped length of "02\\x1b.flac" (11 chars).
+        self.assertEqual(
+            ak_summary.counts_line(("written", 2), ("errors", 0), ("mode:", "fast")),
+            "written 2 · errors 0 · mode: fast",
+        )
+        self.assertEqual(ak_summary.command_prefix("my tool", None), "'my tool'")
+        self.assertEqual(
+            ak_summary.command_prefix("ignored", "mytool album"),
+            "mytool album",
+        )
+
+
+if __name__ == "__main__":  # pragma: no cover - direct test runner entry point
+    unittest.main()

@@ -12,8 +12,9 @@ tags), and asks Genius's keyed search once for the title and the artist
 
 **Keyed only.** The key is the album tool's (`lyrics_config.resolve_genius_key`: the
 environment, else the default config file); with none the check stops before anything
-is read or asked. Only the keyed API is asked: Cloudflare challenges a script on Genius's
-site and its unkeyed search, and the keyed API, which gives no lyrics, still answers.
+is read or asked. Only the keyed API is asked: Cloudflare has at times challenged a
+script on Genius's site and its unkeyed search, and the keyed API, which gives no lyrics,
+still answers.
 
 **Bounded to the library.** A listed path that resolves, links followed, outside
 ``--library`` is `OUTSIDE_LIBRARY`: never read, never asked, said on stderr and counted

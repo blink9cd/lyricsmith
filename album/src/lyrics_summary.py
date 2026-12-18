@@ -11,10 +11,17 @@ escapes and its row still lines up. Pure: this module builds strings and never p
 from __future__ import annotations
 
 import shlex
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 import lyrics_located  # noqa: F401 - puts the shared libraries on sys.path
+from ak_summary import EMPTY as EMPTY
+from ak_summary import NOT_REACHED as NOT_REACHED
+from ak_summary import command_prefix as command_prefix
+from ak_summary import counts_line as counts_line
+from ak_summary import header_lines as header_lines
+from ak_summary import report_text as report_text
+from ak_summary import table as table
 from lyrics_categories import (
     count_categories,
     format_removed,
@@ -51,31 +58,10 @@ from lyrics_records import (
 from lyrics_refusal_tally import count_refusals, count_requests, format_refusals
 from lyrics_run import RunReport
 from lyrics_tally import DOT, format_tally, track_count
-from stdio_utf8 import spell_unsafe
+from stdio_utf8 import spell_unsafe as spell_unsafe
 
-#: What fills a cell with nothing to say.
-EMPTY = "-"
-#: A track the run never reached, because it was interrupted first.
-NOT_REACHED = "not reached"
-#: Between two table columns.
-_GAP = "  "
-#: The narrowest the row-number column is, so a short table still lines up its header.
-_NUMBER_WIDTH = 2
 #: How a row's note opens its list of the sidecar links the run left unread.
 _LINKS_IGNORED = "sidecar link outside the album ignored"
-
-
-def header_lines(prog: str, what: str, counted: str, album: Path) -> list[str]:
-    """The report's first line and the blank line after it.
-
-    *what* names the report, *counted* what it covers (``3 tracks``).
-    """
-    return [f"{Path(prog).stem} {what}: {counted} under {album.name}", ""]
-
-
-def report_text(lines: Iterable[str]) -> str:
-    """The report's *lines* as printed text, each one through `spell_unsafe`."""
-    return "".join(f"{spell_unsafe(line)}\n" for line in lines)
 
 
 def _note(markers: Sequence[QueryMarker], links_ignored: Sequence[str]) -> str:
@@ -89,31 +75,6 @@ def _note(markers: Sequence[QueryMarker], links_ignored: Sequence[str]) -> str:
     if links_ignored:
         parts.append(f"{_LINKS_IGNORED}: {', '.join(links_ignored)}")
     return "; ".join(parts)
-
-
-def table(
-    headers: Sequence[str], rows: Sequence[Sequence[str]], notes: Sequence[str]
-) -> list[str]:
-    """Numbered rows under *headers*, columns padded, each row's note at its end.
-
-    The first column is the row number, right-aligned; the last is not padded, so no
-    line ends in spaces.
-    """
-    numbered = [[str(i), *map(spell_unsafe, row)] for i, row in enumerate(rows, 1)]
-    cells = [list(headers), *numbered]
-    widths = [max(len(row[col]) for row in cells) for col in range(len(headers))]
-    widths[0] = max(widths[0], _NUMBER_WIDTH)
-    lines = []
-    for row, note in zip(cells, ["", *map(spell_unsafe, notes)], strict=True):
-        padded = [row[0].rjust(widths[0])]
-        padded += [cell.ljust(width) for cell, width in zip(row[1:-1], widths[1:-1])]
-        lines.append(_GAP.join([*padded, row[-1], note]).rstrip())
-    return lines
-
-
-def counts_line(*pairs: tuple[str, int | str]) -> str:
-    """The closing counts line, one name and value per pair."""
-    return DOT.join(f"{name} {value}" for name, value in pairs)
 
 
 # --- The run -------------------------------------------------------------------------
@@ -195,17 +156,6 @@ def _optional_lines(
     ]
     lines = [*providers, ("silence check", silence)]
     return [f"{name}: {label}" for name, label in lines if label is not None]
-
-
-def command_prefix(display: str, given: str | None) -> str:
-    """The words a printed command starts with, quoted for a shell.
-
-    Run alone (*given* None), the tool's *display* name is one word whatever it holds.
-    Given, it is the lyricsmith dispatcher's ``<dispatcher> album``, which the dispatcher
-    builds from words it controls, so splitting it on its spaces is exact.
-    """
-    words = (display,) if given is None else tuple(given.split(" "))
-    return shlex.join(words)
 
 
 def _backup_footer(report: RunReport, album: Path, command: str) -> str:
@@ -382,6 +332,8 @@ def format_undo(report: UndoReport, *, album: Path, prog: str) -> str:
         ("undone", statuses.count(UndoStatus.UNDONE)),
         ("already undone", statuses.count(UndoStatus.ALREADY_UNDONE)),
         ("errors", statuses.count(UndoStatus.ERROR)),
+        # Last, so a reader matching the first three counts reads them as before.
+        ("unchanged", statuses.count(UndoStatus.UNCHANGED)),
     )
     lines = [
         *header_lines(prog, f"undo {report.run_id}", track_count(len(rows)), album),

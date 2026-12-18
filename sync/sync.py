@@ -90,8 +90,9 @@ Prerequisites:
 Output:
   <track>.lrc beside each timed track, headed by a [re:] line naming the versions and
   the line [by:machine timed]. With --embed, lyricsmith album --offline then runs on
-  each album that gained one, embedding into its MP3s only: another format's .lrc
-  stays a sidecar. Without --embed, the summary prints that command.
+  each album that gained one, embedding into its MP3, FLAC, M4A, OGG, and OPUS files
+  only: another format's .lrc stays a sidecar. Without --embed, the summary prints
+  that command.
   --mode hear writes no .lrc: it hears each selected track's text and logs the
   verdict, sung, not sung or little heard, in --hearing-log, one file a track and
   whisper model; a text not sung is also kept in --heard-dir and listed on
@@ -151,6 +152,23 @@ def build_parser(
         # it does. Each reader that keeps the value makes it a bool first.
         default=None,
         help="then run lyricsmith album --offline on each album that gained a .lrc [run]",
+    )
+    parser.add_argument(
+        "--progress-lines",
+        action="store_true",
+        default=None,
+        help="also print 'track <n> of <total>' to stdout, flushed at once, after "
+        "each finished track's rows, before the footer; for a program reading stdout "
+        "through a pipe. A dry run prints none [run]",
+    )
+    parser.add_argument(
+        "--record",
+        action="store_true",
+        default=None,
+        help="also keep the run's own per-track record in the folder's "
+        ".lyricsmith/sync/<run id>/record.json and name it first on stdout as "
+        "'record: <folder>/'; for the Dock app's pane. A dry run, and a run with "
+        "no track to time, keep none [run]",
     )
     parser.add_argument(
         "--overwrite",
@@ -283,6 +301,8 @@ def resolve_options(namespace: argparse.Namespace) -> Options:
         by_hand_list=None if by_hand is None else by_hand.absolute(),
         heard_dir=None if heard is None else heard.absolute(),
         whisper_model=namespace.whisper_model,
+        progress_lines=bool(namespace.progress_lines),
+        record=bool(namespace.record),
     )
 
 

@@ -24,6 +24,11 @@ The run also needs `whisper-cli` and the transcribe tool's two models, for the s
 The clip holds too few words for that check to judge, so it is timed as before and its row
 says so.
 
+With `--record` added to the run, its first line, `record: .lyricsmith/sync/<run id>/`,
+names its own per-track record (`sync.md`, *The run's record*):
+`cat "$OUT"/.lyricsmith/sync/*/record.json` shows `jfk.wav` with the outcome `timed`.
+Without the option, as above, no record is kept and no such line printed.
+
 The `.lrc`'s `[re:]` line names the tool's, demucs's and torchaudio's versions, so the `diff`
 reports that line whenever an installed version differs. A stamp may also move by a few
 milliseconds across machines.

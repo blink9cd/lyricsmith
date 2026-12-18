@@ -175,12 +175,12 @@ album undo <run-id-1>: 6 tracks under Sample Album
 
  #  track                     undo
  1  01 The Keeper Counts.mp3  undone
- 2  02 Orchard Wall.mp3       undone
- 3  03 The Mill Bell.mp3      undone
- 4  04 The Long Bit.mp3       undone
+ 2  02 Orchard Wall.mp3       unchanged
+ 3  03 The Mill Bell.mp3      unchanged
+ 4  04 The Long Bit.mp3       unchanged
  5  05 The Short Bit.mp3      undone
  6  06 The Quiet Reel.mp3     undone
-undone 6 · already undone 0 · errors 0
+undone 3 · already undone 0 · errors 0 · unchanged 3
 """
 
 UNDO_UNTIMED = """\
@@ -189,7 +189,7 @@ album undo <run-id-2>: 2 tracks under Untimed Album
  #  track                 undo
  1  02 Orchard Wall.mp3   undone
  2  03 The Mill Bell.mp3  undone
-undone 2 · already undone 0 · errors 0
+undone 2 · already undone 0 · errors 0 · unchanged 0
 """
 
 

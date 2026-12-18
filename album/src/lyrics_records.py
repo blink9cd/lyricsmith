@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
+import lyrics_located  # noqa: F401 - puts the shared libraries on sys.path
+from ak_prune import RunState as RunState
 from lyrics_model import (
     FrameKind,
     LyricsKind,
@@ -31,6 +33,7 @@ from lyrics_provider_states import BandcampState, CoolingState, SilenceCheck
 from lyrics_cap import MAX_LYRICS_CHARS as MAX_LYRICS_CHARS
 from lyrics_run_folders import MANIFEST_NAME as MANIFEST_NAME
 from lyrics_run_folders import RUN_FOLDER_NAME as RUN_FOLDER_NAME
+from lyrics_run_folders import TRACK_SUFFIXES as TRACK_SUFFIXES
 from lyrics_run_folders import run_folder as run_folder
 
 # A refusal's record lives with its class and facts; re-exported, so readers keep this name.
@@ -51,6 +54,14 @@ def is_mp3_name(name: str) -> bool:
     not an MP3.
     """
     return PurePosixPath(name).suffix.casefold() == MP3_SUFFIX
+
+
+def is_track_name(name: str) -> bool:
+    """True when *name* ends in a supported audio suffix (`TRACK_SUFFIXES`), any case.
+
+    A name that is the suffix alone, as ``CD1/.flac``, is a hidden file, not a track.
+    """
+    return PurePosixPath(name).suffix.casefold() in TRACK_SUFFIXES
 
 
 # --- Genius key --------------------------------------------------------------------
@@ -301,7 +312,8 @@ class TrackOutcome:
     #: The album-relative path of the track a fix took the written text from, or
     #: `PASTED_BY_HAND` for a text ``--mode paste`` wrote.
     origin: str | None = None
-    #: Why a fix kept a wrong text it would have removed: the album looks spoken
+    #: Why a fix kept a wrong text it would have removed: another source agrees
+    #: with it, the fix holds it for Genius, or the album looks spoken
     #: (`lyrics_spoken`), so its transcripts are speech no text is sung in.
     withheld: str | None = None
 
@@ -389,14 +401,6 @@ class ManifestTrack:
     displaced: tuple[str, ...] = ()
 
 
-class RunState(StrEnum):
-    """Where a run stands; each change is an atomic replace of the manifest."""
-
-    BACKED_UP = "backed_up"
-    COMPLETE = "complete"
-    UNDONE = "undone"
-
-
 class GeniusState(StrEnum):
     """Whether the run had a Genius key; the manifest never holds the key itself."""
 
@@ -443,9 +447,13 @@ class Manifest:
 class UndoStatus(StrEnum):
     """How undo ended for one track."""
 
+    #: Something of the track was put back: its frames, or a sidecar.
     UNDONE = "undone"
     ALREADY_UNDONE = "already undone"
     ERROR = "error"
+    #: The track already matched its backup, so nothing was written; still marked
+    #: undone in the record, as a track put back is.
+    UNCHANGED = "unchanged"
 
 
 @dataclass(frozen=True)

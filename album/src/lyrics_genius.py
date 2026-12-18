@@ -16,6 +16,11 @@ that name is (`lyrics_match.filename_readings`): the name whole or without its t
 number by the title and version rules alone, and an ``Artist - Title`` reading by the
 artist rule too.
 
+The library skips a search it sees refused (a ``requests`` ``HTTPError``) and tries
+the next, but the status hook below raises `HttpStatusError`, which it does not catch:
+so a challenge on any search still reaches `GeniusProvider`'s retry schedule, never
+reading as nothing found.
+
 The library sends through a ``requests`` session of its own, which reads every reply
 whole, follows any redirect, keeps every cookie, and names the library, the operating
 system and the Python release in its headers. So the client's session, the library's
@@ -23,12 +28,12 @@ private ``_session``, is replaced by a `GeniusSession`; a release that renames i
 loudly when the client is built. That session:
 
 - raises `HttpStatusError` on an error status, through the status hook from
-  `lyrics_providers`, where lyricsgenius would raise a bare ``AssertionError`` whose
-  only record of the status is its message text: a reworded message would silently
-  stop every retry. The hook also sees the lyrics page request, so a challenge answered
-  there with an error status is retried too, instead of reading as no lyrics. The
-  error names the refusing host (`genius_host`), the keyed API or the unkeyed site,
-  so a refusal records which was refused, and never the URL's path or query;
+  `lyrics_providers`, where lyricsgenius would raise ``requests``' ``HTTPError``, which
+  its search catches and skips (above): a challenge would then read as nothing found and
+  never be retried. The hook also sees the lyrics page request, so a challenge answered
+  there with an error status is retried too, instead of reading as no lyrics. The error
+  names the refusing host (`genius_host`), the keyed API or the unkeyed site, so a
+  refusal records which was refused, and never the URL's path or query;
 - reads each reply through `lyrics_http.capped_body` before the library reads it, so a
   reply over `lyrics_http.MAX_REPLY_BYTES`, counted as it inflates, is refused unread
   past the cap, with the same ``reply too large`` detail as every other provider's;
@@ -38,7 +43,9 @@ loudly when the client is built. That session:
 - never sends a login from a netrc file (`lyrics_http.block_netrc`), on a redirect
   either, while the key still goes as the library's own bearer header on each API
   request, dropped by ``requests`` on a redirect to another host, and the
-  environment's proxy settings still apply;
+  environment's proxy settings still apply. The library's search asks the keyed API
+  first, so the key goes on each lookup's first request; the unkeyed site's searches
+  it falls back to carry none;
 - sends ``requests``' default headers with the User-Agent the LRC providers send
   (`lyrics_http.user_agent`), never the library's own.
 
@@ -465,11 +472,11 @@ def build_genius_client(secret: Secret) -> GeniusClient:
     Its own retry is off, since `GeniusProvider` retries explicitly, and section
     headers are kept as part of the text. Its session is replaced by a
     `GeniusSession`, so its error statuses raise `HttpStatusError`, where the library
-    would raise a bare ``AssertionError`` for an API request and parse a lyrics page's
-    error body as text; its replies are capped, its redirects held to Genius, and it
-    keeps no cookie, sends no netrc login and names the tool, not the machine, in its
-    User-Agent. The key still goes only as the library sends it, as each API
-    request's own authorization header. Constructing it makes no request.
+    would raise ``requests``' ``HTTPError``, which its search skips; its replies are
+    capped, its redirects held to Genius, and it keeps no cookie, sends no netrc login
+    and names the tool, not the machine, in its User-Agent. The key still goes only as
+    the library sends it, as each API request's own authorization header. Constructing
+    it makes no request.
     """
     genius = lyricsgenius.Genius(
         secret.reveal(),

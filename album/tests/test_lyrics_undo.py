@@ -299,7 +299,7 @@ class PerTrackErrorTest(rb.UndoCase):
         manifest = self.back_up(v22)
         self.assertEqual(manifest.tracks[0].id3_version, (2, 2))
         report = self.undo()
-        self.assert_statuses(report, lr.UndoStatus.UNDONE)
+        self.assert_statuses(report, lr.UndoStatus.UNCHANGED)
         self.assertEqual(v22.read_bytes(), state)
         # An atomic replace gives the file a new inode; an untouched sidecar keeps its own.
         self.assertEqual(sidecar.stat().st_ino, inode)

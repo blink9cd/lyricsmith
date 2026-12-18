@@ -117,15 +117,26 @@ class StripTrack(Protocol):
 
 
 class RestoreFrames(Protocol):
-    """Replace a track's lyrics frames with *frames*, verbatim."""
+    """Replace a track's lyrics frames with *frames*.
+
+    MP3 tracks are restored verbatim from their recorded frames. Non-MP3 tracks
+    (FLAC, M4A, OGG, and OPUS) round-trip synced lyrics through `parse_lrc` on backup
+    and `format_lrc` on restore, which normalizes formatting (dropping LRC headers
+    such as ``[ar:]`` and ``[offset:]``, stripping enhanced inline word timestamps, and
+    expanding multi-timestamp lines).
+    """
 
     def __call__(
-        self, path: Path, frames: Sequence[FrameRecord], id3_version: tuple[int, int]
+        self,
+        path: Path,
+        frames: Sequence[FrameRecord],
+        id3_version: tuple[int, int] | None,
     ) -> None:
         """Save with *id3_version*; raise `ReadBackError` on a mismatch.
 
-        *id3_version* is a recorded version, never None: a track recorded without one
-        is restored through `StripLyrics` instead.
+        *id3_version* is required for MP3 tracks with backed-up frames (an MP3
+        recorded without one is restored through `StripLyrics` instead) and is `None`
+        for non-MP3 containers (FLAC, M4A, OGG, and OPUS).
         """
 
 

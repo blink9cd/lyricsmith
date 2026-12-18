@@ -161,8 +161,9 @@ Output:
   Fix-text visits only the albums holding a record in --heard-dir, each with the
   album tool's --mode fix-text, and reports as a run does, with an errors line for
   the tracks whose wrong text a fix kept, and a removal withheld line for those it
-  kept on an album that looks spoken or held for Genius (--hold-for-genius, which
-  also lists them); its done albums are its own in the ledger.
+  kept because another source agrees, held for Genius (--hold-for-genius, which
+  also lists those it held), or on an album that looks spoken; its done albums are
+  its own in the ledger.
   Silence needs ffmpeg on PATH. It measures every track of every album, whatever its
   lyrics, writing nothing in the library, and appends each album's silent and
   unmeasured tracks, judged, to a list under $XDG_STATE_HOME/lyricsmith/silence/ or

@@ -14,8 +14,8 @@ then runs in any layout the list describes: in a tree that keeps its shared libr
 a folder beside the project, the paths climb out to it; in the published repository, each
 library is a folder directly under the root, beside the tools.
 
-Every entry file (`lyricsmith.py`, each tool's `<tool>.py`, `album/samples`'s builder
-and sync's child process) begins the same way: it puts this folder first on `sys.path`,
+Every entry file (`lyricsmith.py`, each tool's `<tool>.py`, `album/samples`'s builder,
+sync's child process, and transcribe's vocal-separation child process) begins the same way: it puts this folder first on `sys.path`,
 from its own `__file__` at one fixed depth, moving it there when it is already on the
 path behind another folder, so no same-named module can stand in for this one, then
 imports this module and calls `add_shared_libraries()`, exiting 2 on a
@@ -30,7 +30,15 @@ import lyricsmith_project
 lyricsmith_project.add_shared_libraries(exit_on_failure=__name__ == "__main__")
 ```
 
-This folder holds only the module and its suite, so putting it first shadows nothing.
+This folder holds the manifest reader (`lyricsmith_project.py`), two shared helper modules
+under `src/` used across `sync` and `transcribe` (`src/lyricsmith_stems.py` and
+`src/lyricsmith_embed.py`), and its test suite (`test_lyricsmith_project.py` plus
+`tests/`). The manifest reader itself imports nothing outside the standard library.
+`src/lyricsmith_stems.py` holds the shared `ffmpeg` decode, htdemucs vocal separation
+(lazily importing PyTorch, torchaudio, demucs, numpy, and PyYAML), network refusal, WAV
+writing, and child resource-bound helpers. `src/lyricsmith_embed.py` holds the shared
+`album --offline` embedding step, unit grouping, changed-list union wiring, and
+embed-line formatting.
 `sweep.py` and `sync.py` also put their sibling tools' folders on the path, at the end,
 and call `confirm_from()` for each tool's entry module before importing it, so a planted
 `album.py` earlier on the path is refused rather than run.
@@ -77,7 +85,7 @@ and the `pyproject.toml`:
 
 An empty list is valid and adds nothing. With `exit_on_failure`, the error is printed on
 stderr after the script's name, each unprintable character spelled as its escape, and the
-process exits `2`, the code `lyricsmith.md` gives for it; without it, the error is raised.
+process exits `2`, the code the project's top-level README gives for it; without it, the error is raised.
 The dispatcher imports the tool it runs, so the tool raises; it catches the error and
 exits through `exit_with()` the same way.
 
@@ -113,9 +121,8 @@ library folders in a scratch folder: the version's fallbacks, each folder resolv
 relative to the file and not the working folder, a same-named folder above the project
 never found, every shape the key is refused in, nothing added when any entry fails,
 each folder added once, a same-named module earlier on the path or already imported from
-elsewhere refused before anything is imported, and the exit 2 an entry file takes. Its last case holds this project's own list equal, in order, to
-the folders its export vendors (`[tool.project_export].vendor`), deriving the repository
-root from the two lists rather than naming it; a tree without that table skips it. The
+elsewhere refused before anything is imported, and the exit 2 an entry file takes. When an optional vendor list is declared in pyproject.toml, its last case verifies that the
+shared-libraries list matches it in order; standalone copies skip that check. The
 dispatcher's suite, `test_lyricsmith.py`, runs every entry file's `--help`, and imports
 each private module that runs the locator itself, in a copy of the project whose list
 names each library in a folder below the copy's root, with a decoy of each library at

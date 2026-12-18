@@ -209,16 +209,18 @@ album undo 20261016T034745Z: 6 tracks under sample_album
 
  #  track                     undo
  1  01 The Keeper Counts.mp3  undone
- 2  02 Orchard Wall.mp3       undone
- 3  03 The Mill Bell.mp3      undone
- 4  04 The Long Bit.mp3       undone
+ 2  02 Orchard Wall.mp3       unchanged
+ 3  03 The Mill Bell.mp3      unchanged
+ 4  04 The Long Bit.mp3       unchanged
  5  05 The Short Bit.mp3      undone
  6  06 The Quiet Reel.mp3     undone
-undone 6 · already undone 0 · errors 0
+undone 3 · already undone 0 · errors 0 · unchanged 3
 ```
 
-Exit code `0`. No `displaced:` note appears: the run wrote no sidecar, so undo had none
-to set aside.
+Exit code `0`. Only the three tracks the run changed read `undone`; the second to fourth,
+which it found nothing for, were already as the backup found them, so undo wrote nothing to
+them and counts them `unchanged`. No `displaced:` note appears: the run wrote no sidecar, so
+undo had none to set aside.
 
 ## What you should see after the undo
 
@@ -289,17 +291,18 @@ album undo 20261016T034748Z: 6 tracks under sample_album
 
  #  track                     undo
  1  01 The Keeper Counts.mp3  undone
- 2  02 Orchard Wall.mp3       undone
- 3  03 The Mill Bell.mp3      undone
- 4  04 The Long Bit.mp3       undone
+ 2  02 Orchard Wall.mp3       unchanged
+ 3  03 The Mill Bell.mp3      unchanged
+ 4  04 The Long Bit.mp3       unchanged
  5  05 The Short Bit.mp3      undone
  6  06 The Quiet Reel.mp3     undone
-undone 6 · already undone 0 · errors 0
+undone 3 · already undone 0 · errors 0 · unchanged 3
 ```
 
 Exit code `0`. Undo takes the newest run, the strip, and puts the `.lrc` and both `.txt`
-files back from its backup, so the album is in its built state again and the hash listing above
-matches once more.
+files back from its backup. The strip had nothing to remove from the other three tracks,
+so they read `unchanged`. The album is in its built state again, and the hash listing
+above matches once more.
 
 ## 7. One track: strip it, plan it again, undo it
 
@@ -352,7 +355,7 @@ album undo 20261021T151338Z: 1 track under sample_album
 
  #  track                 undo
  1  05 The Short Bit.mp3  undone
-undone 1 · already undone 0 · errors 0
+undone 1 · already undone 0 · errors 0 · unchanged 0
 ```
 
 Exit code `0`. The `.txt` is back, and the hash listing above matches again.

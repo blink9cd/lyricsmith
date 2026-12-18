@@ -32,49 +32,29 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
 import sweep_located  # noqa: F401 - puts album and the libraries on sys.path
+import ak_accept
 import lyrics_exit
 import lyrics_wiring
 import sweep_lock
 import sweep_report
+from ak_accept import AlbumAcceptOutcome
+from ak_accept import refusal_reason as refusal_reason
 from lyrics_accept_mode import HINT, AcceptReport, accept_album, format_accept
-from lyrics_accept_records import UnsafeAcceptingError
-from lyrics_album import AcquireLock, LockHeldError, RunFolderLinkError
+from lyrics_album import AcquireLock
 from sweep_ledger import ledger_path
 from sweep_run import EXIT_ALBUM_ERRORS, EXIT_OK, EXIT_USAGE
 from lyrics_model import LyricsError
 from lyrics_prune import Delete
 from lyrics_stages import Stages
-from lyrics_summary import counts_line
 from stdio_utf8 import spell_unsafe
 from sweep_survey import is_linked, relinked_notice
-
-#: What the summary calls the albums a pass clears, or would clear.
-_CLEARED, _WOULD_CLEAR = "cleared", "would clear"
-#: Each error `accept_album` raises before its judgment, by the plain words the report
-#: and the summary give it, beside the judgment's own reasons. Checked in order, so a
-#: subclass comes before the class it refines; `_OTHER` is any error not listed.
-_RAISED_REASONS: tuple[tuple[type[Exception], str], ...] = (
-    (LockHeldError, "album locked"),
-    (RunFolderLinkError, "linked run folder"),
-    (UnsafeAcceptingError, "unsafe leftover"),
-    (OSError, "unreadable"),
-)
-_OTHER = "could not start"
-
-
-def refusal_reason(error: Exception) -> str:
-    """The plain reason an album is refused for, when *error* stopped its accept."""
-    return next(
-        (words for kind, words in _RAISED_REASONS if isinstance(error, kind)), _OTHER
-    )
 
 
 @dataclass(frozen=True)
@@ -98,64 +78,24 @@ def real_seams() -> AcceptSeams:
 
 
 @dataclass
-class AcceptTally:
+class AcceptTally(ak_accept.AcceptTally):
     """The walk's counts, album by album: the summary is made from these alone."""
-
-    apply: bool
-    albums: int = 0
-    cleared: int = 0
-    at_risk: int = 0
-    no_run: int = 0
-    skipped: int = 0
-    errors: int = 0
-    refused: Counter[str] = field(default_factory=Counter)
-    refused_albums: int = 0
 
     def add_report(self, report: AcceptReport) -> None:
         """Count one album's report."""
-        self.albums += 1
-        if not report.found:
-            self.no_run += 1
-        elif report.refused:
-            self.add_refusal({str(r.kind) for r in report.refusals}, counted=False)
-        else:
-            self.errors += bool(report.errors)
-            self.cleared += not report.errors
-            # Albums, not tracks: each album's own report counts its tracks. A failed
-            # album counts too, since its at-risk tracks are still at risk.
-            self.at_risk += bool(report.tracks_at_risk)
-
-    def add_refusal(self, reasons: set[str], *, counted: bool = True) -> None:
-        """Count one refused album, once under each distinct reason in *reasons*."""
-        self.albums += counted
-        self.refused_albums += 1
-        self.refused.update(reasons)
-
-    @property
-    def failed(self) -> bool:
-        """Whether an album was refused, or its removal or records failed."""
-        return bool(self.refused_albums or self.errors)
+        self.add_outcome(
+            AlbumAcceptOutcome(
+                found=report.found,
+                refusals=frozenset(str(r.kind) for r in report.refusals),
+                errors=report.errors,
+                at_risk=report.tracks_at_risk,
+            )
+        )
 
 
 def format_summary(tally: AcceptTally) -> str:
     """The closing summary: the counts, the refusals by reason, and any hint."""
-    lines = [
-        counts_line(
-            ("albums", tally.albums),
-            (_CLEARED if tally.apply else _WOULD_CLEAR, tally.cleared),
-            ("refused", tally.refused_albums),
-            ("holding at-risk tracks", tally.at_risk),
-            ("no run", tally.no_run),
-            ("skipped", tally.skipped),
-            ("errors", tally.errors),
-        )
-    ]
-    if tally.refused:
-        reasons = counts_line(*sorted(tally.refused.items()))
-        lines.append(f"refused by reason: {reasons}")
-    if not tally.apply:
-        lines.append(HINT)
-    return "".join(f"{line}\n" for line in lines)
+    return ak_accept.format_summary(tally, hint=HINT)
 
 
 @dataclass(frozen=True)

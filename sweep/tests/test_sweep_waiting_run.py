@@ -81,6 +81,7 @@ class WaitingCase(sf.SweepCase):
             progress=self.notes.append,
             entry=self.tmp / "album.py",
             holds=self.holds,
+            clock=lambda: 0.0,
         )
         options = replace(
             sf.OPTIONS, limit=limit, offline=offline, skip=skip, stop_after=stop_after
@@ -113,7 +114,7 @@ class PassedOverTest(WaitingCase):
             report.passed_over, (sw.PassedOver("Artist/A2", ((_TEKSTOWO, _COOL),)),)
         )
         self.assertEqual(len(self.lines_of("A2")), 1)
-        self.assertIn("[2/5] Artist/A2", self.notes)
+        self.assertIn("[2/5] Artist/A2 · 0s elapsed", self.notes)
         self.assertIn(
             "Artist/A2: passed over, waits on: Tekstowo (cool-down)", self.notes
         )

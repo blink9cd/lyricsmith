@@ -22,6 +22,8 @@ TIMESTAMP_LINE = re.compile(r"^\[\d{1,3}:\d{2}(?:\.\d{1,3})?\]")
 
 LRC_SUFFIX = ".lrc"
 TXT_SUFFIX = ".txt"
+#: Suffixes belonging to this tool's own sidecar outputs, never treated as audio.
+SIDECAR_SUFFIXES: Final = frozenset({LRC_SUFFIX, TXT_SUFFIX})
 
 #: The program named in the [re:] line.
 TOOL_LABEL: Final = "lyricsmith transcribe"
@@ -31,6 +33,8 @@ TEMP_PREFIX: Final = ".lyricsmith-"
 #: whisper-cli -of <workdir>/out writes out.lrc and out.txt.
 ENGINE_STEM = "out"
 
+#: Default word-count floor under --vocals: fewer words write nothing.
+DEFAULT_MIN_WORDS: Final = 10
 EXIT_OK, EXIT_FILE_FAILED, EXIT_SETUP = 0, 1, 2
 
 
@@ -57,6 +61,7 @@ class Outcome(enum.Enum):
     FAILED = "failed"
     # Last, so the count line's earlier words keep their places.
     LINKED = "skipped (linked)"
+    UNDER_FLOOR = "under the floor"
 
 
 @dataclass(frozen=True)
@@ -99,6 +104,16 @@ class Options:
     whisper_cli: Path | None  # None: find it on PATH
     #: The pinned whisper model whose run's files fetch-models fetches.
     whisper_model: str
+    #: Separate vocals with the bounded child before running whisper-cli.
+    vocals: bool = False
+    #: File listing one absolute audio path per line, when given.
+    tracks_from: Path | None = None
+    #: Minimum words required to write a transcript under --vocals.
+    min_words: int = DEFAULT_MIN_WORDS
+    #: Run album --offline on each folder that gained or changed a transcript.
+    embed: bool = False
+    #: Write the absolute paths of embedded tracks here; requires --embed.
+    changed_list: Path | None = None
 
 
 @dataclass(frozen=True)

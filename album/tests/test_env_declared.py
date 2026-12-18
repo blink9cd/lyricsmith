@@ -9,7 +9,9 @@ reverse: an online sweep replaying an offline PASS never runs the live tests at 
 So this test fails on a read nothing declares, or one whose name it cannot resolve, which
 stops a new switch landing without its declaration, and on a declaration nothing reads,
 which stops a renamed switch leaving a stale name behind. It sits under album only because
-a test must live under one tool; it scans the whole project, sweep and transcribe too.
+a test must live under one tool; it scans the whole project, sweep and transcribe too, but
+not a shared library an export vendors under the project's root, whose switches are its
+own.
 
 One narrow class is held apart: a credential. Folding a token's value into a persisted
 cache key would write a secret's fingerprint to disk, and a credential never changes which
@@ -56,22 +58,6 @@ _MAPPINGS = frozenset({"os.environ", "environ"})
 # A switch the scan must find, so a scanner that silently stopped matching cannot pass
 # by finding nothing on either side.
 _KNOWN_SWITCH = "LYRICSMITH_OFFLINE"
-# The vendored shared libraries, skipped by the scan below. Their environment use is
-# test-fixture plumbing (a pid-file path a test exports for one child and reads back),
-# not a switch that changes which tests run, so declaring it would say something untrue.
-# Excluded by name rather than by listing the tool folders, so a tool folder added later
-# is scanned by default, which is the safe direction.
-_VENDORED = frozenset(
-    {
-        "stdio_utf8",
-        "help_formatter",
-        "run_lock",
-        "bounded_run",
-        "library_walk",
-        "live_pid_guard",
-        "html_page",
-    }
-)
 # Credentials the project reads but must never declare, each with its reason. A mapping,
 # not a list, so an entry cannot be added without saying why.
 _CREDENTIAL_READS: dict[str, str] = {
@@ -117,7 +103,7 @@ _ISOLATION_READS: dict[str, str] = {
     "PATH": (
         "read by transcribe's isolation test to confirm its base class pointed PATH at "
         "the scratch folder's fake whisper-cli; the value is the test's own, and "
-        "gate_cache.md rejects declaring PATH"
+        "PATH must not be declared in [tool.gate_cache] env"
     ),
 }
 
@@ -191,19 +177,43 @@ def _is_test_file(relative: Path) -> bool:
     return relative.name.startswith("test_") or "tests" in relative.parts[:-1]
 
 
-def _project_reads(*, tests: bool = True) -> tuple[set[str], list[str]]:
-    """Every environment read in this project's Python, caches skipped, as above.
+def _vendored_folders(root: Path) -> frozenset[str]:
+    """The top folder under *root* of each shared library its pyproject.toml names there.
+
+    An export vendors each library in a folder directly under its root, where this scan
+    would read the library's own switches as the project's; each is its own suite's
+    business, not this project's cache key. In this tree every library lies outside the
+    project, so none is named.
+    """
+    text = (root / "pyproject.toml").read_text(encoding="utf-8")
+    entries = tomllib.loads(text)["tool"]["lyricsmith"]["shared_libraries"]
+    base = root.resolve()
+    folders = [(base / entry).resolve() for entry in entries]
+    return frozenset(
+        folder.relative_to(base).parts[0]
+        for folder in folders
+        if folder.is_relative_to(base)
+    )
+
+
+def _project_reads(
+    root: Path = _PROJECT_ROOT, *, tests: bool = True
+) -> tuple[set[str], list[str]]:
+    """Every environment read in the Python of the project at *root*, caches skipped.
 
     With *tests* False, test files are left out, which is how an exemption is shown to
     be held up by a read the shipped code makes rather than by a test of it.
     """
     names: set[str] = set()
     unresolved: list[str] = []
-    for path in sorted(_PROJECT_ROOT.rglob("*.py")):
-        relative = path.relative_to(_PROJECT_ROOT)
-        if relative.parts[0] in _VENDORED or any(
+    vendored = _vendored_folders(root)
+    for path in sorted(root.rglob("*.py")):
+        relative = path.relative_to(root)
+        if any(
             part.startswith(".") or part == "__pycache__" for part in relative.parts
         ):
+            continue
+        if relative.parts[0] in vendored:
             continue
         if not tests and _is_test_file(relative):
             continue
@@ -254,6 +264,18 @@ class TestEnvDeclared(fixtures.IsolatedCase):
         for relative, expected in cases.items():
             with self.subTest(relative=relative):
                 self.assertIs(_is_test_file(Path(relative)), expected)
+
+    def test_a_library_vendored_inside_the_project_is_not_scanned(self) -> None:
+        """An export vendors each shared library under its root; its reads are its own."""
+        root = self.tmp / "export"
+        (root / "tool").mkdir(parents=True)
+        (root / "lib").mkdir()
+        (root / "pyproject.toml").write_bytes(
+            b'[tool.lyricsmith]\nshared_libraries = ["lib", "../outside"]\n'
+        )
+        (root / "tool" / "tool.py").write_bytes(b'os.environ.get("TOOL_SWITCH")\n')
+        (root / "lib" / "lib.py").write_bytes(b'os.environ.get("LIB_SWITCH")\n')
+        self.assertEqual(_project_reads(root), ({"TOOL_SWITCH"}, []))
 
     def test_every_environment_read_is_declared_and_nothing_else(self) -> None:
         read, unresolved = _project_reads()

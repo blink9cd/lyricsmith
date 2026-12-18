@@ -12,7 +12,7 @@ import transcribe
 from tests._isolation import IsolatedCase
 
 #: Every on/off option transcribe takes, by its parsed name.
-FLAGS = ("overwrite", "dry_run")
+FLAGS = ("overwrite", "dry_run", "vocals", "embed")
 
 
 class FlagDefaultTest(IsolatedCase):

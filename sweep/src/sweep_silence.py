@@ -27,6 +27,9 @@ while the page is written ends the run as interrupted: the page is named as not
 written, and the summary and the command that resumes, and so writes it, are printed.
 
 Progress and notices go to stderr, the summary to stdout, as the sweep's other modes.
+Each album's ``[i/N] <album>`` line carries `ak_progress`'s elapsed time and, after a
+few albums measured, an estimate of the time left; an album skipped as unreadable is
+not counted as measured, and albums a resumed list marks done are not in ``N``.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ import argparse
 import os
 import shlex
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -47,6 +51,7 @@ import lyrics_files
 import lyrics_silence
 import sweep_report
 import sweep_run
+from ak_progress import SweepTimer
 from lyrics_state import STATE_FILE_MODE, make_state_folder
 from stdio_utf8 import ENCODING, spell_unsafe
 from sweep_silence_album import AlbumMeasure, album_name, measure_album
@@ -86,11 +91,13 @@ _JUDGED = (Verdict.LIKELY_MEANT, Verdict.RIPPING_MISTAKE, Verdict.UNSURE)
 class SilenceSeams:
     """What the pass measures with: ffmpeg's lookup, and `measure_level`'s process seam.
 
-    The defaults are the real ones; a test passes a lookup and a fake ffmpeg.
+    The defaults are the real ones; a test passes a lookup, a fake ffmpeg, and a
+    *clock*, the monotonic one timing each album line's elapsed and time-left suffix.
     """
 
     find_ffmpeg: Callable[[], str | None] = lyrics_silence.find_ffmpeg
     run: lyrics_silence.Runner | None = None
+    clock: Callable[[], float] = time.monotonic
 
 
 class Wired(Protocol):
@@ -256,8 +263,9 @@ def _measure_albums(
 ) -> None:
     """Measure each album of *plan*, writing its block, counting into *tally*."""
     total = len(plan.albums)
+    timer = SweepTimer(seams.clock)
     for number, (album, name) in enumerate(plan.albums, start=1):
-        notice(f"[{number}/{total}] {name}")
+        notice(f"[{number}/{total}] {name}{timer.suffix(total - number + 1)}")
         try:
             measured = measure_album(album, name, ffmpeg, run=seams.run)
         except OSError as error:
@@ -271,6 +279,7 @@ def _measure_albums(
         out.write(album_block(measured.rows, name))
         out.flush()
         tally.add(measured)
+        timer.count_visit()
 
 
 def albums_left(tally: SilenceTally, plan: SilencePlan) -> int:

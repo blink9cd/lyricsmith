@@ -62,7 +62,7 @@ class OrderAndPaceTest(sf.SweepCase):
 
     def test_progress_names_each_album_as_it_starts(self) -> None:
         self._sweep(limit=1)
-        self.assertIn("[1/5] Artist/A1", self.notes)
+        self.assertIn("[1/5] Artist/A1 · 0s elapsed", self.notes)
 
 
 class LedgerTest(sf.SweepCase):

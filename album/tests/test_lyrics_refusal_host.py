@@ -1,7 +1,8 @@
 """Which Genius request a refusal came from: its host, kept and named in the summary.
 
-Genius's lookup asks two hosts: ``api.genius.com``, the one request that carries the
-key, and ``genius.com``, the unkeyed site (the searches and the lyrics page). A refusal
+Genius's lookup asks two hosts: ``api.genius.com``, the keyed API (the first search and
+a song lookup, the requests that carry the key), and ``genius.com``, the unkeyed site (the
+public searches the lookup falls back to, and the lyrics page). A refusal
 keeps the refusing reply's host, a hostname alone and only a Genius one, so the logs
 say whether the key or the site was refused. The manifest keeps it, an entry written
 before it reads as none, and the summary's ``refusals:`` line names the request. The
@@ -118,8 +119,9 @@ class GeniusHostTest(fixtures.IsolatedCase):
         with http_fakes.transport(http_fakes.always(403)):
             with self.assertRaises(lg.GeniusChallengeError) as raised:
                 provider(QUERY)
-        # The library's search goes to the unkeyed site first.
-        self.assertEqual(raised.exception.facts.host, SITE)
+        # The library's search asks the keyed API first, and the status hook raises
+        # there, before any fallback to the unkeyed site.
+        self.assertEqual(raised.exception.facts.host, API)
 
     def test_a_challenge_error_names_no_host_unless_given(self) -> None:
         self.assertIsNone(lg.GeniusChallengeError(403, 3).facts.host)

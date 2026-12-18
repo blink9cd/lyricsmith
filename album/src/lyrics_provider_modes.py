@@ -6,7 +6,9 @@ prints the plan. `discover`, the album and its tracks with each link skipped, is
 shared with a strip. A run and a compare each hand on only the steps of the
 providers --only-providers names, whatever table the wiring built (`lyrics_only`).
 The entry point passes its own notice writer, so this module owns no stream of its
-own: only the summary goes to stdout from here.
+own: only the summary goes to stdout from here, and with --progress-lines a run's
+one ``backup:`` line naming its record, printed before the first track, and its line
+per finished track before it.
 """
 
 from __future__ import annotations
@@ -232,6 +234,15 @@ def finish_run(
         return lyrics_exit.report_exit(report, prog, written, notice)
 
 
+def _stdout_line(text: str) -> None:
+    """One line on stdout, flushed at once.
+
+    To a pipe stdout is block-buffered, so an unflushed line would reach its reader
+    only as the run ends.
+    """
+    print(text, file=sys.stdout, flush=True)
+
+
 def run_mode(
     args: argparse.Namespace, wiring: Wiring, prog: str, notice: Notice
 ) -> int:
@@ -258,6 +269,7 @@ def run_mode(
             acquire_lock=wiring.acquire_lock,
             started=wiring.now(),
             progress=notice,
+            progress_out=_stdout_line if args.progress_lines else None,
         ),
     )
     silence = lyrics_silence.check_label(ffmpeg)

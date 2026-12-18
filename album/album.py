@@ -1,8 +1,10 @@
 """lyricsmith album: find an album's lyrics, embed them, check them, and undo a run.
 
-The entry point of the tool folder. The end summary goes to stdout alone, progress and
-notices to stderr: `_notice` here writes every notice, handed to each mode, and each
-mode, here or in the module that holds it, prints its own summary. Importing it puts
+The entry point of the tool folder. The end summary goes to stdout, and with
+--progress-lines a run's one ``backup:`` line naming its record, printed before the first
+track, and its line per finished track before it; progress and notices go to
+stderr: `_notice` here writes every notice, handed to each mode, and each mode, here or
+in the module that holds it, prints its own summary. Importing it puts
 the folder's private modules, under ``src/``, on ``sys.path``, resolved from this
 file's own location, then the shared libraries the project's ``pyproject.toml`` names,
 through the manifest reader at the project root (``lyricsmith_project/``), so
@@ -39,10 +41,16 @@ import lyricsmith_project  # noqa: E402 - import follows the sys.path bootstrap 
 # Run as a script, a failure exits 2 naming it; imported, it raises.
 lyricsmith_project.add_shared_libraries(exit_on_failure=__name__ == "__main__")
 
+import album_kit  # noqa: E402, F401 - puts album_kit/src on sys.path for bare imports
+import lyrics_inflate  # noqa: E402 - import follows the sys.path bootstrap above
+
+lyrics_inflate.install()
+
 import lyrics_accept_mode  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_album  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_changed  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_exit  # noqa: E402 - import follows the sys.path bootstrap above
+import lyrics_expand_mode  # noqa: E402 - import follows the sys.path bootstrap above
 import help_formatter  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_fetch  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_fix_mode  # noqa: E402 - import follows the sys.path bootstrap above
@@ -78,6 +86,7 @@ from lyrics_options import (  # noqa: E402 - follows the bootstrap
     MODE_ACCEPT,
     MODE_CHECK,
     MODE_COMPARE,
+    MODE_EXPAND,
     MODE_FIX_TEXT,
     MODE_PASTE,
     MODE_PRUNE,
@@ -119,7 +128,7 @@ def _add_album_options(parser: argparse.ArgumentParser) -> None:
         "--album",
         required=True,
         type=Path,
-        help="The album folder; every MP3 under it is a track.",
+        help="The album folder; every supported audio file under it is a track.",
     )
     parser.add_argument(
         "--mode",
@@ -133,6 +142,7 @@ def _add_album_options(parser: argparse.ArgumentParser) -> None:
             MODE_ACCEPT,
             MODE_FIX_TEXT,
             MODE_PASTE,
+            MODE_EXPAND,
         ),
         default=MODE_RUN,
         help="run: back up, fetch, embed and check. check: re-check a run's tracks. "
@@ -146,7 +156,9 @@ def _add_album_options(parser: argparse.ArgumentParser) -> None:
         "the album's other untimed texts tried before the providers' answers; with "
         "none, remove the wrong text, listed as wrong text removed. paste: write "
         "the --text-from text, copied from Genius in a browser, into the one "
-        "--track, only when its --heard-dir transcript sings it; asks no provider.",
+        "--track, only when its --heard-dir transcript sings it; asks no provider. "
+        "expand: write the --lrc-from text, sync's timing of the track's text with "
+        "the lines sung again copied in, into the one --track; asks no provider.",
     )
     parser.add_argument(
         "--apply",
@@ -163,9 +175,9 @@ def _add_album_options(parser: argparse.ArgumentParser) -> None:
         "--track",
         type=Path,
         default=None,
-        help="run, strip, check, undo, compare and fix-text: one MP3 under --album, "
+        help="run, strip, check, undo, compare and fix-text: one supported audio file under --album, "
         "relative to the "
-        "working directory; every track when omitted. Required by paste.",
+        "working directory; every track when omitted. Required by paste and expand.",
     )
     parser.add_argument(
         "--run-id",
@@ -176,8 +188,8 @@ def _add_album_options(parser: argparse.ArgumentParser) -> None:
         "--changed-list",
         type=Path,
         default=None,
-        help="run, strip, undo, fix-text and paste: write the absolute path of every "
-        "MP3 this "
+        help="run, strip, undo, fix-text, paste and expand: write the absolute path of every "
+        "track this "
         "saved to "
         "this file, one per line, for a library app or script that rereads those "
         "files' tags; refused with --dry-run; no list when omitted.",
@@ -197,6 +209,7 @@ def _add_album_options(parser: argparse.ArgumentParser) -> None:
         help="paste only, and required there: a UTF-8 file holding the text to "
         "paste, as copied from the track's Genius page; only read.",
     )
+    parser.add_argument("--lrc-from", type=Path, help=lyrics_expand_mode.LRC_FROM_HELP)
     parser.add_argument(
         "--hold-for-genius",
         type=Path,
@@ -217,9 +230,9 @@ def _add_run_options(parser: argparse.ArgumentParser) -> None:
         "--lang",
         type=iso_639_2,
         default=None,
-        help="run, compare, fix-text and paste only: the ISO 639-2 code whose frames rank "
+        help="run, compare, fix-text, paste and expand only: the ISO 639-2 code whose frames rank "
         "first among a track's own, the frames compare may judge included; a run, a "
-        "fix and a paste also write it into new lyrics frames; "
+        "fix, a paste and an expansion also write it into new lyrics frames; "
         f"{DEFAULT_LANG} when omitted.",
     )
     parser.add_argument(
@@ -242,7 +255,7 @@ def _add_run_options(parser: argparse.ArgumentParser) -> None:
         "--offline",
         action="store_true",
         default=None,
-        help="run only: no network; only sidecars beside the MP3s are used.",
+        help="run only: no network; only sidecars beside the tracks are used.",
     )
     parser.add_argument(
         "--no-genius",
@@ -321,6 +334,14 @@ def _add_run_options(parser: argparse.ArgumentParser) -> None:
         "than any song), as though it held none; a plausible answer replaces them, "
         "and a track with none has them removed, backed up for undo. Combines with "
         "--refetch-untimed; refused with --fresh and --offline.",
+    )
+    parser.add_argument(
+        "--progress-lines",
+        action="store_true",
+        default=None,
+        help="run only: also print 'track <n> of <total>' to stdout, flushed at "
+        "once, as each track's record is written, before the summary; for a "
+        "program reading stdout through a pipe. A dry run prints none.",
     )
 
 
@@ -424,6 +445,7 @@ _MODES: dict[str, Callable[[argparse.Namespace, Wiring, str], int]] = {
     MODE_ACCEPT: lyrics_accept_mode.accept_mode,
     MODE_FIX_TEXT: _fix_text_mode,
     MODE_PASTE: functools.partial(lyrics_paste_mode.paste_mode, notice=_notice),
+    MODE_EXPAND: functools.partial(lyrics_expand_mode.expand_mode, notice=_notice),
 }
 
 

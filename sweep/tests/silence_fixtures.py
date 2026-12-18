@@ -18,6 +18,7 @@ import contextlib
 import io
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -111,6 +112,8 @@ class SilenceCase(sf.IsolatedCase):
         super().setUp()
         self.ffmpeg = FakeFfmpeg()
         self.found = "ffmpeg"
+        # The pass's monotonic clock: still, unless a test replaces it.
+        self.clock: Callable[[], float] = lambda: 0.0
 
     def _find(self) -> str | None:
         """The ffmpeg this test's lookup finds, or None."""
@@ -119,7 +122,7 @@ class SilenceCase(sf.IsolatedCase):
     def main(self, *args: str, mode: str = "silence") -> Result:
         """Run `main` in *mode* with *args* and ``--library``; the code and the output."""
         argv = ["--mode", mode, *args, "--library", str(self.library)]
-        seams = sweep_silence.SilenceSeams(self._find, self.ffmpeg)
+        seams = sweep_silence.SilenceSeams(self._find, self.ffmpeg, self.clock)
         wiring = sweep.Wiring(
             sf.FakeAlbumTool(), sf.FakeSleep(), sf.fixed_now, silence=seams
         )

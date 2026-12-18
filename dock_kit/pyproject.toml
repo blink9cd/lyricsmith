@@ -1,0 +1,89 @@
+# dock_kit: the kit that runs a command-line tool from Finder. Each table below is restated
+# because the gate tools read only the NEAREST pyproject.toml, so the root's setting does
+# not reach here.
+
+[tool.ruff]
+# extend re-applies the root's pinned [tool.ruff.lint] at the ruff layer itself; declared
+# before target-version because ruff merges extend first.
+extend = "../pyproject.toml"
+target-version = "py312"
+
+[tool.mypy]
+# Held to the workspace's Python floor: mypy reads only this key for the version floor.
+python_version = "3.12"
+# Re-declared, not inherited: mypy resolves [tool.mypy] from the nearest pyproject.toml.
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+# The kit's own front folder, src/ and tests/, then each sibling library the kit imports
+# as a top-level module (stdio_utf8 and help_formatter for the CLI, and stdio_utf8 also
+# because bounded_run imports it), which mypy cannot find on its own.
+mypy_path = [
+  "$MYPY_CONFIG_FILE_DIR",
+  "$MYPY_CONFIG_FILE_DIR/src",
+  "$MYPY_CONFIG_FILE_DIR/tests",
+  "$MYPY_CONFIG_FILE_DIR/../run_lock",
+  "$MYPY_CONFIG_FILE_DIR/../bounded_run",
+  "$MYPY_CONFIG_FILE_DIR/../bounded_run/src",
+  "$MYPY_CONFIG_FILE_DIR/../atomic_write",
+  "$MYPY_CONFIG_FILE_DIR/../stdio_utf8",
+  "$MYPY_CONFIG_FILE_DIR/../help_formatter",
+  # The two app modes import signed_app (lazily), and their suites its test fixtures;
+  # these are signed_app and every library its modules import.
+  "$MYPY_CONFIG_FILE_DIR/../signed_app",
+  "$MYPY_CONFIG_FILE_DIR/../signed_app/src",
+  "$MYPY_CONFIG_FILE_DIR/../signed_app/tests",
+  "$MYPY_CONFIG_FILE_DIR/../swift_gate/src",
+  "$MYPY_CONFIG_FILE_DIR/../launchd_agent",
+  "$MYPY_CONFIG_FILE_DIR/../launchd_agent/src",
+  "$MYPY_CONFIG_FILE_DIR/../os_schedule_gen",
+  "$MYPY_CONFIG_FILE_DIR/../os_schedule_gen/src",
+  "$MYPY_CONFIG_FILE_DIR/../inkscape_locate",
+]
+
+[tool.dep_audit]
+# Re-declared, not inherited: the same pinning-only inner loop as the root.
+offline = "skip"
+
+[tool.gate_tree]
+# This root carries no unit marker of its own, so without `include` a tree sweep would
+# never gate its manifest or docs. The nearest-pyproject walk stops here, hence the
+# re-declaration.
+include = ["."]
+
+[tool.stdio_policy]
+# Re-declared so a folder-scoped lint run applies the stdio policy here. The whole folder, so a
+# module added later is governed by default where a list would leave it out silently.
+paths = ["."]
+
+[tool.pyproject_shadow]
+# ruff.lint.select is re-applied by [tool.ruff].extend above, but pyproject_shadow's guard
+# is presence-only, so it cannot see through extend; re-declaring the list would be a
+# second copy that drifts from the root's.
+allow_shadow = ["ruff.lint.select"]
+
+[tool.cli_doc_consistency]
+# Restated because the tool reads only the nearest pyproject: the workspace's two opt-ins.
+run_help = true
+check_positionals = true
+
+[tool.claim_check.ignore_paths]
+# The state folder's queue folders, named by their place in it: they live under each
+# tool's own state folder in the home's Library, never in this tree. Kept here so
+# standalone path checks do not flag these runtime-only bare-directory names.
+"dock_kit.md" = ["pending/", "running/", "rejected/"]
+"dock_kit_drainer.md" = ["pending/", "running/"]
+
+[tool.swift_gate]
+# Restated, not inherited: swift_gate reads the NEAREST pyproject only. The one macOS
+# deployment floor every package declares; the Dock app's package is app/.
+macos_floor = "14"
+# The Dock app's real-host layer (views, delegate, runner, file watch, notifications) and
+# its executable. They hold no logic a test could reach, which lives in DockCore at 100%,
+# so they stay out of the region-coverage bar; DockLiveTests proves their process and file
+# boundaries instead. Relative to this file.
+exclude = ["app/Sources/DockLive", "app/Sources/dock-kit-app"]
+
+[tool.swift_lint]
+# Restated for the same reason: the nearest pyproject wins. The workspace's shared SwiftLint
+# rule set, relative to this file.
+swiftlint_config = "../swift_lint/templates/swiftlint_defaults.yml"

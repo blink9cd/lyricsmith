@@ -20,3 +20,5 @@ sys.path[:] = [_READER_DIR, *(entry for entry in sys.path if entry != _READER_DI
 import lyricsmith_project  # noqa: E402 - import follows the sys.path bootstrap above
 
 lyricsmith_project.add_shared_libraries()
+
+import album_kit  # noqa: E402, F401 - puts album_kit/src on sys.path for bare imports

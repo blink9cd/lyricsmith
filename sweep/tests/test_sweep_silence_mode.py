@@ -102,7 +102,21 @@ class MeasureTest(sfx.SilenceCase):
             ("Artist A/Gaps", "Artist B/Mistake", "Artist C/Spacers", "Artist D/Loud"),
             start=1,
         ):
-            self.assertIn(f"[{number}/4] {name}\n", result.stderr)
+            self.assertIn(f"[{number}/4] {name} · 0s elapsed", result.stderr)
+
+    def test_each_album_line_carries_elapsed_then_an_estimate(self) -> None:
+        reads = iter((0.0, 0.0, 60.0, 120.0, 180.0))
+        self.clock = lambda: next(reads)
+        result = self.main()
+        self.assertEqual(
+            [line for line in result.stderr.splitlines() if line.startswith("[")],
+            [
+                "[1/4] Artist A/Gaps · 0s elapsed",
+                "[2/4] Artist B/Mistake · 1m elapsed",
+                "[3/4] Artist C/Spacers · 2m elapsed",
+                "[4/4] Artist D/Loud · 3m elapsed · about 1m left",
+            ],
+        )
 
     def test_a_limit_measures_the_first_albums_and_prints_the_resume(self) -> None:
         result = self.main("--limit", "2")

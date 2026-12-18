@@ -26,6 +26,8 @@ over: not run, no ledger line, no ``--limit`` place, no pause owed and no change
 stop rule's run; the report names it apart. The holds are read fresh for each owed
 album, before the pause owed ahead of it, so a cool-down that ends during that pause
 still passes the album over, and the next sweep visits it.
+Each album's ``[i/N] <album>`` line carries `ak_progress`'s elapsed time and, after a
+few visits, an estimate of the time left, averaged over the albums actually visited.
 Every `sweep_totals.PROGRESS_EVERY_ALBUMS` albums visited, a progress line says how
 many were visited, done and owed, and the refusals so far.
 
@@ -48,10 +50,12 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
 
 import sweep_located  # noqa: F401 - puts album and the libraries on sys.path
+from ak_sweep_run import LEDGER_ERRORS as LEDGER_ERRORS
+from ak_sweep_run import StopReason as StopReason
+from ak_progress import SweepTimer
 from sweep_ledger import DEFAULT_LANG as DEFAULT_LANG  # re-exported for the suites
 from sweep_ledger import (
     LedgerRecord,
@@ -64,7 +68,7 @@ from sweep_ledger import (
     read_records,
 )
 from sweep_earlier import LedgerPlan, plan_ledger
-from lyrics_model import ReadBackError, Source
+from lyrics_model import Source
 from sweep_challenged import last_notices
 from sweep_fix_text import unchanged_done
 from sweep_ctrl_c import finished_despite_ctrl_c
@@ -95,21 +99,6 @@ OwedMap = dict[str, tuple[Source, ...]]
 
 #: The outcomes of an album that finished cleanly, given exit 0: done, or run offline.
 _CLEAN = frozenset({Outcome.DONE, Outcome.OFFLINE})
-
-
-class StopReason(StrEnum):
-    """Why a sweep stopped."""
-
-    FINISHED = "finished"
-    LIMIT = "limit"
-    REFUSALS = "refusals"
-    INTERRUPTED = "interrupted"
-    LEDGER = "ledger"
-
-
-#: What reading or writing the ledger may raise: the file system's own errors, or a
-#: write that did not read back as written.
-LEDGER_ERRORS = (OSError, ReadBackError)
 
 
 @dataclass(frozen=True)
@@ -222,6 +211,7 @@ def _visit_all(
     streak = 0
     pause_owed = False
     check = HoldCheck(seams.holds, seams.progress)
+    timer = SweepTimer(seams.clock)
     for index, album in enumerate(pending):
         if options.limit is not None and len(visits) >= options.limit:
             return visits, dropped, StopReason.LIMIT
@@ -237,12 +227,12 @@ def _visit_all(
             if not waits:
                 _pause(options, seams, owed=pause_owed)
                 pause_owed = False
-                seams.progress(label)
+                seams.progress(label + timer.suffix(len(pending) - index))
                 linked = linked_now(library, album, seams.progress)
         except KeyboardInterrupt:
             return visits, dropped, StopReason.INTERRUPTED
         if waits:
-            seams.progress(label)
+            seams.progress(label + timer.suffix(len(pending) - index))
             seams.progress(passed_over_line(name, waits))
             passed.append(PassedOver(name, waits))
             continue
@@ -258,6 +248,7 @@ def _visit_all(
             return visits, dropped, StopReason.INTERRUPTED
         entry = visit.entry
         visits.append(visit)
+        timer.count_visit()
         pause_owed = True
         # Ctrl-C during the write finishes it, then stops: the album is never left
         # changed but unrecorded.

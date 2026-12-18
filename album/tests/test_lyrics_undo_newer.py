@@ -146,6 +146,18 @@ class UndoNewerEdgeTest(UndoNewerCase):
         warnings = [ln for ln in result.stderr.splitlines() if ln.startswith("warning")]
         self.assertEqual(warnings, [shared(SECOND, "01 A.mp3")])
 
+    def test_an_undo_that_restored_nothing_gives_no_warning(self) -> None:
+        # Nothing restored means nothing overwritten, so even a newer manifest that
+        # cannot be read gives no warning.
+        self.strip(self.paths[0])
+        self.strip(self.paths[0])
+        newer = lr.run_folder(self.album, SECOND) / lr.MANIFEST_NAME
+        newer.write_bytes(b"{")
+        track = lr.UndoTrackResult("01 A.mp3", lr.UndoStatus.UNCHANGED)
+        report = lr.UndoReport(FIRST, False, (track,))
+        self.overrides["undo"] = lambda *_args, **_kwargs: report
+        self.assertEqual(self.undo_first(), [])
+
     def test_a_newer_run_already_undone_gives_no_warning(self) -> None:
         self.strip(self.paths[0])
         self.providers = run_fakes.table(

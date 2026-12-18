@@ -76,6 +76,8 @@ mismatched one is exit `2`, naming `--mode fetch-models`.
 | `--extensions` | run, hear | `mp3` | comma-separated, matched case-insensitively; each must be one ffmpeg may open with an audio demuxer (below), so `lrc`, `txt` and any other name are refused |
 | `--embed` | run | off | after timing, run `lyricsmith album --offline` on each album that gained or changed a `.lrc` |
 | `--overwrite` | run | off | re-time a track whose `.lrc` this tool wrote |
+| `--progress-lines` | run | off | also print `track <n> of <total>` to stdout, flushed at once, after each finished track's rows; for a program reading stdout through a pipe, such as the Dock app. *Output and progress* below |
+| `--record` | run | off | also keep the run's own per-track record, `.lyricsmith/sync/<run id>/record.json` in the `--path` folder, and name it first on stdout as `record: <folder>/`; for the Dock app's pane. A dry run, and a run with no track to time, keep none. *The run's record* below |
 | `--by-hand-list` | run, hear | none | a list file: each low-confidence or not-sung track, each flagged first line and each written track too little heard to check is added as its track ends, and a listed low-confidence or not-sung track is skipped, `--overwrite` or not; remove a track's row to time it again. A hearing lists each text not sung. Made absolute against the working folder; *The by-hand list* below |
 | `--heard-dir` | run, hear | none | a folder keeping what `whisper-cli` heard of each track found not sung, so a track with a record whose text has changed, or whose row was removed, is judged again without hearing it again, and album can replace the text. Needs `--by-hand-list`; made absolute against the working folder; a name holding anything but a folder is a setup error. *The transcript store* below |
 | `--dry-run` | run, hear | off | print the setup check and each track's planned action; time or hear nothing |
@@ -268,7 +270,7 @@ album of the library: its line is `embed not done (in a library but not in an Ar
 folder)`, naming the track, with the album command for that track alone (`--track`, both paths
 absolute, so it runs from any folder). A command for its whole folder would run the album tool
 over every album below. Otherwise `--path` is one album and is embedded once, as a whole; a
-`--path` naming one track embeds that track's folder. The album tool embeds into MP3s only, so
+`--path` naming one track embeds that track's folder. The album tool embeds into MP3, FLAC, M4A, OGG, and OPUS tracks only, so
 a `.lrc` beside a track of another format stays a sidecar: no album run is made for it, by its
 name or with `--embed`, and the footer's `stays a sidecar: <file>` line names it.
 
@@ -605,6 +607,49 @@ embed them: lyricsmith album --offline --album <folder>
 
 With `--embed`, each album's line is `embedded: <folder>`, or `embed not done (...)` with the
 command to run, and no `embed them:` line is printed.
+
+With `--progress-lines`, each finished track's rows are followed by `track <n> of <total>`,
+the words album's option of the same name prints, so the Dock app reads both with one rule
+and draws its bar. There is no line before the first track, none for the track a Ctrl-C
+stopped, and none in a dry run; every line is flushed at once, since a pipe would otherwise
+hold it until the run ends. Without the option stdout is exactly as shown above.
+
+With `--record`, a run that has tracks to time first prints the line naming its record
+(*The run's record* below), `record: .lyricsmith/sync/<run id>/`, before the first row.
+Without it a run prints no such line and writes no record. The option is read only in run
+mode and ignored in the others, as `--progress-lines` is.
+
+### The run's record
+
+A run given `--record` that has tracks to time, never a dry run, keeps its own per-track
+record, for the Dock app's pane, which runs sync with the option:
+`<folder>/.lyricsmith/sync/<run id>/record.json`, where `<folder>` is the `--path` folder
+(or a named file's own folder) and the run id is album's own form, the start time in UTC,
+`-2` and on when taken. It lives in album's `.lyricsmith` folder but under `sync/`, a name
+no album run id matches, so album's undo never takes it for an album run and prune leaves
+it. Album's accept knows the folder, and removes it with the rest of the album's
+`.lyricsmith`, so an accepted album keeps no sync record either; a `sync` that is a link, a
+junction, or no folder refuses the album as an unknown entry. `src/sy_record.py` writes it:
+
+```json
+{"schema": 1, "tracks": [
+ {"path": "01 Song.mp3", "outcome": "timed", "reason": []},
+ {"path": "02 Song.mp3", "outcome": "ERROR text", "reason": [{"line": "02 Song.lrc is a link: never replaced"}]},
+ {"path": "03 Song.mp3", "outcome": null, "reason": null}
+]}
+```
+
+One entry per planned track, in the order the rows print, its `path` as its row names it.
+`outcome` is the row's outcome and `reason` holds one `{"line": ...}` per line printed
+under the row, empty for none; both are `null` until the track is reached, so a stopped
+run's record shows which tracks it never began; a track whose `.lrc` was already written
+when a Ctrl-C stopped the run reads as the footer counts it, timed or re-timed. The whole
+record is written before the first track, then `record:` is printed, and it is written
+again after each track ends, each time to a temporary file then replaced in one step, so a
+reader never sees half of it. A record never stops the timing: a `.lyricsmith` or `sync`
+folder that is a link, or one that cannot be made, prints `record: not kept: <why>` and the
+run times without one, and a rewrite that fails prints `record: stopped: <why>` once and
+writes no more.
 
 Each command printed names the tools the way this one was run, as `README.md` describes:
 run through the dispatcher, the album tool as `lyricsmith album` and this tool, in the setup

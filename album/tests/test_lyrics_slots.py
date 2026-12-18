@@ -133,7 +133,7 @@ class LinkedSidecarTest(rb.UndoCase):
         )
         inode = slot.lstat().st_ino
         report = self.undo()
-        self.assert_statuses(report, lr.UndoStatus.UNDONE)
+        self.assert_statuses(report, lr.UndoStatus.UNCHANGED)
         self.assertEqual(slot.lstat().st_ino, inode)
         self.assertEqual(lyrics_files.read_link(slot), str(shared))
 

@@ -24,6 +24,10 @@ track list and a strata file (see "The sample's draw").
 `--hold-for-genius` list, into what Genius's keyed API says Genius has, lacks, or might
 have (see "The Genius check").
 
+`--mode expand` writes through `album` alone: it copies into each listed machine-timed
+text the lines its transcript sings again, has `sync` time the expanded text on a staged
+copy, and hands that to `album --mode expand` (see "The expansion").
+
 ## Prerequisites
 
 `album` beside this tool, under the same project root, with the project's
@@ -68,7 +72,7 @@ Try it on a handful of albums before the whole library:
 ## Usage
 
 ```text
-sweep.py [--library <dir>] [--mode survey|run|accept|silence|fix-text|draw|hear-report|genius-check|paste]
+sweep.py [--library <dir>] [--mode survey|run|accept|silence|fix-text|draw|hear-report|genius-check|paste|repeat-survey|expand]
                 [--apply] [--lang <code>]
                 [--refetch-untimed] [--refetch-implausible] [--owe-earlier-runs] [--heard-dir <dir>]
                 [--hold-for-genius <file>]
@@ -77,13 +81,14 @@ sweep.py [--library <dir>] [--mode survey|run|accept|silence|fix-text|draw|hear-
                 [--limit <n>] [--restart] [--changed-list <file>] [--resume <file>]
                 [--seed <n>] [--out <dir>] [--withheld]
                 [--hearing-log <dir>] [--strata <file>] [--model <file>] [--compare-model <file>]
-                [--tracks-from <file>] [--from <file>]
+                [--multiple <n>] [--tracks-from <file>] [--from <file>]
+                [--match <n>] [--preview]
 ```
 
 | Option | Default | Description |
 | --- | --- | --- |
 | `--library` | `~/Music/Albums` | The library: a folder of `Artist/Album` folders. A leading `~` is expanded. |
-| `--mode` | `survey` | `survey` counts each album's tracks by the lyrics they hold and writes nothing. `run` runs `album` on each album a survey would visit. `accept` reports, by `album`'s accept rules, what dropping each album's runs and backups would remove, and removes them with `--apply` (see "Accept"). `silence` measures every track's peak and lists the silent ones, judged (see "The silence pass"). `fix-text` runs `album --mode fix-text` on each album holding a record in `--heard-dir` (see "The fix pass"). `draw` draws a sample of provider-timed tracks to hear into `--out`, reading only (see "The sample's draw"). `hear-report` reports each group of a drawn sample's `not sung` rate from the hearing log, reading only (see "The hearing's report"). `genius-check` splits the `--tracks-from` list into three lists in `--out` by what Genius's keyed API has, writing no track (see "The Genius check"). `paste` walks the `--from` has-it list at a terminal, opening each track's Genius page and pasting the copied lyrics in through `album --mode paste` (see "Pasting from Genius"). |
+| `--mode` | `survey` | `survey` counts each album's tracks by the lyrics they hold and writes nothing. `run` runs `album` on each album a survey would visit. `accept` reports, by `album`'s accept rules, what dropping each album's runs and backups would remove, and removes them with `--apply` (see "Accept"). `silence` measures every track's peak and lists the silent ones, judged (see "The silence pass"). `fix-text` runs `album --mode fix-text` on each album holding a record in `--heard-dir` (see "The fix pass"). `draw` draws a sample of provider-timed tracks to hear into `--out`, reading only (see "The sample's draw"). `hear-report` reports each group of a drawn sample's `not sung` rate from the hearing log, reading only (see "The hearing's report"). `genius-check` splits the `--tracks-from` list into three lists in `--out` by what Genius's keyed API has, writing no track (see "The Genius check"). `paste` walks the `--from` has-it list at a terminal, opening each track's Genius page and pasting the copied lyrics in through `album --mode paste` (see "Pasting from Genius"). `repeat-survey` lists into `--out` each machine-timed track the hearing log heard sung with at least `--multiple` times its text's words, writing nothing else (see "The repeat survey"). `expand` copies into each `--tracks-from` track's machine-timed text the lines its transcript sings again, stages it in `--out`, times it with `sync` and writes it through `album --mode expand` (see "The expansion"). |
 | `--apply` | off | `accept` only: record each album's manifests outside the library, then remove its `.lyricsmith` folder, every backup and undo with it. Without it, accept only reports. Refused by `survey` and `run`. |
 | `--lang` | `album`'s own, `eng` | The ISO 639-2 code `album` ranks a track's frames by and writes new frames in; the survey ranks frames by it too. Passed to `album` only when given, but by `paste`, which passes it to each track's paste always, `album`'s own when omitted, and judges each record by it too. |
 | `--refetch-untimed` | off | The refetch pass (see "Two passes"): a run passes `--refetch-untimed` to `album`, which asks the providers again for each track holding only untimed lyrics, and a survey lists the albums this pass would visit. Refused with `--offline`. |
@@ -104,13 +109,16 @@ sweep.py [--library <dir>] [--mode survey|run|accept|silence|fix-text|draw|hear-
 | `--changed-list` | no list | `run`, `fix-text` and `paste` only: write the absolute path of every MP3 the run's albums saved to this file, one per line, for a library app or script that rereads those files' tags; rewritten after each album or paste, and added to when the file already exists, unless a run's or fix's `--restart`. See "The changed list". |
 | `--resume` | a new list | `silence` only: append to this silence list, skipping the albums it marks done, after cutting off the lines of an album it did not finish (see "The silence pass"). |
 | `--seed` | none | `draw` only, and required there: the integer the sample is drawn by, written in the strata file's header. |
-| `--out` | none | `draw` and `genius-check` only, and required by each: the folder written into, made absolute (a leading `~` expanded), and refused inside the library by each. The draw writes `tracks.txt` and `strata.tsv` there; the check writes `has-it.tsv`, `not-on-genius.txt` and `unsure.tsv`. |
+| `--out` | none | `draw`, `genius-check`, `repeat-survey` and `expand` only, and required by each: made absolute (a leading `~` expanded), and refused inside the library by each. The draw writes `tracks.txt` and `strata.tsv` into this folder; the check writes `has-it.tsv`, `not-on-genius.txt` and `unsure.tsv`; the repeat survey writes its track list to this file; the expansion stages each track in a folder of its own under this folder, and writes `changed.txt` there. |
 | `--withheld` | off | `draw` only: list the untimed tracks whose removal a fix withheld, instead of the sample (see "The sample's draw"). |
-| `--hearing-log` | none | `hear-report` only, and required there: the hearing log `sync --mode hear` wrote, made absolute (a leading `~` expanded); only read. |
+| `--hearing-log` | none | `hear-report`, `repeat-survey` and `expand` only, and required by each: the hearing log `sync --mode hear` wrote, made absolute (a leading `~` expanded); only read. |
 | `--strata` | none | `hear-report` only, and required there: the `strata.tsv` the draw wrote, made absolute (a leading `~` expanded). |
-| `--model` | the pinned turbo, shown by `--help` | `hear-report` only: the whisper model file whose hearings are reported, as the hearing log names it. |
+| `--model` | the pinned turbo, shown by `--help` | `hear-report`, `repeat-survey` and `expand` only: the whisper model file whose hearings are read, as the hearing log names it. |
 | `--compare-model` | no comparison | `hear-report` only: a second whisper model file; each track heard by both models is compared (see "The hearing's report"). Refused when it names `--model`. |
-| `--tracks-from` | none | `genius-check` only, and required there: the track list to check, one absolute path per line in the `--changed-list` format (see "The changed list"), such as a fix's `--hold-for-genius` list, made absolute (a leading `~` expanded); only read, and a track in it outside `--library` is passed over (see "The Genius check"). |
+| `--multiple` | `1.6`, shown by `--help` | `repeat-survey` only: list a track whose transcript holds at least this many times its text's words; refused under `1` (see "The repeat survey"). |
+| `--tracks-from` | none | `genius-check` and `expand` only, and required by each: the track list to check or expand, one absolute path per line in the `--changed-list` format (see "The changed list"), such as a fix's `--hold-for-genius` list or the repeat survey's list, made absolute (a leading `~` expanded); only read, and a track in it outside `--library` is passed over (see "The Genius check", "The expansion"). |
+| `--match` | `0.75`, shown by `--help` | `expand` only: the similarity, above `0` and at most `1`, at which a stretch of the transcript is a text line sung again (see "The expansion"). |
+| `--preview` | off | `expand` only: write each expanded text into `--out` and change nothing else: no copy, no `sync`, no `album`. |
 | `--from` | none | `paste` only, and required there: the `has-it.tsv` the Genius check wrote, made absolute (a leading `~` expanded); only read (see "Pasting from Genius"). |
 
 The survey refuses `--offline`, the five `--no-*` options, `--limit`, `--restart` and
@@ -139,10 +147,18 @@ takes only `--library`, `--mode`, `--hearing-log`, `--strata`, `--model` and
 same way; every other mode refuses its four given a value other than their default.
 `genius-check` takes only `--library`, which bounds the tracks it reads and refuses an `--out` inside it, `--mode`, `--tracks-from`
 and `--out`, needs both of its own, and refuses every other option the same way; every
-mode but it refuses `--tracks-from`, and every mode but it and `draw` refuses `--out`.
+mode but it and `expand` refuses `--tracks-from`, and every mode but it, `draw`,
+`repeat-survey` and `expand` refuses `--out`.
 `paste` takes only `--library`, `--mode`, `--from`, `--heard-dir`, `--changed-list` and `--lang`,
 needs `--from` and `--heard-dir`, and refuses every other option the same way; every
-mode but it refuses `--from`.
+mode but it refuses `--from`. `repeat-survey` takes only `--library`, `--mode`,
+`--hearing-log`, `--out`, `--model` and `--multiple`, needs the first two of its own,
+and refuses every other option the same way; every mode but it refuses `--multiple`
+given a value other than its default, and every mode but it, `hear-report` and `expand`
+refuses `--hearing-log` and `--model`. `expand` takes only `--library`, `--mode`,
+`--tracks-from`, `--hearing-log`, `--out`, `--model`, `--match` and `--preview`, needs
+the first three of its own, and refuses every other option the same way; every mode but
+it refuses `--match` and `--preview` given a value other than their default.
 
 ## Which albums are visited
 
@@ -292,6 +308,11 @@ albums the run may still pass over (see "An owed album"), which the survey lists
 the run reads the holds afresh before each one, so it cannot know them in advance. It
 names on stderr, once each, every owed album it puts last for a challenge
 (`<album>: visited last, its last visit challenged by Genius`, see "An owed album").
+Each `[i/N] <album>` line ends with the time the run has taken and, once a few albums
+were visited, an estimate of the time left, as in
+`[611/1623] Artist/Album · 29m elapsed · about 48m left`. The estimate averages only the
+albums visited, not those passed over or dropped (`ak_progress` in
+`../album_kit/album_kit.md`).
 Then, for each album to visit in the walk's order, those put last after the rest, it:
 
 1. passes over the album, unrun, when it is owed and its whole debt waits on a cool-down
@@ -340,10 +361,11 @@ retried: LRCLIB overloaded 30
 
 `written:` and `removed:` split the written and removed tracks as `album`'s summary does
 (`../album/album.md`, the run summary's `written:` and `removed:` lines), and a fix
-pass's `removal withheld: spoken word <n>, held for Genius <n>` counts the kept tracks
-whose removal a fix withheld because the album looks spoken, and those it held for Genius
-under `--hold-for-genius` (*`--mode fix-text`* there), each part only when it counts one
-and each track counted in the `kept` column too; `refusals:`
+pass's `removal withheld: spoken word <n>, held for Genius <n>, another source agrees
+<n>` counts the kept tracks whose removal a fix withheld because the album looks spoken,
+those it held for Genius under `--hold-for-genius`, and those whose text a provider's
+answer agreed with (*`--mode fix-text`* there), each part only when it counts one and
+each track counted in the `kept` column too; `refusals:`
 counts the tracks each provider refused, by reason, then the tracks its open breaker left
 unsent as `breaker open` (each still owed, as any refusal but `unrecognized` is), and
 `retried:` the retries made after a refusal, by provider and reason, from each run's
@@ -646,7 +668,7 @@ and interrupted exactly as a run's is; only how it ends differs:
 | The fix | Outcome |
 | --- | --- |
 | made a run whose providers only refused, whether it exits `0` or `1` | `refused`, as for a run, toward the stop rule |
-| exits `0`, having made a run | `done`: each text it took was written or removed, or its removal withheld on an album that looks spoken or held for Genius, which is no error and never retried |
+| exits `0`, having made a run | `done`: each text it took was written or removed, or its removal withheld because another source agrees, held for Genius, or on an album that looks spoken, which is no error and never retried |
 | exits `0` and made no run (nothing to fix: every recorded track skipped) | `done` |
 | exits `1` otherwise | `track errors`: a wrong text kept, never done, so a later fix pass visits it again |
 
@@ -675,15 +697,16 @@ records, never the tracks' texts: an undo of a written text leaves the record as
 (`sync` has not yet re-timed the track), so its album stays done until `--restart`.
 A `--restart` of the fix pass forgets only the fix pass's done albums, never a run's.
 
-**Holding for Genius.** Genius challenges every request a script sends to its site and
-its unkeyed search, the ones `album`'s Genius step makes, so with Genius
-asked each of its refusals keeps a track as an error, and an album whose providers only
-refused counts toward the stop rule; with `--no-genius` a track no other provider has is
-removed. `--hold-for-genius <file>` passes `album`'s own option to each album's fix,
-which then leaves Genius unasked and keeps such a track, its removal withheld as `held
-for Genius` (`../album/album.md`, *Holding for Genius*). Each child is handed a hold list
-of its own and the sweep keeps the union in `<file>`, exactly as it keeps the changed
-list (see "The changed list"): merged in visit order, rewritten after each album, added
+**Holding for Genius.** While Genius challenges the requests a script sends to its site
+(the lyrics page `album`'s Genius step reads, and the unkeyed search it falls back to),
+with Genius asked each of its refusals keeps a track as an error, and an album whose
+providers only refused counts toward the stop rule; with `--no-genius` a track no other
+provider has is removed. `--hold-for-genius <file>` passes `album`'s own option to each
+album's fix, which then leaves Genius unasked and keeps such a track, its removal
+withheld as `held for Genius` (`../album/album.md`, *Holding for Genius*); a track a
+provider's answer agrees with is withheld as `another source agrees` instead, and never
+listed. Each child is handed a hold list of its own and the sweep keeps the union in
+`<file>`, exactly as it keeps the changed list (see "The changed list"): merged in visit order, rewritten after each album, added
 to by a resumed sweep, started empty by a `--restart`, carried by the resume command,
 and read under the same contract and the same 64 MiB bound, its failures exiting `2` as
 the changed list's do. One rule differs: a child that left no readable hold list (killed
@@ -698,7 +721,7 @@ an album whose open tracks were all held ends `done` and ends a run of refused a
 
 The report is a run's: the table, the `written:` and `removed:` lines (a removal counted
 as `wrong text`), the `removal withheld:` line when a fix withheld any (`spoken word
-<n>`, `held for Genius <n>`),
+<n>`, `held for Genius <n>`, `another source agrees <n>`),
 an `errors: <n> tracks kept for a later fix` line when a track
 errored, each album's undo command, and the `resume:` line, which resumes the fix on the
 same `--heard-dir` and the same `--hold-for-genius` list. The exit code is a run's: `0` only when every album visited ended
@@ -726,12 +749,13 @@ to paste it.
 sweep.py --mode genius-check --tracks-from <file> --out <dir>
 ```
 
-**Keyed only, and why.** `album`'s Genius step searches through Genius's unkeyed site and
-then reads the song's page, and Cloudflare now challenges a script on both. The keyed
-API, `api.genius.com`, still answers a script that holds a key, but it never gives
-lyrics; its search does say which songs Genius has, and whether their lyrics are
-complete. So the check makes one keyed search a track (`GET /search`, one page of the most results it gives, the
-key as the bearer header) and nothing else: never the site, never a page. The key is
+**Keyed only, and why.** `album`'s Genius step reads the song's page on Genius's site, and
+falls back to the site's unkeyed search when the keyed search finds nothing; Cloudflare
+has at times challenged a script on both. The keyed API, `api.genius.com`, answers a
+script that holds a key, but it never gives lyrics; its search does say which songs Genius
+has, and whether their lyrics are complete. So the check makes one keyed search a track
+(`GET /search`, one page of the most results it gives, the key as the bearer header) and
+nothing else: never the site, never a page. The key is
 `album`'s own, from `GENIUS_ACCESS_TOKEN` or the config file (`../album/album.md`), and it
 is never printed or written. The client is the Genius step's, with the same session
 rules, pace, retry schedule on a `403` or `429` and whole-call bound, and the search goes
@@ -1059,7 +1083,9 @@ Each line is one JSON object:
   run, or when its manifest could not be read; kept, if already found, when a Ctrl-C cut the
   read short), `exit_code` (null for a child left running, or for an album the sweep could not run `album` on), `outcome` (the table above), `counts`
   (`written`, `unchanged`, `not_found`, `removed`, `no_lyrics_expected`, `silent`, `kept`,
-  `errors`, `flagged`, and `written_by` and `removed_by`, the written tracks by category
+  `errors`, `flagged`, `withheld`, `held` and `agreed` (the kept tracks whose removal a
+  fix withheld, and those of them held for Genius or another source agreed with), and
+  `written_by` and `removed_by`, the written tracks by category
   and the removed ones by reason, keyed by `album`'s words, such as
   `{"upgraded": 40}`; null whenever no tally was made), `refusing_tracks`,
   `refusing_providers`, `owed_providers` (the providers the album owes, by the manifest's
@@ -1076,10 +1102,11 @@ Each line is one JSON object:
   every other line; see "The fix pass")
   and `time` (UTC, ISO 8601). An entry from before `lang` was recorded reads as
   `album`'s default language, and one from before `pass` was recorded as `"normal"`. A
-  field added later reads as its default from a line written before it: `no_lyrics_expected`,
-  `silent` and `removed` as `0`, `written_by`, `removed_by`, `refusals` and `retried` as
-  empty, `challenged_providers` and `records_digest` as none, `owed_providers` as none (which `--owe-earlier-runs` tells apart from an empty
-  list, see "An owed album"). **An older line's `not_found` still includes its
+  field added later reads as its default from a line written before it:
+  `no_lyrics_expected`, `silent`, `removed`, `withheld`, `held` and `agreed` as `0`,
+  `written_by`, `removed_by`, `refusals` and `retried` as empty, `challenged_providers`
+  and `records_digest` as none, `owed_providers` as none (which `--owe-earlier-runs`
+  tells apart from an empty list, see "An owed album"). **An older line's `not_found` still includes its
   removals**: a sweep counted a removed track as not found until `removed` was recorded
   apart. Every count must be a whole number of `0` or more, every provider, reason and
   category one the tool knows, and every owed or challenged provider one
@@ -1284,7 +1311,10 @@ aside: `[Untitled]`, `Track 05` and `track05` are placeholders, `Track` alone is
 `src/sweep_silence_verdict.py`.
 
 **The output.** Each album's progress line, `[n/M] <album>`, goes to stderr, `M` being the
-albums this pass measures. At the end, stdout counts the albums a resumed list held as done,
+albums this pass measures. It ends with the time the pass has taken and, after a few albums
+measured, an estimate of the time left, as in
+`[611/1623] Artist/Album · 29m elapsed · about 48m left`; an album skipped as unreadable
+does not count toward the average. At the end, stdout counts the albums a resumed list held as done,
 the albums and tracks measured, the silent tracks by verdict and the tracks not measured,
 then why the pass ended, how many albums are left, the list's path and its page's:
 
@@ -1397,9 +1427,10 @@ whether the older sidecars miss a real part of the library.
 
 **`--withheld`** writes instead the tracks to hear again with a second model: each
 whose removal a fix withheld, on an entry not undone, that still holds an untimed sidecar,
-all in the `withheld` group with no draw. One marked so but timed since is left out as `no
-longer untimed`, and one whose path or album the two files cannot hold as the sample's
-are, each counted.
+all in the `withheld` group with no draw. A track whose removal was withheld because
+another source agrees is listed too, as any withheld removal is. One marked so but timed
+since is left out as `no longer untimed`, and one whose path or album the two files
+cannot hold as the sample's are, each counted.
 
 **What it prints.** The seed, then each group's size and how many were drawn of it, then
 each left-out reason, every count approximate (`under 10`, else to two figures, as `about
@@ -1488,15 +1519,254 @@ are not for the record.
 names a track outside `--library`, a hearing log that is not a folder or cannot be
 listed, a library that cannot be listed, or a ledger that cannot be read.
 
+## The repeat survey
+
+`--mode repeat-survey` lists the machine-timed tracks sung more often than their text
+writes them. `sync` places each text line once, so a track whose short lyric is sung
+twice but written once is timed over the first pass and spread over the second. The
+survey reads the hearing log `sync --mode hear` wrote, run over the machine-timed
+tracks (`--kinds machine-timed`), and the library's sidecars; it plays no audio, asks
+no provider and writes nothing but `--out`.
+
+```text
+sweep.py --mode repeat-survey --hearing-log <dir> --out <file> [--model <file>]
+         [--multiple <n>] [--library <dir>]
+```
+
+**Which records count.** A record is considered when its kind is `machine-timed`, its
+model is `--model`, its verdict `sung`, and its transcript was kept (the log stores an
+over-long one empty). Every other record is counted by why and read no further.
+
+**Each track's path.** The record's path must be lexically normal (no `.` or `..`
+component, no doubled separator), as `sync` writes it, or it is passed over unread:
+the system follows a link before it applies a `..`, so the normalized form could name
+another file than the one read. `sync` makes `--path` absolute with its links kept and
+logs each track as it walked it, so a hearing over a library reached through a link
+(a music folder linked into a cloud drive, say) logs the link's spelling. The survey
+takes a path under either spelling of `--library`: resolved, or as given, made
+absolute (a leading `~` expanded) and lexically normal. A path under the given
+spelling is re-rooted onto the resolved one, and every later check, and the list,
+uses that resolved path, as the draw names tracks and `sync --tracks-from` takes
+them. A given spelling whose normal form names another folder than it resolves to
+(a `..` after a link) is not taken. Below the resolved library, neither the track nor
+a folder between them may be a link or junction (the rule "The hearing's report" holds
+a strata row to), the list must be able to hold the path (no linefeed, no NUL, no
+ending carriage return, UTF-8), and the track must be a file.
+
+**Each track's text now.** Its text is read as `sync`'s hearing reads a machine-timed
+track's: `album`'s own sidecar plan, whose timed `.lrc` must still carry `sync`'s
+`[by:machine timed]` label. That text's fingerprint must be the one the record was
+heard against, or the text changed since. A record failing any of these, or a check
+on its path, is passed over and counted by its reason: path not lexically normal,
+outside the library, reached through a link, path a list cannot hold, track missing,
+text unreadable, no machine-timed text now, text changed since heard, or a text of no
+words. So run the survey before any of the listed tracks is retimed or its text
+replaced.
+
+**The ratio** is the transcript's words over the text's, each read as `sync` reads
+words (a bracketed line such as `[Music]` or `[Chorus]` gives none). A track is listed
+when its ratio is at least `--multiple`, `1.6` unless given.
+
+**Why `1.6`.** It was set on one album's eleven machine-timed tracks, among them a
+track known to sing its whole short lyric twice. That track measured about `2.2`, and
+one other about `2.3`; both heard the text's own three-word phrases slightly more often
+than the text writes them, as a repeat does. Two more measured about `1.4` and `1.5`, but
+heard only half to two thirds of the text's phrases, the rest of their extra words off
+the text: mishearings or backing vocals, not a repeat. No track fell between `1.5` and
+`2.2`, so `1.6` lists both repeats and neither mishearing. A song that repeats only a
+chorus adds fewer words and can sit below it: lower `--multiple` to list more, at the
+cost of more mishearings.
+
+**The list** is `--out`, in the `--changed-list` format (one absolute MP3 path a line,
+UTF-8, each line ended by a linefeed), each track once, in path order, so `sync
+--tracks-from` and `album` can take it. It is written atomically by `album`'s own list
+writer, replacing any earlier list whole, and refused inside `--library`. It names the
+library's own tracks: keep it local and never commit it. A path the list could not
+hold was passed over before the write, so no path is named on stderr.
+
+**What it prints.** Counts only, each exact: the model and multiple, the records read,
+each reason a record was not considered or was passed over (every reason, at zero too),
+the records measured, the ratios in buckets (under `1.2`, `1.2` to `1.4`, `1.4` to
+`1.6`, `1.6` to `2.0`, and `2.0` and over; a ratio on a bound counts in the bucket
+above it), the tracks listed and the log files that could not be read (each also named
+on stderr). It never prints a path, a transcript or a text.
+
+**Exit codes.** `0` once the list is written; `2` for an `--out` inside the library or
+a list it cannot write, a hearing log that is not a folder or cannot be listed, a
+library that is not a folder, or an option refused (a `--multiple` under `1`, or not a
+finite number, among them).
+
+## The expansion
+
+`--mode expand` fixes the tracks the repeat survey lists. `sync` places each text line
+once, so a line sung again but written once is timed only at its first place, and the
+lines after it are spread over the second pass. The expansion copies each such line
+into the text where it was heard again, times the expanded text afresh, and has `album`
+write it into both the timed and the untimed lyrics. Only whole lines are copied, and
+only where they are heard again. Run it first with `--preview`, then over a sample of
+about ten tracks, and look at those in Music before the rest run.
+
+```text
+sweep.py --mode expand --tracks-from <file> --hearing-log <dir> --out <dir>
+         [--model <file>] [--match <n>] [--preview] [--library <dir>]
+```
+
+**Run it under `sync`'s interpreter.** Both children run under the interpreter running
+the sweep, and `sync` needs its own install (`../sync/sync.md`, *Prerequisites*): run
+the sweep with the interpreter that holds it.
+
+**Each track's hearing.** For each track of `--tracks-from`, in order, the record the
+hearing log holds of it by `--model` is read as the repeat survey reads one: a
+machine-timed hearing judged sung with its transcript kept, its path located below the
+library by the same checks. The track's text is read now as the survey reads it, its
+timed `.lrc` still labeled `[by:machine timed]`, and its fingerprint must still be the
+record's. A track failing any of these is `passed over`, with the survey's reason (path
+not lexically normal, outside the library, reached through a link, path a list cannot
+hold, track missing, text unreadable, no machine-timed text now, text changed since
+heard), or `no hearing by the model` when the log holds no such record. So run it
+before any listed track is retimed by other means.
+
+**The match.** Both sides are read as the hearing reads words (letters and apostrophes,
+upper-cased; a section header or a bracketed `[Music]` gives none). Every text line of
+four words or more is compared, at each word of the transcript, with the stretch of
+transcript of that line's length, one word fewer or one more, by `difflib`'s similarity
+ratio; each stretch at `--match` or over is a candidate. A line of fewer than four words
+is never matched, so a phrase whisper loops on, or a shout, copies nothing.
+
+The transcript is then aligned to the text as a whole, not a word at a time: whether a
+chorus heard again is a repeat or the text's own later copy depends on whether the
+lines between are heard later, which only the whole transcript shows. A path through
+the transcript skips a word for nothing or takes a candidate starting there, never two
+that overlap, and keeps a pointer (the furthest line of the text reached) and the last
+line heard. Each path is scored, in whole points:
+
+| Step | Points | Why |
+| --- | --- | --- |
+| A match | `+100` for each word heard, times its ratio: the fewer of the line's words and the stretch's | A match always beats skipping its words, and a much closer match outweighs the costs below; a longer line earns nothing more for the same words |
+| Moving forward past lines left unheard | `-10` for each line of four words or more passed | A reading that leaves the text's lines unheard is less likely |
+| A line not heard by the end | `-10` for each such line after the pointer | The same cost, so no path gains by stopping short |
+| Starting a repeat, a line at or before the pointer | `-20` | A line sung again is less likely than the text's next line |
+| Going on with a repeat, the line after the one last heard | `0` | A block sung again pays once, not once a line |
+
+The path with the most points gives the lines heard, in order; on equal points the
+one hearing more lines forward wins. So a chorus heard again past a verse whisper missed
+is the text's own later chorus (a repeat would leave the verse unheard and pay the jump
+too), while one heard again before that verse is sung is a repeat, copied where heard.
+A line the text writes twice and the track sings twice, nothing between heard, is heard
+at both its places, and nothing is copied. A line sung once more, before the line the
+text expects, is copied where it was sung, not taken for a twin further on, even one
+written word for word: that reading would leave the lines between unheard. A chorus the
+text writes twice a letter apart is heard at its own place: a letter costs a six-word
+line about `10` points, under the `30` a repeat and a line left unheard would cost. A
+line that matches the text's next line forward is heard there even when it matches an
+earlier line more closely, unless the forward match is far worse: a repeat costs the
+`20` of its start and the `10` of that next line left unheard, so on a six-word line
+the forward match wins while its ratio is less than about `0.05` under the other's. A
+match gains only for the words it hears, the fewer of its line's and its stretch's, so
+a line one word longer earns nothing for its extra word: against a text of `A`, `B` and
+`A` with a word added, a transcript singing `A`, `B`, `A` hears `A` again (copied once),
+not the longer line at its far lower ratio.
+
+The work grows with the candidates times the text's lines: each candidate is weighed
+once against every place the pointer can stand, and only the best path to each pointer
+and last line is kept. A text of 150 lines against a transcript of 2,000 words aligns in
+a few seconds, and a typical song (about 60 lines and 500 words) in well under one.
+
+**A loop.** When one line is heard back to back four or more times, whisper looped on it
+(on a long line as on a short phrase): the track is `unchanged`, with the reason
+`transcript loops`, and nothing is copied: a looping track is left as it is. The run is
+counted on the line's words, not its place in the text: lines matching at a ratio of
+`0.95` or over are twins, and a line joins the group of the first earlier line it is a
+twin of, so a line the text writes twice or more, or writes again a letter apart, whose
+loop is heard spread over its copies, still counts as one line looped. A group is
+anchored on its first line rather than following twins of twins, because the twin test
+is not transitive: a chain of lines each a letter from the next would merge lines unlike
+each other, copying a line sung no more often than written, or taking two different
+lines sung in turn for a loop. The cost is the reverse, and rarer: a chorus written
+twice a letter apart, where only one copy is a twin of an earlier line, counts as two
+lines. A line too short for the match to hear joins no group. A line heard twice or three times running
+is sung again, and is copied as often as it is sung beyond the times written; a line the
+text writes twice in a row and the track sings twice is no loop and gains no copy. Two
+different lines sung in turn, however many times, are no loop: a two-line chorus sung
+over and over is real singing, and is copied.
+
+**The expansion.** A pointer moves through the text. A line heard at or past it brings
+out every text line up to it, so every line of the text comes out, in order. A line
+heard before it may be sung again, and a copy goes out there, but only as often as the
+line is sung more times than the text writes it (*A line heard out of order*, below). So
+each line the match can hear, counted with its twins as for a loop, comes out as many
+times as the text writes it or the transcript sings it, whichever is more: its copies
+are at most the times it is sung beyond the times it is written, and a line sung no more
+often than written is never copied. When the line heard just before was a copy too, and
+stands earlier in the text, the lines between the two are copied with it only when the
+match could hear none of them (each under four words, a header or blank): so a short
+line inside a repeated block comes along, while a long line between two copies, which
+the match would have heard had it been sung, does not. A blank line or a section header
+such as `[Chorus]` is never copied. The rest of the text follows. A track with no line
+heard again is `unchanged`, and nothing is written for it.
+
+**A line heard out of order.** Of the hearings before the pointer, a line (counted with
+its twins) keeps only as many as it is sung more times than the text writes it, the
+latest ones; the earlier ones are dropped, not copied. A line sung out of the text's
+order for the first time, or sung where the text writes it again further on, so gains no
+copy. A transcript heard as lines `0`, `1`, `3`, `2`, `4` gives the text unchanged, as
+do two lines sung swapped, one line sung early, a text of `A`, `B`, `A`, `C` sung `A`,
+`B`, `C`, `A`, and a text writing its chorus three times sung with two of those choruses
+back to back. A text of verse one, chorus, verse two, bridge, chorus, sung verse one,
+chorus, bridge, verse two, bridge, chorus, gains one copy, the bridge's second singing,
+after the bridge; verse two, sung once, gains none. A chorus sung first, before the
+verse the text puts ahead of it (a cold open), is heard at the text's first chorus, and
+the verse after it is that verse's first singing. The chorus, sung once more than
+written, is copied once, at its latest singing before the pointer: its copy lands right
+after the text's first chorus, so the expanded text sings the chorus twice in a row
+after verse one, not at the song's start.
+
+**Why `0.75`.** The closer local check that followed the repeat survey on the library
+counted a text's lines of four words or more heard more often than written at that
+similarity, and found about 120 of the about 140 listed tracks with two or more extra
+copies, the rest mostly whisper looping on one phrase or misheard shouting. Raise
+`--match` to copy only nearer matches; `1` copies only lines heard word for word.
+
+**Staging.** Each expanded track gets a folder of its own under `--out`, named by its
+place in the list, holding its expanded text as the `.txt` of its own file name.
+`--preview` stops there: nothing is copied, timed or written, so the folder holds each
+expanded text to read before a real run. Without it the MP3 is copied beside the `.txt`,
+and `sync --mode run --path <the copy>` times it, with no `--embed`, so `sync` writes
+its `.lrc` beside the copy and never touches the library. `sync` exits `0` on a
+low-confidence or not-sung track too, writing no `.lrc`: such a track is `left untimed`,
+and the library keeps its text.
+
+**The write.** `album --album <the album> --mode expand --track <the track> --lrc-from
+<the staged .lrc>` then writes the expanded text under the album's own lock and backup
+(`../album/album.md`, *`--mode expand`*): both lyrics frames and the library's `.lrc`,
+whose machine label it keeps. It refuses a staged `.lrc` that does more than add copies
+of the track's own lines, so nothing but copies reaches the library. Undo is that
+album run's, `album --mode undo`, which puts the frames and the `.lrc` back. A track the
+album tool wrote is `expanded`, and is listed in `--out`'s `changed.txt` (the
+`--changed-list` format), for a library app or script that rereads those files' tags.
+
+**What it prints.** One line a track on stdout, `<end> <track>: <detail>`, then
+`expand: <n> expanded, <n> previewed, <n> unchanged, <n> left untimed, <n> passed over,
+<n> failed`, then one line for each reason a track was left `unchanged` or `passed
+over`, `expand: <end>, <reason>: <n>`, the unchanged first, each in the order first met.
+Each child's own output goes to stderr. A track whose staging, `sync` run
+or album run failed is `failed`, with why, and the walk goes on to the next.
+
+**Exit codes.** `0` once every listed track ended; `1` when any `failed`; `2` for an
+`--out` inside the library or one that cannot be made, a hearing log that is not a
+folder or cannot be listed, a `--tracks-from` that cannot be read or is not a track
+list, or a `changed.txt` that cannot be written; `130` after Ctrl-C, which reaches the
+child too, the summary so far printed and `changed.txt` written.
+
 ## Exit codes
 
 | Code | When |
 | --- | --- |
-| `0` | The sweep finished, every album it visited `done` (or `offline`) with `album` exiting `0`. A survey exits `0`. An accept that finished exits `0`, every album cleared, holding no run, or skipped as a link. A silence pass exits `0` when every track was measured and its page written. A draw exits `0` once both its files are written, a hearing's report once it prints, and a Genius check once its three files are written and Genius answered every search it asked. A paste walk exits `0` once it ends, by its list's end or `q`, no child failing. |
-| `1` | The sweep finished, but an album did not end `done` (or `offline`) with exit `0`: track errors (a fix's `track errors` among them), refused providers, an album still `owed` answers or passed over waiting on a cool-down or breaker, an album locked by another run or one the sweep could not run, a timeout, no record, a record `album` could not write (its exit `3`), an exit code `album` never gives, or a child left running (`abandoned`). For accept: an album refused, or one whose removal, or whose records, failed. For silence: a track not measured, an album that could not be read, or a page that could not be written. For genius-check: its three files written, but a track's search refused or a track not asked once Genius's breaker opened. For paste: a child that ended unexpectedly. |
-| `2` | A usage problem, a library that is missing or cannot be listed, a ledger that cannot be read or written (a run still prints its report so far; a survey prints nothing), its lock not taken (another sweep running on the library, or the lock unavailable), a `--heard-dir` that is not a folder or cannot be listed, a `--changed-list` or `--hold-for-genius` file whose last write failed (said on stderr after the report), an existing one it cannot read as a list, or its private folder not made. For silence: no `ffmpeg`, a `--resume` list that cannot be read, is malformed or was begun on another library, or a list that cannot be made or opened. For draw: an `--out` inside the library, or a file it cannot write. For hear-report: a strata file it cannot read or that names a track outside `--library`, or a hearing log that is not a folder or cannot be listed. For genius-check: an `--out` inside the library or one it cannot make or write to, no Genius key, a `--tracks-from` it cannot read or that is not a track list, or a file it cannot write. For paste: no terminal, `open` or `pbpaste` missing, or a `--from` that is not a has-it list. |
+| `0` | The sweep finished, every album it visited `done` (or `offline`) with `album` exiting `0`. A survey exits `0`. An accept that finished exits `0`, every album cleared, holding no run, or skipped as a link. A silence pass exits `0` when every track was measured and its page written. A draw exits `0` once both its files are written, a hearing's report once it prints, and a Genius check once its three files are written and Genius answered every search it asked. A paste walk exits `0` once it ends, by its list's end or `q`, no child failing, and an expansion once every listed track ended, none failed. |
+| `1` | The sweep finished, but an album did not end `done` (or `offline`) with exit `0`: track errors (a fix's `track errors` among them), refused providers, an album still `owed` answers or passed over waiting on a cool-down or breaker, an album locked by another run or one the sweep could not run, a timeout, no record, a record `album` could not write (its exit `3`), an exit code `album` never gives, or a child left running (`abandoned`). For accept: an album refused, or one whose removal, or whose records, failed. For silence: a track not measured, an album that could not be read, or a page that could not be written. For genius-check: its three files written, but a track's search refused or a track not asked once Genius's breaker opened. For paste: a child that ended unexpectedly. For expand: a track whose staging, `sync` run or album run failed. |
+| `2` | A usage problem, a library that is missing or cannot be listed, a ledger that cannot be read or written (a run still prints its report so far; a survey prints nothing), its lock not taken (another sweep running on the library, or the lock unavailable), a `--heard-dir` that is not a folder or cannot be listed, a `--changed-list` or `--hold-for-genius` file whose last write failed (said on stderr after the report), an existing one it cannot read as a list, or its private folder not made. For silence: no `ffmpeg`, a `--resume` list that cannot be read, is malformed or was begun on another library, or a list that cannot be made or opened. For draw: an `--out` inside the library, or a file it cannot write. For hear-report: a strata file it cannot read or that names a track outside `--library`, or a hearing log that is not a folder or cannot be listed. For genius-check: an `--out` inside the library or one it cannot make or write to, no Genius key, a `--tracks-from` it cannot read or that is not a track list, or a file it cannot write. For paste: no terminal, `open` or `pbpaste` missing, or a `--from` that is not a has-it list. For repeat-survey: an `--out` inside the library or a list it cannot write, or a hearing log that is not a folder or cannot be listed. For expand: an `--out` inside the library or one it cannot make, a hearing log that is not a folder or cannot be listed, a `--tracks-from` it cannot read, or a `changed.txt` it cannot write. |
 | `3` | Stopped after `--stop-after` consecutive refused albums; the resume command is printed. For accept: a report that could not be written, which ends the pass at that album. |
-| `130` | Interrupted with Ctrl-C; the album in hand, if any, is recorded (not done, unless its run was already read), and the resume command is printed. An accept prints no resume command and records nothing: run it again, and an album stopped after its rename has its `.lyricsmith.accepting` finished. A silence pass keeps every album it finished in its list, writes its page, and prints the resume command. A Genius check lists the track in hand and every one after it unsure, and writes its three files. A paste walk prints its summary and keeps its changed list. |
+| `130` | Interrupted with Ctrl-C; the album in hand, if any, is recorded (not done, unless its run was already read), and the resume command is printed. An accept prints no resume command and records nothing: run it again, and an album stopped after its rename has its `.lyricsmith.accepting` finished. A silence pass keeps every album it finished in its list, writes its page, and prints the resume command. A Genius check lists the track in hand and every one after it unsure, and writes its three files. A paste walk prints its summary and keeps its changed list. An expansion prints its summary so far and writes its `changed.txt`. |
 
 A shared library or a sibling tool's module that cannot be located, or that a same-named
 module would shadow, also exits `2`, before anything runs: see *Exit codes* in

@@ -40,7 +40,7 @@ SILENCE_TIMEOUT_S = 60.0
 SILENCE_MEMORY_LIMIT = 1 << 30
 #: Only the audio demuxers ffmpeg may open a track with: probed freely, a disguised .mp3
 #: holding an ffconcat or HLS playlist would open the files that playlist names.
-SILENCE_FORMAT_WHITELIST = "mp3,wav"
+SILENCE_FORMAT_WHITELIST = "mp3,wav,flac,mov,ogg"
 
 _MAX_VOLUME = re.compile(r"max_volume:\s*(\S+)\s*dB")
 _NEG_INF = "-inf"

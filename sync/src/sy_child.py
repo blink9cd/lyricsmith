@@ -17,12 +17,10 @@ tests/test_sy_child_torch.py runs the mask and the frame levels on small tensors
 from __future__ import annotations
 
 import argparse
-import random
-import socket
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Final, NoReturn
+from typing import Any, Final
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The project's manifest reader, in its own folder under the project root: it puts the
@@ -39,7 +37,8 @@ lyricsmith_project.add_shared_libraries(exit_on_failure=__name__ == "__main__")
 
 import sy_located  # noqa: E402, F401 - puts the transcribe tool's modules on sys.path
 import at_engine  # noqa: E402 - follows the sys.path insert above
-import bounded_run  # noqa: E402 - follows the sys.path insert above
+import bounded_run as bounded_run  # noqa: E402 - re-exported for sync tests
+import lyricsmith_stems  # noqa: E402 - follows the sys.path insert above
 import stdio_utf8  # noqa: E402 - follows the sys.path insert above
 from sy_breaks import (  # noqa: E402 - follows the sys.path insert above
     FrameRange,
@@ -64,49 +63,44 @@ from sy_request import (  # noqa: E402 - follows the sys.path insert above
 )
 from sy_text import BLANK, LABELS  # noqa: E402 - follows the sys.path insert above
 from sy_types import (  # noqa: E402 - follows the sys.path insert above
-    DEMUCS_BAG,
-    DEMUXERS,
-    MAX_TRACK_S,
+    DEMUCS_BAG as DEMUCS_BAG,
+    DEMUXERS as DEMUXERS,
+    MAX_TRACK_S as MAX_TRACK_S,
     MODEL_RATE,
     WAV2VEC2_FILE,
 )
 from sy_whisper import heard_in  # noqa: E402 - follows the sys.path insert above
 
-#: htdemucs's sample rate, stereo.
-MIX_RATE: Final = 44100
+from lyricsmith_stems import (  # noqa: E402 - follows the sys.path insert above
+    DECODE_MEMORY_LIMIT as DECODE_MEMORY_LIMIT,
+    DECODE_TIMEOUT_S as DECODE_TIMEOUT_S,
+    FFMPEG_ERROR_LINES as FFMPEG_ERROR_LINES,
+    MIN_STD as MIN_STD,
+    MIX_RATE as MIX_RATE,
+    PCM_PEAK as PCM_PEAK,
+    SHIFT_SEED as SHIFT_SEED,
+    DecodeError as DecodeError,
+    _failure_message as _failure_message,
+    decode as _decode,
+    decode_argv as decode_argv,
+    decoded_bytes as decoded_bytes,
+    mono as _mono,  # noqa: F401 - re-exported for sync tests
+    pcm16 as _pcm16,
+    seed_shift as _seed_shift,  # noqa: F401 - re-exported for sync tests
+    stems as _stems,
+)
+
 #: wav2vec2's attention memory grows with the square of its input's length: a whole song
 #: in one pass does not fit in 16 GB, so the vocals are scored 20 s at a time and the
 #: windows' scores joined before the one alignment over the whole text.
 WINDOW_SAMPLES: Final = 20 * MODEL_RATE
 #: The feature extractor's shortest input; a shorter tail window is dropped.
 MIN_WINDOW_SAMPLES: Final = 400
-#: Decoding even a long track takes seconds; this bounds a stuck ffmpeg.
-DECODE_TIMEOUT_S: Final = 300
-#: The memory ffmpeg's process tree may use while decoding: far over what it needs, so
-#: only a runaway trips it. The decoded samples it writes are this process's memory, not
-#: ffmpeg's. Measured on ffmpeg 9.0 decoding a 300 s 192 kbps MP3: 4 MiB plainly and
-#: 25 MiB under guard malloc, which stress campaigns run it under at a page or more per
-#: allocation.
-DECODE_MEMORY_LIMIT: Final = 1 << 30
-#: ffmpeg's error lines a failed decode's message keeps. The parent shows the last five
-#: lines of this process's error output, one of them the exception's own first line, and
-#: a whitelist refusal takes four: its reason, then three lines on the failed open.
-FFMPEG_ERROR_LINES: Final = 4
-#: Keeps a silent track's normalization from dividing by zero.
-MIN_STD: Final = 1e-8
-#: demucs shifts the mix by a random offset before separating, drawn from Python's module
-#: RNG; unseeded, the same track's stamps moved between runs. The seed fixes the draw, so
-#: a run repeats. The draw itself moves a track's timing (on one test track, the lines more
-#: than 3 s off ranged from 6 to 9 across five seeds), and 0 is a fixed choice, set before
-#: any seed was measured, not a tuned one.
-SHIFT_SEED: Final = 0
 #: A letter's log-probability inside a break: far below any the model gives, so forced
 #: alignment places no letter there, as measured; the blank keeps log-probability 0.
 FORBIDDEN_LOG_PROB: Final = -1e4
 #: Keeps a silent frame's RMS off sqrt(0), as the levels were measured.
 MIN_MEAN_SQUARE: Final = 1e-12
-#: The largest 16-bit sample; the stem is clipped to [-1, 1] before it is scaled.
-PCM_PEAK: Final = 32767
 #: One CTC forced alignment of the token ids over the emissions, one span a token.
 Aligner = Callable[[Any, Sequence[int]], list[Span]]
 #: The emissions with every letter forbidden over each frame range.
@@ -123,155 +117,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _refuse_network() -> None:
     """Make every socket connection, datagram send and name lookup in this process fail."""
-
-    def refused(*_args: object, **_kwargs: object) -> NoReturn:
-        raise OSError("the sync tool's child process never uses the network")
-
-    for target, name in (
-        (socket.socket, "connect"),
-        (socket.socket, "connect_ex"),
-        (socket.socket, "sendto"),
-        (socket.socket, "sendmsg"),
-        (socket, "create_connection"),
-        (socket, "getaddrinfo"),
-    ):
-        setattr(target, name, refused)
-
-
-def decode_argv(audio: Path) -> list[str]:
-    """The ffmpeg command line decoding *audio*, absolute, to raw stereo at `MIX_RATE`.
-
-    ffmpeg reads a name such as ``http:x.mp3`` or ``pipe:0`` as a protocol, so the track
-    is named ``file:`` plus its absolute path, and only the file protocol is allowed.
-    Only the audio demuxers `DEMUXERS` names may open it, so a track whose bytes are an
-    ffconcat or HLS playlist is refused rather than opening the files it names.
-    ``-t`` decodes no more than `MAX_TRACK_S`, whatever the tags claim, since the whole
-    decoded track is held in memory.
-    """
-    if not audio.is_absolute():
-        raise ValueError(f"the track must be named by an absolute path: {audio}")
-    return [
-        "ffmpeg",
-        "-nostdin",
-        "-v",
-        "error",
-        "-protocol_whitelist",
-        "file",
-        "-format_whitelist",
-        ",".join(sorted(set(DEMUXERS.values()))),
-        "-t",
-        str(MAX_TRACK_S),
-        "-i",
-        f"file:{audio}",
-        "-f",
-        "f32le",
-        "-ac",
-        "2",
-        "-ar",
-        str(MIX_RATE),
-        "-",
-    ]
-
-
-class DecodeError(RuntimeError):
-    """ffmpeg could not decode a track; the message ends with ffmpeg's own last lines."""
-
-
-def decoded_bytes(audio: Path) -> bytes:
-    """*audio* decoded by ffmpeg to raw stereo float samples at `MIX_RATE`.
-
-    Bounded in time and memory by bounded_run, which kills ffmpeg past either. A failure
-    raises `DecodeError` carrying ffmpeg's last error lines, so the operator reads
-    ffmpeg's reason (``Format not on whitelist``, a corrupt frame) and not only an exit
-    code; a run past its memory bound says so. A timeout raises
-    subprocess.TimeoutExpired, which the parent's own bound reports. Where bounded_run
-    cannot enforce a memory bound (Windows, for now) the decode is bounded in time only
-    (`lyricsmith_project.enforced_memory_limit`).
-    """
-    memory = lyricsmith_project.enforced_memory_limit(DECODE_MEMORY_LIMIT)
-    try:
-        done = bounded_run.run_bounded_bytes(
-            decode_argv(audio), timeout=DECODE_TIMEOUT_S, memory_limit=memory
-        )
-    except bounded_run.MemoryLimitExceeded as over:
-        bound = f"{over.limit / at_engine.GIB:.3g} GiB"
-        raise DecodeError(
-            f"ffmpeg passed its memory bound of {bound} decoding the track"
-        ) from None
-    except bounded_run.MemoryWatchFailed:
-        raise DecodeError(
-            "ffmpeg was stopped decoding the track: its memory could not be watched"
-        ) from None
-    if done.returncode != 0:
-        raise DecodeError(_failure_message(done.returncode, done.stderr))
-    return done.stdout
-
-
-def _failure_message(returncode: int, stderr: bytes) -> str:
-    """The exit code ffmpeg gave, then its last `FFMPEG_ERROR_LINES` error lines."""
-    text = stderr.decode("utf-8", errors="replace")
-    lines = [line for line in text.splitlines() if line.strip()]
-    if not lines:
-        return f"ffmpeg exit {returncode} decoding the track, no error output"
-    tail = "\n".join(lines[-FFMPEG_ERROR_LINES:])
-    return f"ffmpeg exit {returncode} decoding the track:\n{tail}"
-
-
-def _decode(
-    audio: Path,
-) -> Any:  # pragma: no cover - needs PyTorch; test_sy_live runs it
-    """*audio* as a (2, samples) float tensor at `MIX_RATE`, decoded by ffmpeg."""
-    import numpy
-    import torch
-
-    raw = decoded_bytes(audio)
-    return (
-        torch.from_numpy(numpy.frombuffer(raw, dtype=numpy.float32).copy())
-        .view(-1, 2)
-        .T
+    lyricsmith_stems.refuse_network(
+        "the sync tool's child process never uses the network"
     )
-
-
-def _seed_shift() -> None:
-    """Seed the module RNG demucs draws its shift from, so a track separates the same."""
-    random.seed(SHIFT_SEED)
-
-
-def _stems(
-    mix: Any, model_dir: Path
-) -> tuple[Any, list[Any]]:  # pragma: no cover - needs PyTorch; test_sy_live runs it
-    """*mix*'s vocal stem and its other stems, separated by htdemucs from *model_dir*.
-
-    Each comes back mono at `MODEL_RATE`, as the model hears the vocals. Separation
-    computes every stem to give the vocals; the others are kept for the break check's
-    level of the rest of the band, but only as these small mono copies: the stereo
-    stems at `MIX_RATE`, four times a stereo track, are freed on return, before
-    wav2vec2 loads.
-    """
-    import torch
-    import yaml
-    from demucs.apply import BagOfModels, apply_model
-    from demucs.hf import load_safetensors_model
-
-    bag = yaml.safe_load((model_dir / DEMUCS_BAG).read_text(encoding="utf-8"))
-    models = [
-        load_safetensors_model(model_dir / f"{sig}.safetensors")
-        for sig in bag["models"]
-    ]
-    separator = BagOfModels(models, bag.get("weights"), bag.get("segment"))
-    separator.eval()
-    reference = mix.mean(0)
-    mean, std = reference.mean(), reference.std().clamp_min(MIN_STD)
-    with torch.inference_mode():
-        _seed_shift()
-        stems = apply_model(
-            separator, ((mix - mean) / std)[None], device="cpu", progress=False
-        )[0]
-        # In place, so keeping every stem costs no second copy of them all.
-        stems.mul_(std).add_(mean)
-    vocal = separator.sources.index("vocals")
-    others = [_mono(stems[i]) for i in range(len(separator.sources)) if i != vocal]
-    return _mono(stems[vocal]), others
 
 
 def _frame_levels(
@@ -290,13 +138,6 @@ def _frame_levels(
         )
         for i in range(frames)
     ]
-
-
-def _mono(stem: Any) -> Any:  # pragma: no cover - needs PyTorch; test_sy_live runs it
-    """*stem* as mono at `MODEL_RATE`, as the model hears it."""
-    import torchaudio
-
-    return torchaudio.functional.resample(stem.mean(0), MIX_RATE, MODEL_RATE)
 
 
 def _levels(
@@ -378,16 +219,6 @@ def _mask(
         masked[start:end, :] = FORBIDDEN_LOG_PROB
         masked[start:end, BLANK] = 0.0
     return masked
-
-
-def _pcm16(
-    vocals: Any,
-) -> bytes:  # pragma: no cover - needs PyTorch; test_sy_live runs it
-    """The mono vocal stem as 16-bit little-endian samples, clipped to full scale."""
-    import numpy
-
-    samples = vocals.clamp(-1.0, 1.0).numpy()
-    return numpy.round(samples * PCM_PEAK).astype("<i2").tobytes()
 
 
 def reply_spans(

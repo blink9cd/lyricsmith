@@ -143,7 +143,9 @@ class StripModeTest(StripCliCase):
         self.assertNotEqual(rb.snapshots(self.paths), before)
         result = self.main("--album", str(self.album), "--mode", "undo")
         self.assertEqual(result.code, album.EXIT_OK)
-        self.assertIn("undone 3 · already undone 0 · errors 0", result.stdout)
+        self.assertIn(
+            "undone 2 · already undone 0 · errors 0 · unchanged 1", result.stdout
+        )
         self.assertNotIn("displaced", result.stdout)
         self.assertEqual(rb.snapshots(self.paths), before)
         self.assertEqual(

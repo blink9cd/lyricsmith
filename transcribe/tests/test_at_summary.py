@@ -50,7 +50,8 @@ class SummaryTest(unittest.TestCase):
         ]
         self.assertEqual(
             at_summary.count_line(results),
-            "transcribed 1, overwritten 0, skipped 1, refused 0, failed 1, linked 1",
+            "transcribed 1, overwritten 0, skipped 1, refused 0, failed 1, "
+            "linked 1, under the floor 0",
         )
 
     def test_exit_code(self) -> None:

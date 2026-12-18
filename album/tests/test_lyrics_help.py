@@ -47,8 +47,11 @@ class ExitTableTest(fixtures.IsolatedCase):
 
     def test_a_paste_s_own_codes_are_listed(self) -> None:
         rows = exit_rows()
-        self.assertIn("paste only: the track refused by its guards", rows["4"])
-        self.assertIn("paste only: the run was made", rows["5"])
+        self.assertIn(
+            "paste and expand only: the track refused by its guards", rows["4"]
+        )
+        self.assertIn("paste and expand only: the run was made", rows["5"])
+        self.assertTrue(rows["6"].startswith("paste only: not written"))
 
     def test_a_compare_error_row_is_exit_1(self) -> None:
         self.assertIn("a compare with an ERROR row", exit_rows()["1"])

@@ -14,16 +14,15 @@ from typing import Final
 import sy_located  # noqa: F401 - puts the other tools and libraries on sys.path
 import at_models
 from at_models import ModelFile
-from sy_types import DEMUCS_BAG, DEMUCS_WEIGHTS, WAV2VEC2_FILE
+from lyricsmith_stems import DEMUCS_FILES
+from sy_types import (
+    DEMUCS_BAG as DEMUCS_BAG,
+    DEMUCS_WEIGHTS as DEMUCS_WEIGHTS,
+    WAV2VEC2_FILE,
+)
 
 #: This tool's folder inside lyricsmith's model folder.
 SUBFOLDER: Final = "sync"
-#: The demucs files are pinned to one Hugging Face commit, never a branch, so the
-#: address can never start serving other weights.
-_HTDEMUCS: Final = (
-    "https://huggingface.co/adefossez/HTDemucs/resolve/"
-    "cbc8a9b1a87023b7fd74e7b3412e6321c0eab003/"
-)
 MANIFEST: Final[tuple[ModelFile, ...]] = (
     ModelFile(
         WAV2VEC2_FILE,
@@ -31,18 +30,7 @@ MANIFEST: Final[tuple[ModelFile, ...]] = (
         377664473,
         "488fd4f16de84438ffc945334278c1b9fb9b7159a806c1080b16111a958c945d",
     ),
-    ModelFile(
-        DEMUCS_BAG,
-        f"{_HTDEMUCS}{DEMUCS_BAG}",
-        21,
-        "239c445d0b14454d541ad8bd9bb271c9e536d267e8a4625208744cbb2e7bb66c",
-    ),
-    ModelFile(
-        DEMUCS_WEIGHTS,
-        f"{_HTDEMUCS}{DEMUCS_WEIGHTS}",
-        84025440,
-        "d9fa14133cfcc034a6758923bb3a8ca9f8dfd0b582134643bbf83f72c17576dd",
-    ),
+    *(ModelFile(f.name, f.url, f.size, f.sha256) for f in DEMUCS_FILES),
 )
 
 

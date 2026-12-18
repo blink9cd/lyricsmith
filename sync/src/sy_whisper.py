@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
-import wave
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
@@ -27,6 +26,7 @@ import bounded_run
 from at_models import LARGE_MODEL_NAME, VAD_MODEL_NAME, WHISPER_MODEL_NAME
 from at_types import ENGINE_STEM
 from lyrics_heard import Heard
+from lyricsmith_stems import PCM_BYTES as PCM_BYTES, write_wav as write_wav
 from sy_heard import judge
 from sy_request import Request
 from sy_types import (
@@ -42,7 +42,6 @@ from sy_types import (
 WHISPER_LANGUAGE: Final = "en"
 #: The vocal stem as whisper-cli reads it: 16-bit mono at `MODEL_RATE`, as measured.
 WAV_NAME: Final = "vocals.wav"
-PCM_BYTES: Final = 2
 #: whisper-cli's error lines a failed run's message keeps, as ffmpeg's are kept.
 WHISPER_ERROR_LINES: Final = 4
 #: large-v3's seconds of bound a second of vocals, about twice the turbo's. On five
@@ -71,15 +70,6 @@ def whisper_timeout(seconds: float, model: str = WHISPER_MODEL_NAME) -> float:
     of it for large-v3 (`WHISPER_PER_SECOND_BY_MODEL`).
     """
     return WHISPER_BASE_S + WHISPER_PER_SECOND_BY_MODEL[model] * seconds
-
-
-def write_wav(path: Path, pcm: bytes) -> None:
-    """Write *pcm*, 16-bit mono samples at `MODEL_RATE`, as a WAV file at *path*."""
-    with wave.open(str(path), "wb") as out:
-        out.setnchannels(1)
-        out.setsampwidth(PCM_BYTES)
-        out.setframerate(MODEL_RATE)
-        out.writeframes(pcm)
 
 
 def _whisper_failure(head: str, stderr: str | bytes | None) -> HeardError:

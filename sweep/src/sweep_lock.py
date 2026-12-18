@@ -1,65 +1,53 @@
 """One sweep per library at a time: a lock held beside the ledger for the whole run.
 
-Two sweeps on one library would each read the ledger, then each rewrite it whole, so
-one's entries would replace the other's. So a run takes the operating system's
-non-blocking lock (`run_lock`: ``flock`` on POSIX, ``msvcrt.locking`` on Windows) on
-``<ledger name>.lock`` beside the ledger, and a second run on the same library is
-refused at once rather than made to wait (`held`). A lock whose folder cannot be made, a
-lock file that cannot be opened, or a lock the system refuses for any other reason is
-refused the same way, naming the file. The operating system lets go of the lock when its
-holder ends, however it ends, so a crashed sweep leaves no stale lock; the lock file
-itself stays, empty, and is never removed, since removing it while another sweep opens it
-would let two sweeps lock two different files. Nothing here prints.
+Delegates `SweepLockError`, `lock_path`, and `held` to `ak_sweep_base` while forwarding
+the `make_state_folder` test seam so existing tests patching this module reach
+`ak_sweep_base`. Nothing here prints.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
+import sys
+import types
 from pathlib import Path
+from typing import TYPE_CHECKING, Final, Protocol
 
 import sweep_located  # noqa: F401 - puts album and the libraries on sys.path
-import run_lock
-from lyrics_state import make_state_folder
+import ak_sweep_base
+from ak_sweep_base import SweepLockError as SweepLockError
+from ak_sweep_base import held as held
+from ak_sweep_base import lock_path as lock_path
 
-#: The lock file's suffix, in place of the ledger's own.
-_LOCK_SUFFIX = ".lock"
-#: The lock file's mode when it is made: the sweep's own state, read by no one else.
-_LOCK_MODE = 0o600
-
-
-class SweepLockError(Exception):
-    """The lock could not be taken: another sweep holds it, or it cannot be made."""
+if TYPE_CHECKING:  # pragma: no cover - static re-export for type checkers only
+    from ak_sweep_base import make_state_folder as make_state_folder
 
 
-def lock_path(ledger: Path) -> Path:
-    """The lock file beside the ledger at *ledger*."""
-    return ledger.with_suffix(_LOCK_SUFFIX)
+class _MakeStateFolder(Protocol):
+    """Protocol matching `ak_sweep_base.make_state_folder` for the test seam."""
+
+    def __call__(self, folder: Path) -> None:
+        """Create *folder* and missing parents with user-only permissions."""
 
 
-@contextmanager
-def held(path: Path) -> Iterator[None]:
-    """Hold the lock at *path* for the ``with`` body; raise `SweepLockError` if not.
+#: Original `ak_sweep_base.make_state_folder` restored when a patch exits.
+_ORIG_MAKE_STATE_FOLDER: Final[_MakeStateFolder] = ak_sweep_base.make_state_folder
 
-    Never waits: a lock another sweep holds is refused at once. The lock file is made
-    0o600 in a folder made 0o700, as the ledger's write makes it
-    (`lyrics_state.make_state_folder`).
-    """
-    try:
-        make_state_folder(path.parent)
-    except OSError as error:
-        raise SweepLockError(f"the lock cannot be made: {path}: {error}") from error
-    try:
-        lock = run_lock.acquire(path, mode=_LOCK_MODE)
-    # Any refusal but another holder's (a lock file that cannot be opened, a file system
-    # that keeps no locks) is no other sweep's doing: named as the lock's own failure,
-    # so the run still ends with exit 2 rather than a traceback.
-    except OSError as error:
-        raise SweepLockError(f"the lock cannot be taken: {path}: {error}") from error
-    if lock is None:
-        raise SweepLockError(
-            f"another sweep is running on this library; it holds {path}"
-        )
-    # Leaving the block lets go of the lock, however the body ends.
-    with lock:
-        yield
+
+class _LockModule(types.ModuleType):
+    """Module proxy forwarding `make_state_folder` patches to `ak_sweep_base`."""
+
+    @property
+    def make_state_folder(self) -> _MakeStateFolder:
+        """The state-folder creator used by `ak_sweep_base.held`."""
+        return ak_sweep_base.make_state_folder
+
+    @make_state_folder.setter
+    def make_state_folder(self, value: _MakeStateFolder) -> None:
+        ak_sweep_base.make_state_folder = value
+
+    @make_state_folder.deleter
+    def make_state_folder(self) -> None:
+        ak_sweep_base.make_state_folder = _ORIG_MAKE_STATE_FOLDER
+
+
+sys.modules[__name__].__class__ = _LockModule

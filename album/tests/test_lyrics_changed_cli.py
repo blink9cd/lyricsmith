@@ -27,7 +27,7 @@ import lyrics_inventory  # noqa: E402 - import follows the sys.path bootstrap ab
 import lyrics_model as lm  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_records as lr  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_tags  # noqa: E402 - import follows the sys.path bootstrap above
-import lyrics_undo  # noqa: E402 - import follows the sys.path bootstrap above
+import lyrics_undo_restore  # noqa: E402 - import follows the sys.path bootstrap above
 import run_fakes  # noqa: E402 - import follows the sys.path bootstrap above
 import tag_builders  # noqa: E402 - import follows the sys.path bootstrap above
 from fixtures import TrackSpec  # noqa: E402 - import follows the sys.path bootstrap above
@@ -284,15 +284,17 @@ class StripAndUndoListTest(ChangedListCase):
 
     def test_an_undo_whose_restore_did_not_read_back_lists_the_track(self) -> None:
         self.run_album()
-        real = lyrics_undo.restore_frames
+        real = lyrics_undo_restore.restore_frames
 
         def restore(
-            path: Path, frames: tuple[lm.FrameRecord, ...], version: tuple[int, int]
+            path: Path,
+            frames: tuple[lm.FrameRecord, ...],
+            version: tuple[int, int] | None,
         ) -> None:
             real(path, frames, version)
             raise lm.ReadBackError("the lyrics frames read back differ")
 
-        with mock.patch.object(lyrics_undo, "restore_frames", restore):
+        with mock.patch.object(lyrics_undo_restore, "restore_frames", restore):
             result = self.with_list("--mode", "undo")
         self.assertEqual(result.code, album.EXIT_TRACK_ERRORS)
         self.assertEqual(self.changed(), [self.keeper, self.orchard])
