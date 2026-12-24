@@ -139,8 +139,8 @@ class OptionsTest(IsolatedCase):
         self.assertEqual(self.resolve("--path", str(folder)).path, folder)
 
     def test_the_outputs_suffixes_are_refused_as_extensions(self) -> None:
-        # A walk would map each sidecar onto itself.
-        for value in ("lrc", ".TXT", "mp3, Lrc"):
+        # A walk would map a .lrc or .txt onto itself, and hear a .ttml as audio.
+        for value in ("lrc", ".TXT", "mp3, Lrc", "ttml", "mp3,.TTML"):
             with self.subTest(value=value):
                 with self.assertRaises(at_types.SetupError) as caught:
                     self.resolve("--path", str(self.audio), "--extensions", value)

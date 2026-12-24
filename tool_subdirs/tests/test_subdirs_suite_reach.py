@@ -12,7 +12,9 @@ test filed in the ``tests/`` beside it never ran while its folder gated PASS at 
 
 from __future__ import annotations
 
+import ast
 import unittest
+from unittest import mock
 
 import tool_subdirs
 
@@ -240,6 +242,14 @@ class UnreachedSuitesTests(unittest.TestCase):
             self._unreached("import test_alpha\0\n"), ["test_alpha.py", "test_beta.py"]
         )
 
+    def test_a_deeply_nested_source_reaches_nothing(self) -> None:
+        # Deep nesting triggers RecursionError in ast.parse; treat as unparseable.
+        with mock.patch.object(ast, "parse", side_effect=RecursionError("depth")):
+            self.assertEqual(
+                self._unreached("import test_alpha\n"),
+                ["test_alpha.py", "test_beta.py"],
+            )
+
     def test_a_relative_import_reaches_nothing(self) -> None:
         # An aggregator is a top-level module, not a package member, so `from .`
         # cannot load a suite beside it.
@@ -335,6 +345,19 @@ class UnreadableAggregatorReasonTests(unittest.TestCase):
         reason = tool_subdirs.unreadable_aggregator_reason("widget", error, _LISTING)
         assert reason is not None  # narrowed for mypy
         self.assertNotIn("\n", reason)
+
+    def test_oserror_omits_filename_to_avoid_path_leak(self) -> None:
+        error = PermissionError(13, "Permission denied", "/secret/home/test_widget.py")
+        reason = tool_subdirs.unreadable_aggregator_reason("widget", error, _LISTING)
+        assert reason is not None  # narrowed for mypy
+        self.assertIn("Permission denied", reason)
+        self.assertNotIn("/secret/home/test_widget.py", reason)
+
+    def test_oserror_without_strerror_uses_type_name(self) -> None:
+        error = OSError()
+        reason = tool_subdirs.unreadable_aggregator_reason("widget", error, _LISTING)
+        assert reason is not None  # narrowed for mypy
+        self.assertIn("OSError", reason)
 
     def test_no_reason_when_there_is_no_suite_to_reach(self) -> None:
         self.assertIsNone(

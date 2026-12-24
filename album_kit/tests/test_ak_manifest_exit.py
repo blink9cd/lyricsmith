@@ -328,6 +328,32 @@ class ReportExitTest(unittest.TestCase):
             seen, ["tool: interrupted; the manifest records the tracks that finished"]
         )
 
+    def test_record_error_outranks_late_interrupt(self) -> None:
+        seen: list[str] = []
+        code = ak_exit.report_exit(
+            _FakeReport(record_error="disk full"),
+            "tool",
+            (None, True),
+            seen.append,
+        )
+        self.assertEqual(code, ak_exit.EXIT_RECORD_NOT_WRITTEN)
+        self.assertEqual(seen, ["tool: disk full", "tool: interrupted"])
+
+    def test_relative_path_and_file_name_reject_backslashes_and_drives(self) -> None:
+        for bad in (
+            r"a\b.mp3",
+            r"\root.mp3",
+            "C:track.mp3",
+            "C:/track.mp3",
+            r"C:\track.mp3",
+            r"\\server\share\a.mp3",
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ak_errors.ManifestSchemaError):
+                    mf.relative_path(bad, "track.path")
+                with self.assertRaises(ak_errors.ManifestSchemaError):
+                    mf.file_name(bad, "track.backup")
+
 
 if __name__ == "__main__":  # pragma: no cover - direct test runner entry point
     unittest.main()

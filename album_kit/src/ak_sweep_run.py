@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import os
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -34,6 +35,7 @@ from ak_exit import EXIT_CANNOT_RUN, EXIT_OK
 from ak_layout import ToolLayout
 from ak_progress import SweepTimer
 from ak_run_folders import is_link_or_junction, run_ids
+from ak_summary import spell_unsafe
 from ak_sweep_base import finished_despite_ctrl_c
 from ak_sweep_child import ChildEnv, ChildResult, ChildRunner, new_run_ids
 
@@ -110,8 +112,10 @@ def _made_run_id(
     new = new_run_ids(album, before, layout)
     if len(new) > 1:
         progress(
-            f"{name}: {len(new)} new runs appeared while the album tool ran on it; "
-            "none is read, so the album has no record"
+            spell_unsafe(
+                f"{name}: {len(new)} new runs appeared while the album tool ran on it; "
+                "none is read, so the album has no record"
+            )
         )
     if len(new) != 1:
         return None, not new
@@ -144,8 +148,10 @@ def tally_made_run(
             run_id, no_run = _made_run_id(album, before, name, layout, progress)
         except OSError as error:
             progress(
-                f"{name}: the run folder cannot be listed after the album tool ran: "
-                f"{error}"
+                spell_unsafe(
+                    f"{name}: the run folder cannot be listed after the album tool ran: "
+                    f"{error}"
+                )
             )
             return MadeRun(None, None, result)
         if run_id is None:
@@ -161,23 +167,30 @@ def tally_made_run(
 def linked_now(album: Path, library: Path) -> bool:
     """Return True when *album* or any parent up to *library* is a link or escapes *library*.
 
-    Checks every path segment below *library* with `is_link_or_junction` and verifies
-    that the resolved *album* still lies inside the resolved *library*.
+    Checks every path segment below *library* (or its resolved root) with
+    `is_link_or_junction` and verifies via `os.path.realpath` that the resolved
+    *album* still lies inside the resolved *library* without raising on symlink loops.
     """
+    root = Path(os.path.realpath(library))
     if album.is_relative_to(library):
         current = library
-        for part in album.relative_to(library).parts:
-            current = current / part
-            if is_link_or_junction(current):
-                return True
-    elif is_link_or_junction(album):
+        parts = album.relative_to(library).parts
+    elif album.is_relative_to(root):
+        current = root
+        parts = album.relative_to(root).parts
+    else:
         return True
-    return not album.resolve().is_relative_to(library.resolve())
+    for part in parts:
+        current = current / part
+        if is_link_or_junction(current):
+            return True
+    real_album = Path(os.path.realpath(album))
+    return not real_album.is_relative_to(root) or is_link_or_junction(real_album)
 
 
 def _relinked_notice(name: str) -> str:
     """Notice for album *name* found linked or outside the library just before its visit."""
-    return (
+    return spell_unsafe(
         f"skipped album {name}: since the survey, "
         "its artist or album folder became a link, or it moved outside the library; "
         "not run"
@@ -247,7 +260,7 @@ def _run_album_visit(
             raise InterruptedBeforeStartError from None
         result = run_child(plan.argv, plan.timeout_s, env=plan.env)
     except OSError as error:
-        progress(f"{name}: could not run: {error}")
+        progress(spell_unsafe(f"{name}: could not run: {error}"))
         late = _absorb(album, unions, started=False)
         visit, build_cut = finished_despite_ctrl_c(
             functools.partial(build_error_visit, album, name, error)
@@ -258,8 +271,10 @@ def _run_album_visit(
         result = dataclasses.replace(result, interrupted=True)
     if result.exit_code is None:
         progress(
-            f"the album tool on {name} (pid {result.pid}) did not stop even when "
-            "killed and may still be running"
+            spell_unsafe(
+                f"the album tool on {name} (pid {result.pid}) did not stop even when "
+                "killed and may still be running"
+            )
         )
     made = tally_made_run(
         album,
@@ -345,19 +360,31 @@ def visit_all(
             if should_pass_over is not None and should_pass_over(album, name, label):
                 passed_over += 1
                 continue
+            try:
+                linked = linked_now(album, library)
+            except OSError as error:
+                progress(
+                    spell_unsafe(
+                        f"skipped album {name}: could not check link status: {error}"
+                    )
+                )
+                dropped.append(name)
+                continue
+            if linked:
+                progress(_relinked_notice(name))
+                dropped.append(name)
+                continue
             if pause_owed:
                 sleep(pause_s)
                 pause_owed = False
-            progress(label + timer.suffix(len(pending) - index))
-            linked = linked_now(album, library)
+            left = len(pending) - index
+            if limit is not None:
+                left = min(left, limit - len(visited))
+            progress(spell_unsafe(label) + timer.suffix(left))
         except KeyboardInterrupt:
             return _loop_result(
                 visited, dropped, pending, passed_over, StopReason.INTERRUPTED
             )
-        if linked:
-            progress(_relinked_notice(name))
-            dropped.append(name)
-            continue
         try:
             visit, interrupted = _run_album_visit(
                 album,
@@ -388,7 +415,9 @@ def visit_all(
                 if on_ledger_error is not None:
                     on_ledger_error(error)
                 else:
-                    progress(f"the ledger cannot be read or written: {error}")
+                    progress(
+                        spell_unsafe(f"the ledger cannot be read or written: {error}")
+                    )
                 return _loop_result(
                     visited, dropped, pending, passed_over, StopReason.LEDGER
                 )

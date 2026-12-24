@@ -256,6 +256,36 @@ class ExclusiveDirAndRunQueriesTest(_TempCase):
         self.assertEqual(rf.newer_runs(album, "missing", _LAYOUT), ())
         self.assertEqual(rf.runs_newest_first(album, _LAYOUT), (r10, r2, r1))
 
+    def test_run_folder_and_make_exclusive_dir_validate_segments(self) -> None:
+        album = self.tmp / "album"
+        album.mkdir()
+        with self.assertRaises(ValueError):
+            rf.run_folder(album, "../escape", _LAYOUT)
+        with self.assertRaises(ValueError):
+            rf.run_folder(album, "not-a-run-id", _LAYOUT)
+        self.assertEqual(
+            rf.run_folder(album, "20261001T000000Z", _LAYOUT),
+            album / _LAYOUT.run_folder_name / "20261001T000000Z",
+        )
+        for bad_base in ("", ".", "..", "a/b", r"a\b", "C:foo", "a\x00b"):
+            with self.subTest(bad_base=bad_base):
+                with self.assertRaises(ValueError):
+                    rf.make_exclusive_dir(album, bad_base)
+
+    def test_run_order_caps_huge_suffix_without_raising(self) -> None:
+        huge = "20261001T000000Z-" + ("9" * 5000)
+        self.assertIsNone(rf.run_order(huge))
+
+    def test_run_parent_uses_single_lstat_without_following_link(self) -> None:
+        album = self.tmp / "album"
+        album.mkdir()
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        os.symlink(outside, album / _LAYOUT.run_folder_name)
+        with mock.patch.object(Path, "is_dir", side_effect=AssertionError("followed")):
+            self.assertIsNone(rf.run_parent(album, _LAYOUT))
+        self.assertFalse(rf._is_run(self.tmp / "vanished_run"))
+
 
 if __name__ == "__main__":  # pragma: no cover - standard unittest entry point
     unittest.main()

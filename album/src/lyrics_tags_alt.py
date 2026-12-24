@@ -26,10 +26,12 @@ from mutagen.mp4 import MP4, MP4Tags
 from mutagen.oggopus import OggOpus
 from mutagen.oggvorbis import OggVorbis
 
+from lyrics_cap import MAX_LYRICS_CHARS, MP4_LRC_TAG, VORBIS_LRC_TAG
 from lyrics_files import NotRegularFileError, open_regular
 from lyrics_frames import UnencodableLyricsError
 from lyrics_model import (
     SYLT_MILLISECONDS,
+    ExpandedTooLargeError,
     FrameKind,
     FrameRecord,
     Lyrics,
@@ -47,7 +49,7 @@ _VORBIS_LYRICS: Final = "lyrics"
 _VORBIS_UNSYNCED: Final = "unsyncedlyrics"
 _VORBIS_KEYS: Final = (_VORBIS_LYRICS, _VORBIS_UNSYNCED)
 #: The MP4 atom holding synced or plain lyrics.
-_MP4_LYRICS: Final = "\xa9lyr"
+_MP4_LYRICS: Final = MP4_LRC_TAG
 #: Non-MP3 suffixes routed to this module.
 ALT_SUFFIXES: Final = frozenset({".flac", ".m4a", ".ogg", ".opus"})
 _VORBIS_LOADERS: Final[Mapping[str, type[FLAC | OggVorbis | OggOpus]]] = {
@@ -105,21 +107,42 @@ def _non_blank_strs(values: Iterable[object] | None) -> tuple[str, ...]:
     return tuple(str(item) for item in values if str(item).strip())
 
 
+def _parse_tag(text: str) -> Lyrics | None:
+    """*text* as `parse_lrc` reads it; None when its stamps repeat its lines too often.
+
+    The limit is the text's own length when that is over the cap: long text with a
+    stamp a line is read as its lines, whose frame is then over the cap by itself.
+    """
+    try:
+        return parse_lrc(text, limit=max(MAX_LYRICS_CHARS, len(text)))
+    except ExpandedTooLargeError:
+        return None
+
+
+def lines_frame(lyrics: SyncedLyrics, desc: str) -> FrameRecord:
+    """The `FrameRecord` of the tag *desc* read as the lines of *lyrics*."""
+    return FrameRecord(
+        FrameKind.SYLT,
+        "",
+        desc,
+        _UTF8_ENCODING,
+        SYLT_MILLISECONDS,
+        _SYLT_LYRICS_TYPE,
+        tuple(SyltEntry(line.text, line.ms) for line in lyrics.lines),
+    )
+
+
 def _text_to_frame(text: str, desc: str, *, parse_timed: bool) -> FrameRecord:
-    """Convert one raw tag string *text* into a `FrameRecord` tagged with *desc*."""
+    """Convert one raw tag string *text* into a `FrameRecord` tagged with *desc*.
+
+    Text whose stamps repeat its lines past the lyrics cap is held as it is, untimed,
+    so a backup, a strip, and an undo keep it word for word without joining its lines.
+    `lyrics_cap` still finds the frame over the cap, so nothing takes lyrics from it.
+    """
     if parse_timed:
-        parsed = parse_lrc(text)
+        parsed = _parse_tag(text)
         if isinstance(parsed, SyncedLyrics):
-            entries = tuple(SyltEntry(line.text, line.ms) for line in parsed.lines)
-            return FrameRecord(
-                FrameKind.SYLT,
-                "",
-                desc,
-                _UTF8_ENCODING,
-                SYLT_MILLISECONDS,
-                _SYLT_LYRICS_TYPE,
-                entries,
-            )
+            return lines_frame(parsed, desc)
     return FrameRecord(FrameKind.USLT, "", desc, _UTF8_ENCODING, None, None, text)
 
 
@@ -146,7 +169,7 @@ def _read_frames(audio: _AudioFile, *, is_mp4: bool) -> tuple[FrameRecord, ...]:
         )
     frames: list[FrameRecord] = []
     for text in raw.get(_VORBIS_LYRICS, ()):
-        frames.append(_text_to_frame(text, "LYRICS", parse_timed=True))
+        frames.append(_text_to_frame(text, VORBIS_LRC_TAG, parse_timed=True))
     for text in raw.get(_VORBIS_UNSYNCED, ()):
         frames.append(_text_to_frame(text, "UNSYNCEDLYRICS", parse_timed=False))
     return tuple(frames)

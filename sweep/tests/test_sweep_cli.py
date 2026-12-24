@@ -387,8 +387,8 @@ class RunTest(CliCase):
     def test_a_ledger_that_cannot_be_written_exits_two_naming_it(self) -> None:
         ledger = sl.ledger_path(self.library, {"XDG_STATE_HOME": str(self.state)})
         ledger.parent.mkdir(parents=True)
-        # The lock is made first, so only the ledger's own write meets the folder.
-        sweep_lock.lock_path(ledger).touch()
+        # The private lock is made first, so only the ledger's own write meets the folder.
+        sweep_lock.lock_path(ledger).touch(mode=0o600)
         ledger.parent.chmod(0o500)
         self.addCleanup(ledger.parent.chmod, 0o755)
         result = self.main("--mode", "run")

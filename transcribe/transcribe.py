@@ -53,6 +53,7 @@ from at_types import (  # noqa: E402 - import follows the sys.path bootstrap abo
     Options,
     SetupError,
 )
+from lyricsmith_word_times import TTML_SUFFIX  # noqa: E402 - follows the bootstrap above
 
 MODE_TRANSCRIBE = "transcribe"
 MODE_FETCH = "fetch-models"
@@ -153,7 +154,8 @@ def build_parser(model_dir: Path, prog: str | None = None) -> argparse.ArgumentP
     parser.add_argument(
         "--extensions",
         default="mp3",
-        help="comma-separated, matched case-insensitively, for a folder walk [transcribe]",
+        help="comma-separated, matched case-insensitively, for a folder walk; not lrc, "
+        "txt or ttml [transcribe]",
     )
     parser.add_argument(
         "--output-dir",
@@ -249,10 +251,12 @@ def _parse_extensions(text: str) -> frozenset[str]:
         raise SetupError(
             f"--extensions {text!r}: give comma-separated extensions such as mp3"
         )
-    if items & {suffix.lstrip(".") for suffix in SIDECAR_SUFFIXES}:
-        # A walk would take each sidecar as audio whose outputs are the file itself.
+    if items & {suffix.lstrip(".") for suffix in (*SIDECAR_SUFFIXES, TTML_SUFFIX)}:
+        # A walk would take each sidecar as audio, a .lrc or .txt one whose outputs are
+        # the file itself.
         raise SetupError(
-            f"--extensions {text!r}: lrc and txt are this tool's outputs, not audio"
+            f"--extensions {text!r}: lrc and txt are this tool's outputs and ttml is"
+            " sync's, not audio"
         )
     return frozenset(items)
 

@@ -354,7 +354,7 @@ class LedgerReadTest(StateCase):
 
 
 class ChangedListReadTest(StateCase):
-    """An existing --changed-list: capped, a FIFO refused, a link the operator named followed."""
+    """An existing --changed-list: capped, a FIFO refused, a link refused."""
 
     def test_a_fifo_is_refused_without_waiting(self) -> None:
         pipe = self.tmp / "changed.txt"
@@ -363,10 +363,12 @@ class ChangedListReadTest(StateCase):
             within_deadline(self, pipe, lambda: sweep_changed.existing_paths(pipe))
         self.assertIn("not a regular file", str(caught.exception))
 
-    def test_a_link_the_operator_named_is_followed(self) -> None:
+    def test_a_link_is_refused(self) -> None:
         track = str(self.library / "Artist" / "Album" / "01.mp3")
         link, _ = self.linked_to(f"{track}\n".encode(), "changed.txt")
-        self.assertEqual(sweep_changed.existing_paths(link), (track,))
+        with self.assertRaises(sweep_changed.ExistingListError) as caught:
+            sweep_changed.existing_paths(link)
+        self.assertIn("a link here is never read through", str(caught.exception))
 
     def test_a_list_past_the_cap_is_refused(self) -> None:
         track = str(self.library / "Artist" / "Album" / "01.mp3")

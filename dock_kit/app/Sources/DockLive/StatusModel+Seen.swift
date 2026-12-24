@@ -1,4 +1,4 @@
-// The runs the owner has opened, which the Dock badge leaves out once the queue is empty.
+// The runs the owner has opened, which the Dock badge leaves out.
 //
 // Excluded from coverage as a real-host seam: it reads and writes the seen file and asks
 // AppKit whether the window is on screen. Which runs count, and what marking one does, are

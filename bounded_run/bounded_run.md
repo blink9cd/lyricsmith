@@ -407,8 +407,9 @@ the kill's error as its cause. With `None`, no watchdog starts and nothing bound
 **It fails closed.** A read of the tree that raises (a reader error, not a process that went
 away, which reads as 0) kills the tree at once, as a breach would, and the call raises
 `MemoryWatchFailed`: also a `subprocess.SubprocessError`, a sibling of `MemoryLimitExceeded`
-rather than a kind of it, since no breach was observed. Its cause is the read error, and it
-carries `cmd`, `limit`, the captured `output`/`stdout` and `stderr`, and `kill_error` (the
+rather than a kind of it, since no breach was observed. Its cause is the read error, also its
+`read_error` field; the message names that error's type and text on one bounded line, leaving out
+any text that holds a path and escaping any character that is not printable. It also carries `cmd`, `limit`, the captured `output`/`stdout` and `stderr`, and `kill_error` (the
 kill's own error, when that kill raised too; the timeout then fires and its partial output is
 carried). A watchdog that could not read would otherwise let the child run on with no bound at
 all until the drain ended, the outcome the caller asked the bound to prevent. Should the
@@ -501,6 +502,10 @@ the run's `peak` is then the sum when the walk stopped. A walk that reads more t
 (both in `src/boundedrun_memread.py`), raises `TreeWalkOverCap`, an `OSError`, and fails the
 watch: a child forking faster than the walk could otherwise keep one read from ever ending, and
 with it the comparison to the limit. Such a run raises `MemoryWatchFailed`, its tree killed.
+The seconds raise the subclass `TreeWalkOverTime`, and then the exception's `walk_over_time` is
+true: the limit that ran out was the walk's own, which a loaded host can cause as well as a child
+forking fast, so a caller may weigh a retry. The process count sets `walk_over_count`
+instead, which is always the child's own doing. The kill does not depend on which cap it was.
 
 **The two readers do not measure the same thing.** macOS's `phys_footprint` is what Activity
 Monitor calls Memory: private memory, compressed pages included. Linux's resident set counts

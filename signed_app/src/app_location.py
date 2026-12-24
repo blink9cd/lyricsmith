@@ -27,14 +27,17 @@ import plistlib
 import shutil
 import stat
 import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
-from xml.parsers.expat import ExpatError
 
+import atomic_write
+import launchd_agent
 from app_bundle import Refused
 from app_host import Host
+from app_install import same_entry
 
 #: The bound on one `lsregister` call; it answers in well under a second.
 LSREGISTER_TIMEOUT_S: Final = 30.0
@@ -42,8 +45,12 @@ LSREGISTER_TIMEOUT_S: Final = 30.0
 RETIRED: Final = "retired"
 ABSENT: Final = "absent"
 KEPT: Final = "kept"
-#: What a plist read can raise for a file that is not a property list.
-_UNREADABLE: Final = (OSError, ValueError, ExpatError)
+#: What a plist read can raise for a file that is not a readable property list.
+_UNREADABLE: Final = (OSError, *launchd_agent._PLIST_PARSE_ERRORS)
+#: Upper bound on an agent or bundle plist read into memory (1 MiB).
+_MAX_PLIST_BYTES: Final = 1024 * 1024
+#: Group or other write bits.
+_SHARED_WRITE: Final = stat.S_IWGRP | stat.S_IWOTH
 
 
 @dataclass(frozen=True)
@@ -54,6 +61,31 @@ class Retirement:
     reason: str = ""
 
 
+def _validate_ancestors(folder: Path, uid: int) -> None:
+    """Refuse unless every ancestor above `folder` is a safe directory."""
+    if sys.platform == "win32":  # pragma: only-on win32
+        return
+    resolved = folder.resolve()
+    for ancestor in reversed(resolved.parents):
+        try:
+            info = ancestor.lstat()
+        except OSError as error:  # pragma: no cover - ancestor vanished mid-check
+            raise Refused(
+                f"could not check ancestor {ancestor} ({type(error).__name__})"
+            ) from None
+        if not stat.S_ISDIR(info.st_mode):  # pragma: no cover - resolved parent is dir
+            raise Refused(f"{ancestor} is not a folder; refusing to install there")
+        if info.st_uid not in (uid, 0):
+            raise Refused(
+                f"{ancestor} belongs to another user; refusing to install there"
+            )
+        mode = stat.S_IMODE(info.st_mode)
+        if mode & _SHARED_WRITE and not (mode & stat.S_ISVTX):
+            raise Refused(
+                f"others can write ancestor {ancestor}; refusing to install there"
+            )
+
+
 def require_app_folder(
     folder: Path,
     data_dir: Path,
@@ -61,14 +93,14 @@ def require_app_folder(
     *,
     stat_fn: Callable[[Path], os.stat_result] = os.stat,
 ) -> Path:
-    """`folder`, made when missing, once it is safe to swap an app into.
+    """`folder`, made when missing, once it and its ancestors are safe to swap into.
 
     `data_dir` must already exist (the caller makes it private first). `stat_fn` is the
     seam a test replaces to put the data folder on another volume.
     """
     try:
         try:
-            folder.mkdir()
+            folder.mkdir(mode=0o755)
         except FileExistsError:
             # An existing file or link is judged below by lstat, not refused as an OSError.
             pass
@@ -82,12 +114,13 @@ def require_app_folder(
         raise Refused(f"{folder} is not a folder; refusing to install an app there")
     if found.st_uid != uid:
         raise Refused(f"{folder} belongs to another user; refusing to install there")
-    if found.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+    if found.st_mode & _SHARED_WRITE:
         raise Refused(f"others can write {folder}; refusing to install an app there")
     if found.st_dev != data.st_dev:
         raise Refused(
             f"{folder} is on another volume than {data_dir}; the app swap needs one"
         )
+    _validate_ancestors(folder, uid)
     return folder
 
 
@@ -123,12 +156,33 @@ def unregister(host: Host, bundle: Path) -> None:
     )
 
 
+def _norm_key(path: Path) -> str:
+    """Normalized realpath key for case-insensitive and symlink-aware comparison."""
+    return os.path.normcase(os.path.realpath(path))
+
+
 def agent_plists(launch_agents_dir: Path, own: Sequence[Path] = ()) -> list[Path]:
-    """Every plist in `launch_agents_dir`, sorted, then each of `own` that exists."""
-    found = (
-        sorted(launch_agents_dir.glob("*.plist")) if launch_agents_dir.is_dir() else []
-    )
-    return [*found, *(plist for plist in own if plist.exists())]
+    """Every plist in `launch_agents_dir`, sorted, then each unique existing `own` plist."""
+    found: list[Path] = []
+    try:
+        with os.scandir(launch_agents_dir) as entries:
+            found = sorted(
+                Path(entry.path) for entry in entries if entry.name.endswith(".plist")
+            )
+    except (FileNotFoundError, NotADirectoryError):
+        found = []
+    seen = {_norm_key(path) for path in found}
+    result = list(found)
+    for plist in own:
+        if not plist.exists():
+            continue
+        key = _norm_key(plist)
+        if key not in seen and not any(
+            same_entry(plist, existing) for existing in result
+        ):
+            seen.add(key)
+            result.append(plist)
+    return result
 
 
 def _program(document: dict[str, object]) -> str | None:
@@ -142,18 +196,31 @@ def _program(document: dict[str, object]) -> str | None:
     return None
 
 
+def _path_is_inside_bundle(program: str, bundle: Path, bundle_key: str) -> bool:
+    """Whether `program` lies at or under `bundle`, by inode or normalized realpath."""
+    candidate = Path(program)
+    for part in (candidate, *candidate.parents):
+        if same_entry(part, bundle) or _norm_key(part) == bundle_key:
+            return True
+    return False
+
+
 def agents_naming(bundle: Path, plists: Sequence[Path]) -> tuple[list[str], list[str]]:
     """The labels of the agents among `plists` that run a program inside `bundle`.
 
     The second list names each plist that could not be read, which a caller must treat
-    as possibly naming it. Paths are compared by their parts, so `Foo.app2` is not
-    inside `Foo.app`.
+    as possibly naming it. Paths are compared by inode and normalized realpath, so
+    case-insensitive volumes and symlinks match while `Foo.app2` does not match `Foo.app`.
     """
     naming: list[str] = []
     unreadable: list[str] = []
+    bundle_key = _norm_key(bundle)
     for plist in plists:
         try:
-            document = plistlib.loads(plist.read_bytes())
+            raw = atomic_write.read_bytes_nofollow(
+                plist, max_bytes=_MAX_PLIST_BYTES
+            ).data
+            document = plistlib.loads(raw)
         except _UNREADABLE:
             unreadable.append(plist.name)
             continue
@@ -161,7 +228,7 @@ def agents_naming(bundle: Path, plists: Sequence[Path]) -> tuple[list[str], list
             unreadable.append(plist.name)
             continue
         program = _program(document)
-        if program is not None and bundle in (Path(program), *Path(program).parents):
+        if program is not None and _path_is_inside_bundle(program, bundle, bundle_key):
             naming.append(str(document.get("Label", plist.stem)))
     return naming, unreadable
 
@@ -169,7 +236,10 @@ def agents_naming(bundle: Path, plists: Sequence[Path]) -> tuple[list[str], list
 def _bundle_id_of(bundle: Path) -> str | None:
     """`bundle`'s `CFBundleIdentifier`, or None when it cannot be read."""
     try:
-        info = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
+        raw = atomic_write.read_bytes_nofollow(
+            bundle / "Contents" / "Info.plist", max_bytes=_MAX_PLIST_BYTES
+        ).data
+        info = plistlib.loads(raw)
     except _UNREADABLE:
         return None
     found = info.get("CFBundleIdentifier") if isinstance(info, dict) else None

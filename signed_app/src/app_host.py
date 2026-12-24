@@ -34,6 +34,16 @@ from swgate_signing import git_environment
 #: It is swift_gate's one `git_environment`, under the name this library's callers import.
 tool_environment: Final[Callable[[Mapping[str, str]], dict[str, str]]] = git_environment
 
+
+def system_tool_environment(env: Mapping[str, str]) -> dict[str, str]:
+    """`tool_environment(env)` without `CODESIGN_ALLOCATE` or `DYLD_*` overrides."""
+    return {
+        key: value
+        for key, value in tool_environment(env).items()
+        if key != "CODESIGN_ALLOCATE" and not key.upper().startswith("DYLD_")
+    }
+
+
 #: The macOS tools a signed app runs, by absolute path: the system's own copies, never
 #: whichever one comes first on PATH. swift and git stay PATH lookups, since which
 #: toolchain and git to use is the user's choice. Callers keep naming them bare in an
@@ -43,6 +53,9 @@ SYSTEM_TOOLS: Final[Mapping[str, str]] = MappingProxyType(
         "codesign": "/usr/bin/codesign",
         "sips": "/usr/bin/sips",
         "iconutil": "/usr/bin/iconutil",
+        "ditto": "/usr/bin/ditto",
+        "xcrun": "/usr/bin/xcrun",
+        "spctl": "/usr/sbin/spctl",
         # Not on PATH at all: LaunchServices' own registration tool.
         "lsregister": (
             "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
@@ -93,11 +106,16 @@ def _run_real(
 
     A system tool named bare runs from its `SYSTEM_TOOLS` path.
     """
+    env = (
+        system_tool_environment(os.environ)
+        if argv and argv[0] in SYSTEM_TOOLS
+        else tool_environment(os.environ)
+    )
     return run_bounded(
         system_tool_argv(argv),
         timeout=timeout,
         cwd=cwd,
-        env=tool_environment(os.environ),
+        env=env,
     )
 
 
@@ -108,7 +126,7 @@ def real_host(
 
     `fstab` is the app's own choice, named by every caller: signed_app routes nothing.
     """
-    if sys.platform == "win32":
+    if sys.platform != "darwin":
         raise OSError(errno.ENOSYS, "a signed app needs macOS")
     return Host(
         home=Path.home(),

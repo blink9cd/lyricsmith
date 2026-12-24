@@ -386,7 +386,7 @@ def unreached_suites(
     """
     try:
         stems = _reached_stems(ast.parse(aggregator_source))
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError):
         stems = set()
     if stems is None:
         return []
@@ -418,16 +418,15 @@ def suite_reach_reason(
 def unreadable_aggregator_reason(
     tool_folder_name: str, error: Exception, suite_filenames: Sequence[str]
 ) -> str | None:
-    """Why an aggregator the caller could not READ leaves ``tests/`` suites unrun.
-
-    A read that failed (not UTF-8, unreadable, a broken link) reaches nothing, as
-    unparseable source does; the line names *error* so it is not mistaken for a
-    missing import, flattened to one line. ``None`` when there is no suite to miss.
-    """
+    """Why an unreadable aggregator leaves ``tests/`` suites unrun, or ``None``."""
     unreached = _suites_in(suite_filenames)
     if not unreached:
         return None
-    failure = " ".join(f"{type(error).__name__}: {error}".split())
+    if isinstance(error, OSError):
+        raw = error.strerror or type(error).__name__
+    else:
+        raw = f"{type(error).__name__}: {error}"
+    failure = " ".join(raw.split())
     return (
         f"{aggregator_filename(tool_folder_name)} beside grouped-suite dir "
         f"{SUITE_DIR_NAME}/ could not be read ({failure}), so it reaches none of "

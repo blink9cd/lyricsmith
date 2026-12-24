@@ -6,7 +6,8 @@ provider's (or a person's: the two cannot be told apart, and both are heard as o
 one carrying this tool's ``[by:machine timed]`` line is machine-timed, and an untimed
 text, from a ``.txt`` or an untimed ``.lrc`` album has yet to rename, is untimed. A
 track whose sidecars hold no text has no kind: any lyrics it has are in its frames,
-which this tool never reads. Nothing here writes.
+which this tool never reads. `plan_sidecars` refuses a timed text over album's lyrics cap,
+each line and its line break counted once for each of its stamps. Nothing here writes.
 """
 
 from __future__ import annotations
@@ -40,8 +41,7 @@ def text_kind(audio: Path) -> KindedText | None:
     if isinstance(lyrics, SyncedLyrics):
         machine = state.label is Source.MACHINE_TIMED
         kind = HeardKind.MACHINE_TIMED if machine else HeardKind.PROVIDER_TIMED
-        text = "\n".join(line.text for line in lyrics.lines)
-        return KindedText(kind, text_lines(text))
+        return KindedText(kind, text_lines(lyrics.plain_text()))
     if isinstance(lyrics, PlainLyrics):
         return KindedText(HeardKind.UNTIMED, text_lines(lyrics.text))
     return None

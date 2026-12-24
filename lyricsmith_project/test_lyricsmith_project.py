@@ -432,7 +432,10 @@ def load_tests(
     loader: unittest.TestLoader, tests: unittest.TestSuite, _pattern: str | None
 ) -> unittest.TestSuite:
     """unittest's hook: run this module's own tests plus every suite under tests/."""
-    grouped = loader.discover(str(_HERE / "tests"), top_level_dir=str(_HERE))
+    # tests/ is its own top level and holds no __init__.py, as album's and sweep's are: a
+    # second package named `tests` beside transcribe's stops mypy over the whole project.
+    suites = str(_HERE / "tests")
+    grouped = loader.discover(suites, top_level_dir=suites)
     return unittest.TestSuite([tests, grouped])
 
 

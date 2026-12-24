@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -30,8 +31,8 @@ _RUN_LOCK_DIR: Final = str(Path(__file__).resolve().parents[2] / "run_lock")
 
 
 def _add_path(directory: str) -> None:
-    """Append *directory* to ``sys.path`` unless it is already present."""
-    if directory not in sys.path:
+    """Append *directory* to ``sys.path`` when it exists and is not already present."""
+    if Path(directory).is_dir() and directory not in sys.path:
         sys.path.append(directory)
 
 
@@ -83,7 +84,10 @@ def held(path: Path) -> Iterator[None]:
     except OSError as error:
         raise SweepLockError(f"the lock cannot be made: {path}: {error}") from error
     try:
-        lock = run_lock.acquire(path, mode=_LOCK_MODE)
+        if os.name == "posix":  # pragma: only-on posix
+            lock = run_lock.acquire(path, private=True)
+        else:  # pragma: only-on win32
+            lock = run_lock.acquire(path, mode=_LOCK_MODE)
     # Any refusal other than another holder's (unopenable file, lockless filesystem)
     # is reported as a lock error so the sweep exits cleanly rather than with a traceback.
     except OSError as error:

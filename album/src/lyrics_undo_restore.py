@@ -9,22 +9,59 @@ raises to `lyrics_undo`'s per-track boundary, and `_SetAside` keeps what was don
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
 import lyrics_files
+import lyrics_manifest
 from lyrics_backup import load_before_frames
+from lyrics_cap import is_lrc_tag
 from lyrics_frames import same_frames
-from lyrics_model import ManifestSchemaError
+from lyrics_model import (
+    ExpandedTooLargeError,
+    FrameRecord,
+    ManifestSchemaError,
+    SyncedLyrics,
+    parse_lrc,
+)
 from lyrics_records import ManifestTrack, SidecarCopy, TrackBefore, is_mp3_name
 from lyrics_sidecar import read_bounded, sidecar_digest
 from lyrics_slots import Slot, check_slot, sidecar_slot, slot_entry
 from lyrics_tags import read_tags, restore_frames, strip_lyrics
+from lyrics_tags_alt import lines_frame
+from lyrics_word_notes import drop_stale_words
 
 #: The number the first displaced copy of a name takes, in effect: no suffix.
 _FIRST_COPY = 1
+
+
+def _as_lines(frame: FrameRecord) -> FrameRecord:
+    """*frame* as a backup made before the cap counted repeated lines records it.
+
+    That backup holds a repeated LRC tag as its lines, where the tag is now read as its
+    text (`lyrics_tags_alt`). Any other frame is itself. Raise `ExpandedTooLargeError`
+    when the lines pass the most a backup may hold, so no backup is of this tag.
+    """
+    if not isinstance(frame.payload, str) or not is_lrc_tag(frame):
+        return frame
+    lyrics = parse_lrc(frame.payload, limit=lyrics_manifest.MAX_MANIFEST_BYTES)
+    if not isinstance(lyrics, SyncedLyrics):
+        return frame
+    return lines_frame(lyrics, frame.desc)
+
+
+def _already_restored(
+    current: Sequence[FrameRecord], frames: Sequence[FrameRecord]
+) -> bool:
+    """Whether a non-MP3 track's *current* frames are the backup's *frames*, either way read."""
+    if same_frames(current, frames):
+        return True
+    try:
+        return same_frames([_as_lines(frame) for frame in current], frames)
+    except ExpandedTooLargeError:
+        return False
 
 
 def _restore_track_frames(
@@ -40,7 +77,7 @@ def _restore_track_frames(
         if not before.frames:
             return strip_lyrics(mp3)
         frames = load_before_frames(run_dir, before)
-        if same_frames(read_tags(mp3).frames, frames):
+        if _already_restored(read_tags(mp3).frames, frames):
             return False
         restore_frames(mp3, frames, None)
         return True
@@ -240,11 +277,15 @@ def _restore_track(
     """Restore one track's frames and sidecars, refusing a stray name before either.
 
     Return whether anything changed: the MP3 saved, or a sidecar written, replaced,
-    set aside, or removed. False means the track already matched its backup.
+    set aside, or removed. False means the track already matched its backup. A ``.ttml``
+    that does not match the ``.lrc`` left is removed too, and is not counted as a change.
     """
     _check_sidecar_names(mp3, before)
     check_slot(mp3)
     aside.mp3_saved = True
     aside.mp3_saved = _restore_track_frames(mp3, run_dir, track.id3_version, before)
-    sidecars = _restore_sidecars(mp3, run_dir, before, aside)
+    try:
+        sidecars = _restore_sidecars(mp3, run_dir, before, aside)
+    finally:  # One sidecar's restore can fail with the .lrc already back.
+        drop_stale_words(mp3)
     return aside.mp3_saved or sidecars or bool(aside.copies)

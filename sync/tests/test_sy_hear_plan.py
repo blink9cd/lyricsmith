@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sy_hear_cases  # noqa: E402 - puts the tool, src/ and album's fixtures on the path
 import at_models  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_hearing_log as hl  # noqa: E402 - import follows the sys.path bootstrap
+import sy_cases  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_hear_plan as hp  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_lrc  # noqa: E402 - import follows the sys.path bootstrap above
 from lyrics_changed import format_changed_list  # noqa: E402 - follows the bootstrap
@@ -86,6 +87,15 @@ class KindsTest(PlanCase):
         plan = self.plans()[self.untimed]
         self.assertIs(plan.action, hp.HearAction.ERROR_TEXT)
         self.assertIn("03 C.txt", plan.detail)
+
+    def test_a_text_its_stamps_repeat_past_the_cap_is_an_error_naming_it(self) -> None:
+        lrc = self.provider.with_suffix(".lrc")
+        lrc.write_text(
+            sy_cases.repeating_lrc("la " * 100), encoding="utf-8", newline="\n"
+        )
+        plan = self.plans()[self.provider]
+        self.assertIs(plan.action, hp.HearAction.ERROR_TEXT)
+        self.assertIn("01 A.lrc is too large", plan.detail)
 
     def test_a_sidecar_that_cannot_be_opened_is_an_error_naming_it(self) -> None:
         # Raised through the seam, so it holds wherever a mode-000 file can be read.

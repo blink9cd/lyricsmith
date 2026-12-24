@@ -69,6 +69,135 @@ class ResourcesTest(unittest.TestCase):
             self.assemble(**{"AppIcon.icns": self.icon.parent / "absent.icns"})
         self.assertIn("could not assemble", str(caught.exception))
 
+    def test_a_directory_resource_is_copied_recursively(self) -> None:
+        web = self.icon.parent / "web"
+        (web / "assets" / "deep").mkdir(parents=True)
+        (web / "index.html").write_bytes(b"<h1>hello</h1>\n")
+        (web / "assets" / "app.js").write_bytes(b"console.log(1);\n")
+        (web / "assets" / "deep" / "style.css").write_bytes(b"body {}\n")
+        bundle = self.assemble(web=web)
+        dest = bundle / "Contents" / "Resources" / "web"
+        self.assertEqual(
+            (dest / "index.html").read_text(encoding="utf-8"), "<h1>hello</h1>\n"
+        )
+        self.assertEqual(
+            (dest / "assets" / "app.js").read_text(encoding="utf-8"),
+            "console.log(1);\n",
+        )
+        self.assertEqual(
+            (dest / "assets" / "deep" / "style.css").read_text(encoding="utf-8"),
+            "body {}\n",
+        )
+
+    def test_an_empty_directory_resource_creates_the_empty_folder(self) -> None:
+        empty = self.icon.parent / "empty_dir"
+        empty.mkdir()
+        bundle = self.assemble(empty_dir=empty)
+        dest = bundle / "Contents" / "Resources" / "empty_dir"
+        self.assertTrue(dest.is_dir())
+        self.assertEqual(list(dest.iterdir()), [])
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks require elevated rights")
+    def test_a_symlink_file_resource_is_refused(self) -> None:
+        link = self.icon.parent / "link.icns"
+        link.symlink_to(self.icon)
+        with self.assertRaisesRegex(app_bundle.Refused, "symlink"):
+            self.assemble(**{"AppIcon.icns": link})
+        self.assertEqual(list(self.out_dir.iterdir()), [])
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks require elevated rights")
+    def test_a_symlink_directory_resource_is_refused(self) -> None:
+        real_dir = self.icon.parent / "real_web"
+        real_dir.mkdir()
+        link_dir = self.icon.parent / "link_web"
+        link_dir.symlink_to(real_dir)
+        with self.assertRaisesRegex(app_bundle.Refused, "symlink"):
+            self.assemble(web=link_dir)
+        self.assertEqual(list(self.out_dir.iterdir()), [])
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks require elevated rights")
+    def test_a_symlink_inside_a_directory_resource_is_refused(self) -> None:
+        cases = ("file_link", "dir_link", "broken_link")
+        for kind in cases:
+            with self.subTest(kind=kind):
+                web = self.icon.parent / f"web_{kind}"
+                sub = web / "sub"
+                sub.mkdir(parents=True)
+                (web / "index.html").write_bytes(b"ok")
+                if kind == "file_link":
+                    (sub / "linked.txt").symlink_to(self.icon)
+                elif kind == "dir_link":
+                    other = self.icon.parent / "other_dir"
+                    other.mkdir(exist_ok=True)
+                    (sub / "linked_dir").symlink_to(other)
+                else:
+                    (sub / "broken").symlink_to(self.icon.parent / "nonexistent")
+                with self.assertRaisesRegex(app_bundle.Refused, "symlink"):
+                    self.assemble(web=web)
+                self.assertEqual(list(self.out_dir.iterdir()), [])
+
+
+class AdhocIdentityTest(unittest.TestCase):
+    """read_identity with allow_adhoc=True falls back to '-' only when unconfigured."""
+
+    def setUp(self) -> None:
+        self.kit = fx.make_host_kit(self, script=_SCRIPT, product="invented")
+        self.setting = self.kit.home / ".config" / "invented" / "signing.toml"
+
+    def write_setting(self, text: str) -> None:
+        """Write `text` as the signing setting."""
+        self.setting.parent.mkdir(parents=True, exist_ok=True)
+        self.setting.write_text(text, encoding="utf-8", newline="\n")
+
+    def test_missing_setting_with_allow_adhoc_returns_dash(self) -> None:
+        identity = app_bundle.read_identity(
+            self.kit.host, self.setting, allow_adhoc=True
+        )
+        self.assertEqual(identity, "-")
+        self.assertEqual(identity, app_bundle.ADHOC_IDENTITY)
+
+    def test_missing_setting_with_allow_adhoc_emits_warning(self) -> None:
+        warnings: list[str] = []
+        identity = app_bundle.read_identity(
+            self.kit.host, self.setting, allow_adhoc=True, warn=warnings.append
+        )
+        self.assertEqual(identity, app_bundle.ADHOC_IDENTITY)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("~/.config/invented/signing.toml", warnings[0])
+        self.assertIn("ad-hoc", warnings[0])
+
+    def test_configured_setting_with_allow_adhoc_returns_identity_silently(
+        self,
+    ) -> None:
+        self.write_setting(f'identity = "{fx.FAKE_IDENTITY}"\n')
+        warnings: list[str] = []
+        identity = app_bundle.read_identity(
+            self.kit.host, self.setting, allow_adhoc=True, warn=warnings.append
+        )
+        self.assertEqual(identity, fx.FAKE_IDENTITY)
+        self.assertEqual(warnings, [])
+
+    def test_malformed_setting_with_allow_adhoc_is_still_refused(self) -> None:
+        self.write_setting(f"identity = 7 # {fx.FAKE_TEAM}\n")
+        warnings: list[str] = []
+        with self.assertRaises(app_bundle.Refused) as caught:
+            app_bundle.read_identity(
+                self.kit.host, self.setting, allow_adhoc=True, warn=warnings.append
+            )
+        self.assertNotIn(fx.FAKE_TEAM, str(caught.exception))
+        self.assertEqual(warnings, [])
+
+    def test_setting_inside_checkout_with_allow_adhoc_is_still_refused(self) -> None:
+        self.write_setting(f'identity = "{fx.FAKE_IDENTITY}"\n')
+        self.kit.tools.repos.append(self.kit.home)
+        warnings: list[str] = []
+        with self.assertRaises(app_bundle.Refused) as caught:
+            app_bundle.read_identity(
+                self.kit.host, self.setting, allow_adhoc=True, warn=warnings.append
+            )
+        self.assertIn("outside every checkout", str(caught.exception))
+        self.assertEqual(warnings, [])
+
 
 class IdentityGitBoundTest(unittest.TestCase):
     """read_identity's git queries are bounded by swift_gate's one git timeout."""

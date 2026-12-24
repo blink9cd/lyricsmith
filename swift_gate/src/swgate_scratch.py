@@ -215,16 +215,20 @@ def _open_judged_base(base: Path) -> int:  # pragma: only-on posix
 
 
 def _open_trusted_parent(base: Path) -> int:  # pragma: only-on posix
-    """*base*'s parent, created if absent, opened and judged by :func:`_require_trusted_parent`.
+    """*base*'s parent, created if absent, opened no-follow and judged trusted.
 
-    Its links are followed: :func:`canonical_base` resolved them, and the trust is placed
-    in the folder they lead to. A failure to make or open it is ``create``.
+    :func:`canonical_base` already resolved parent links, so opening with ``O_NOFOLLOW``
+    closes any swap of *base*'s parent to a symlink. A failure to make or open it is
+    ``create``.
     """
     if sys.platform == "win32":  # pragma: only-on win32
         raise _no_posix_folders()
     try:
         base.parent.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(base.parent, os.O_RDONLY | os.O_DIRECTORY)
+        descriptor = os.open(
+            base.parent,
+            os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0),
+        )
     except OSError as exc:
         raise ScratchError("create", exc) from exc
     try:
@@ -407,3 +411,62 @@ def _require_trusted_parent(
             "without the sticky bit: choose another --scratch-path, or run chmod go-w "
             "on that folder"
         )
+
+
+_CODECOV_GLOB = "codecov/*.json"
+# Where SwiftPM puts dependencies under the scratch dir: their files are theirs.
+_DEPENDENCY_DIRS = frozenset({"checkouts", "repositories", "artifacts"})
+
+
+def _stale_reports(scratch: Path) -> list[Path]:
+    """The coverage reports under *scratch*, outside SwiftPM's dependency folders."""
+    found = list(scratch.glob(_CODECOV_GLOB))
+    for child in sorted(scratch.iterdir()):
+        # A link is skipped as rglob skips one below: SwiftPM links `debug` to its
+        # triple's folder, and following it would find each report twice.
+        if child.is_dir() and not child.is_symlink():
+            if child.name not in _DEPENDENCY_DIRS:
+                found.extend(child.rglob(_CODECOV_GLOB))
+    return found
+
+
+def clear_stale_reports(scratch: Path) -> None:
+    """Delete every earlier coverage report under *scratch*; a failure is a ScratchError.
+
+    SwiftPM's dependency folders are skipped, and symlinked ``codecov/`` folders or paths
+    resolving outside *scratch* are refused before unlinking.
+    """
+    try:
+        scratch_root = scratch.resolve(strict=True)
+        for stale in _stale_reports(scratch):
+            parent = stale.parent
+            if parent.is_symlink() or not parent.resolve(strict=True).is_relative_to(
+                scratch_root
+            ):
+                raise OSError(errno.ELOOP, "refusing symlinked codecov directory")
+            stale.unlink()
+    except OSError as exc:
+        raise ScratchError("clear", exc) from exc
+
+
+def copy_regular_nofollow(src: Path, dest: Path) -> Path:
+    """Copy regular file *src* to new *dest* without following symlinks on either."""
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    binary = getattr(os, "O_BINARY", 0)
+    src_fd = os.open(src, os.O_RDONLY | nofollow | binary)
+    try:
+        info = os.fstat(src_fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(errno.EINVAL, "not a regular file")
+        mode = stat.S_IMODE(info.st_mode) & 0o777
+        dst_fd = os.open(
+            dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow | binary, mode
+        )
+    except BaseException:
+        os.close(src_fd)
+        raise
+    with os.fdopen(src_fd, "rb") as reader, os.fdopen(dst_fd, "wb") as writer:
+        if sys.platform != "win32":  # pragma: no branch - win32 has no fchmod on 3.11
+            os.fchmod(dst_fd, mode)
+        shutil.copyfileobj(reader, writer)
+    return dest

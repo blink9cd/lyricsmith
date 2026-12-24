@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from pathlib import Path
 
 # Inkscape discovery (no literal drive path: the fallback derives from %ProgramFiles%, §7/§8).
@@ -45,19 +46,23 @@ def discover_inkscape(override: str | None) -> str:
     PATH); the Windows one derives from ``%ProgramFiles%``; neither is a machine-specific path
     (§7/§8).
     """
-    if override:
-        return override
-    env_value = os.environ.get(_INKSCAPE_ENV)
+    cleaned_override = override.strip() if override is not None else ""
+    if cleaned_override:
+        return cleaned_override
+    env_value = os.environ.get(_INKSCAPE_ENV, "").strip()
     if env_value:
         return env_value
     on_path = shutil.which(_INKSCAPE_BIN)
     if on_path:
         return on_path
-    if _MACOS_INKSCAPE_APP.is_file():
+    if _MACOS_INKSCAPE_APP.is_file() and os.access(_MACOS_INKSCAPE_APP, os.X_OK):
         return str(_MACOS_INKSCAPE_APP)
-    program_files = os.environ.get(_PROGRAM_FILES_ENV)
-    if program_files:
-        candidate = Path(program_files, *_INKSCAPE_INSTALL_SUBDIR, _INKSCAPE_EXE)
-        if candidate.is_file():
-            return str(candidate)
+    if sys.platform == "win32":
+        program_files = os.environ.get(_PROGRAM_FILES_ENV, "").strip()
+        if program_files:
+            base = Path(program_files)
+            if base.is_absolute():
+                candidate = base.joinpath(*_INKSCAPE_INSTALL_SUBDIR, _INKSCAPE_EXE)
+                if candidate.is_file():
+                    return str(candidate)
     return _INKSCAPE_BIN

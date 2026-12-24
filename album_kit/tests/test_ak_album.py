@@ -251,6 +251,98 @@ class SelectionAndLockTest(_TempCase):
                 pass  # pragma: no cover - unreachable because link is refused
         self.assertFalse(called)
 
+    def test_walk_album_skips_non_dot_lock_folder_and_rechecks_entered_dir(
+        self,
+    ) -> None:
+        custom = ak_layout.ToolLayout(
+            tool_name="sample_tool",
+            run_folder_name=".sample_run",
+            is_track_name=lambda name: name.endswith(".flac"),
+            lock_folder_name="shared_locks",
+        )
+        album = self.tmp / "album"
+        (album / "shared_locks").mkdir(parents=True)
+        (album / "shared_locks" / "01.flac").write_bytes(b"ignored")
+        (album / "02.flac").write_bytes(b"real")
+        found = ak_album.walk_album(album, custom)
+        self.assertEqual(found.tracks, (album / "02.flac",))
+
+        # A folder swapped for a symlink after os.walk listed it is not read.
+        raced_album = self.tmp / "raced_walk"
+        sub = raced_album / "sub"
+        sub.mkdir(parents=True)
+        (raced_album / "02.flac").write_bytes(b"real")
+        (sub / "03.flac").write_bytes(b"real")
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "04.flac").write_bytes(b"ext")
+        real_walk = os.walk
+
+        def _raced_walk(
+            top: Path,
+            onerror: object = None,
+            followlinks: bool = False,
+        ) -> list[tuple[str, list[str], list[str]]]:
+            entries = list(real_walk(top, followlinks=followlinks))
+            # Replace sub with a symlink before walk_album processes sub's entry.
+            (sub / "03.flac").unlink()
+            sub.rmdir()
+            os.symlink(outside, sub)
+            return entries
+
+        with mock.patch.object(os, "walk", side_effect=_raced_walk):
+            found_raced = ak_album.walk_album(raced_album, custom)
+        self.assertEqual(found_raced.tracks, (raced_album / "02.flac",))
+
+        # Vanished subdir and vanished entry during walk are skipped cleanly.
+        fake_walk = [
+            (str(raced_album), ["gone_dir"], ["gone.flac", "02.flac"]),
+            (str(raced_album / "gone_dir"), [], ["05.flac"]),
+        ]
+        with mock.patch.object(os, "walk", return_value=fake_walk):
+            found_gone = ak_album.walk_album(raced_album, custom)
+        self.assertEqual(found_gone.tracks, (raced_album / "02.flac",))
+
+    def test_album_relative_handles_symlink_loop_without_runtime_error(self) -> None:
+        album = self.tmp / "album"
+        album.mkdir()
+        loop = album / "loop"
+        os.symlink(loop, loop)
+        with self.assertRaises(ak_errors.AlbumUnusableError):
+            ak_album.album_relative(album, loop)
+
+    def test_album_lock_default_acquire_and_post_acquire_link_recheck(self) -> None:
+        album = self.tmp / "album"
+        album.mkdir()
+        with ak_album.album_lock(album, _LAYOUT) as lock_path:
+            self.assertTrue(lock_path.is_file())
+            with self.assertRaises(ak_album.LockHeldError):
+                with ak_album.album_lock(album, _LAYOUT):
+                    pass  # pragma: no cover - unreachable because lock is held
+        if sys.platform != "win32":
+            self.assertEqual(lock_path.stat().st_mode & 0o077, 0)
+            # Non-regular file (FIFO) at lock path is refused and descriptor closed.
+            fifo = self.tmp / "lock.fifo"
+            os.mkfifo(fifo)
+            with self.assertRaises(OSError):
+                ak_album.acquire_album_lock(fifo)
+
+        # If a symlink is raced in during acquire, album_lock releases and raises.
+        raced_album = self.tmp / "raced_album"
+        raced_album.mkdir()
+        outside = self.tmp / "outside_lock"
+        outside.mkdir()
+        held = _FakeLock()
+
+        def _race_acquire(path: Path) -> _FakeLock:
+            os.symlink(outside, raced_album / _LAYOUT.run_folder_name)
+            return held
+
+        with self.assertRaises(ak_run_folders.RunFolderLinkError):
+            with ak_album.album_lock(raced_album, _LAYOUT, acquire=_race_acquire):
+                pass  # pragma: no cover - unreachable because post-check refuses
+        self.assertEqual(held.released, 1)
+
 
 class DeferredInterruptTest(unittest.TestCase):
     """`deferred_interrupt` defers SIGINT on the main thread and restores handlers."""

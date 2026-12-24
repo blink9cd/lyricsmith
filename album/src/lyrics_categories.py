@@ -9,7 +9,8 @@ sweep's totals, count the same way from a `ManifestTrack` alone:
   read, or a manifest written before the field existed), the categories fall back to
   `held_before`, an approximation.
 - `held_before` names what a track held before the run, from its ``before`` block:
-  synced when it held a `SYLT` frame timed in milliseconds or a ``.lrc`` copy, else
+  synced when it held a `SYLT` frame timed in milliseconds, a tag kept as LRC text
+  because its stamps repeat its lines past the lyrics cap, or a ``.lrc`` copy, else
   untimed when it held any other lyrics frame or a ``.txt`` copy, else nothing. It
   reads the backup's records, never the files, so a ``.lrc`` holding no time stamp,
   or a placeholder `SYLT` of stamps alone, still counts as synced here; outside a
@@ -138,8 +139,14 @@ def _copied(before: TrackBefore, suffix: str) -> bool:
 
 
 def _timed(frame: FrameExport) -> bool:
-    """True for a SYLT timed in milliseconds; one timed in MPEG frames reads untimed."""
-    return frame.kind is FrameKind.SYLT and frame.format == SYLT_MILLISECONDS
+    """True for a SYLT timed in milliseconds; one timed in MPEG frames reads untimed.
+
+    A USLT exported as ``.lrc`` is a timed tag too large to read as its lines
+    (`lyrics_backup`), so it is timed too.
+    """
+    if frame.kind is FrameKind.USLT:
+        return frame.file.endswith(LRC_SUFFIX)
+    return frame.format == SYLT_MILLISECONDS
 
 
 def held_before(before: TrackBefore | None) -> HeldBefore | None:

@@ -11,7 +11,11 @@ import sy_cases  # noqa: E402 - puts the tool, src/ and album's fixtures on the 
 import sy_kind  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_lrc  # noqa: E402 - import follows the sys.path bootstrap above
 from lyrics_hearing_log import HeardKind  # noqa: E402 - follows the bootstrap above
-from lyrics_sidecar import UNREADABLE  # noqa: E402 - follows the bootstrap above
+from lyrics_records import MAX_LYRICS_CHARS  # noqa: E402 - follows the bootstrap above
+from lyrics_sidecar import (  # noqa: E402 - follows the bootstrap above
+    UNREADABLE,
+    SidecarTooLargeError,
+)
 from sy_types import Label  # noqa: E402 - import follows the sys.path bootstrap above
 
 fixtures = sy_cases.fixtures
@@ -59,3 +63,21 @@ class KindTest(sy_cases.IsolatedCase):
         audio.with_suffix(".txt").write_bytes(b"\xc3\x28 not UTF-8\n")
         with self.assertRaises(UNREADABLE):
             sy_kind.text_kind(audio)
+
+    def test_a_lrc_whose_stamps_repeat_a_long_line_past_the_cap_raises(self) -> None:
+        with self.assertRaisesRegex(SidecarTooLargeError, r"01 A\.lrc is too large"):
+            self.kind(lrc=sy_cases.repeating_lrc("la " * 100))
+
+    def test_lines_up_to_the_cap_are_taken(self) -> None:
+        line = "a" * (MAX_LYRICS_CHARS // 64 - 1)
+        at_cap = sy_cases.repeating_lrc(line, stamps=64)
+        found = self.kind(lrc=at_cap)
+        assert found is not None
+        self.assertEqual(found.lines, (line,) * 64)
+        with self.assertRaises(SidecarTooLargeError):
+            self.kind(lrc=f"{at_cap}[59:00.000]\n", album="Over")
+
+    def test_a_chorus_with_several_stamps_is_taken_whole(self) -> None:
+        found = self.kind(lrc=sy_cases.repeating_lrc("la la", stamps=40))
+        assert found is not None
+        self.assertEqual(found.lines, ("la la",) * 40)

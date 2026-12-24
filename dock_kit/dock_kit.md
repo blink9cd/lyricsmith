@@ -23,16 +23,22 @@ item, runs the tool's command on it, records the result and posts one notificati
 - `src/dk_settings_spec.py` parses a manifest's declared tool settings and
   `collapsed_groups`; `src/dk_settings_values.py` reads and writes their stored values
   (`tool-settings.json`), checks each value, and turns them into argv parts.
+- `src/dk_secrets_spec.py` parses a manifest's declared `secrets` (`raw`, `env`, `toml_key`)
+  and validates their `~/...` targets.
+- `src/dk_action_button.py` parses `symbol` and `again_label`, how an action looks as a
+  button.
 - `src/dk_action_offers.py` parses `offered_on` and `offer_when.because`, and checks the
   rules that tie one action to another once every action is parsed.
 - `src/dk_view_spec.py` parses the `app`, `record` and `tracks` sections the Dock app
-  reads, and an action's `pictures`.
+  reads, and an action's `pictures`; `src/dk_media_callouts.py` parses `media` and `callouts`.
 - `src/dk_manifest_fields.py` holds the validators the parsers share, `ManifestError`,
   `SummarySpec`, and the kit's one cut rule, `cut_to_limit`, which the notifications and
   `running.json` share; `dk_manifest` re-exports `ManifestError` and `SummarySpec`.
 - `src/dk_spool.py` is the spool queue: enqueue, list, claim and finish jobs.
-- `src/dk_expand.py` expands a dropped folder into the files it queues, when the
-  manifest's `accepts.expand` is true.
+- `src/dk_accepts.py` parses the manifest's `accepts`.
+- `src/dk_enqueue.py` queues a drop: it checks each item, expands each folder, and asks
+  about a large drop. `src/dk_expand.py` expands a dropped folder into what it queues, and
+  `src/dk_ask.py` shows the question.
 - `src/dk_history.py` appends and reads the run history.
 - `src/dk_notify.py` posts one macOS notification per finished item.
 - `src/dk_handoff.py` hands each finished or stranded job to the installed Dock app,
@@ -98,16 +104,48 @@ Each file is created whole (a hard link from a finished staging file), so a read
 never sees half of one; hidden names, which is what a staging file has, are ignored.
 
 **What a drop queues.** Each dropped item the tool takes is one job, a folder included.
-With `accepts.expand` true, a dropped folder is a container instead: it queues one job
-for each regular file directly inside it whose lowercased name ends with an accepted
-extension, sorted by name, skipping hidden names and subfolders and following a symlink
-only to a regular file. A dropped file is still one job, and the jobs keep the drop's
-order. A folder holding no such file queues nothing and is not refused: stderr says
-`nothing to queue in <folder>: no <extensions> file directly inside`, and one
-notification, titled by the folder's name, says
-`nothing to queue: no matching file inside`. A folder that cannot be listed is refused
-with the system's reason, as an unreadable item is. The `queued` line counts the jobs,
-not the dropped items.
+With `accepts.expand` set, a dropped folder is a container instead, and queues one job for
+each thing inside that the mode names:
+
+| `expand` | A dropped folder queues |
+| --- | --- |
+| `files` | Each regular file directly inside whose lowercased name ends with an accepted extension, sorted by name; subfolders are skipped. |
+| `files-recursive` | The same files at any depth, sorted by path. A folder holding one of the manifest's `skip_folders_holding` names is passed over whole. |
+| `albums` | Each music album the folder stands for, in the finder's order (see "Albums" below). |
+
+Every mode skips hidden names and never enters a linked folder; a symlink to a file
+counts only when it leads to a regular file. A dropped file is still one job, the jobs
+keep the drop's order, and a file named twice (dropped beside its folder, or linked to)
+is queued once. The `queued` line counts the jobs, not the dropped items.
+
+Only `run`, which is what a drop runs, expands. Any other action is offered on a finished
+row, whose item is already one job, so its folder is queued as it is: expanding it again
+could undo something other than that row.
+
+- **Nothing inside.** The folder queues nothing and is not refused: stderr says
+  `nothing to queue in <folder>: no <extensions> file inside` (`directly inside` for
+  `files`, and `no album inside` for `albums`), and one notification, titled by the
+  folder's name, says so too.
+- **A folder that cannot be listed.** The dropped folder itself is refused with the
+  system's reason, as an unreadable item is. One inside it is passed over: stderr names it,
+  and one notification counts them.
+- **Too much.** A folder holding more than `MAX_EXPAND_ITEMS` jobs (`src/dk_expand.py`) is
+  refused.
+
+**Asking about a large drop.** When dropped folders bring more than `ASK_ABOVE` jobs
+(`src/dk_enqueue.py`), the kit asks first, in a macOS dialog, since a drop has no
+terminal: `Queue 1,200 albums from Albums?`. Only a click on **Queue** queues them.
+Cancel, the Return key, no answer in five minutes, and a dialog that cannot be shown
+each queue nothing of the drop, count every dropped item as refused, post one
+notification, and exit `1`. `--yes` skips the question. Files dropped by themselves were
+chosen one by one, so they never raise it, however many.
+
+**Albums.** The kit knows no music. A tool whose manifest says `albums` hands
+`dock_kit.main` an `albums` finder (`AlbumFinder` in `src/dk_expand.py`), which is
+called with the dropped folder, the manifest's `album_extensions`, and the folder its
+`library_setting` holds, or None while that is unset. Without a finder such a drop exits
+`2`, and so that no folder is split against the wrong library, a settings file that does
+not read refuses it.
 
 **Draining.** The drainer lists `pending/` oldest first, moves a job to `running/` before
 running it, and removes the file when the run is over. A job is in `running/` only while
@@ -156,8 +194,9 @@ the start and end times in ISO UTC, and four later fields:
 
 **`values["look"]` is the Dock app's contract.** The app counts a finished run as needing a
 look when `values["look"]` reads as an integer above 0, or when its exit code is not 0; a
-run with no `look` value counts only when it failed. Once the queue is empty, the finished
-runs that need a look and have not been opened in the app make up its Dock badge. A tool
+run with no `look` value counts only when it failed. The finished runs that need a look
+and have not been opened in the app make up its Dock badge; waiting and running jobs never
+badge. A tool
 fills `look` by naming a summary group or a `sums` entry `look` (`dock_kit_manifest.md`,
 Summary), such as the sample manifest's sum of its `skipped` and `errors` groups. The key is
 `Seen.lookKey` in the app's `DockCore`.
@@ -400,14 +439,21 @@ file>)`; `samples/example_entry.py` is one. The options are named, never positio
 | Option | Meaning |
 | --- | --- |
 | `--mode` | Required: one of the modes below. |
-| `--items` | The dropped files or folders; required by `enqueue` and `enqueue-and-drain`, refused by the rest. |
+| `--items` | The dropped files or folders; required by `enqueue` and `enqueue-and-drain` for item-scoped actions, omitted for `global` actions, and refused by the rest. |
 | `--via-app` | `enqueue-and-drain` only: with the Dock app installed, open it on the first job queued, before the drain (what the Quick Action passes); a usage error beside any other mode. |
+| `--yes` | `enqueue` and `enqueue-and-drain` only: queue a large folder's jobs without asking first (default: ask). |
 | `--action` | The action those two queue the items for (default `run`); a name the manifest does not declare is a usage error, and the option is refused beside any other mode. |
 | `--job` | The job id `stop` and `remove` act on, given once; `forget` takes it once per run to remove. Required by those three, refused by the rest. |
 | `--rows` | How many history rows `status` shows (default 5). |
 | `--format` | `status`'s output: `text` (the default) or `json`, the status document below; refused beside any other mode. |
 | `--python` | `install-app` only: `<role>=<path>`, the interpreter for a role the manifest's commands name, once per role; `=<path>` names the one the app runs the entry with (default: this interpreter). |
-| `--signing-config` | `install-app` only: the signing setting naming the codesign identity (default `~/.config/swift_gate/signing.toml`, `~` being the home). |
+| `--signing-config` | `install-app` or `build-portable`: the signing setting naming the codesign identity (default `~/.config/swift_gate/signing.toml`, `~` being the home). |
+| `--out-dir` | `build-portable` only: destination directory for the signed `.app` bundle (and notarized `.app.zip` when `--notarize-profile` is set). |
+| `--formula` | `build-portable` only: Homebrew formula token resolved at runtime under `/opt/homebrew/opt/<formula>` or `/usr/local/opt/<formula>`. |
+| `--python-rel` | `build-portable` only: prefix-relative Python interpreter path inside the formula (default `libexec/venv/bin/python`). |
+| `--entry-rel` | `build-portable` only: prefix-relative dock entry script path inside the formula (default `libexec/dock/<entry filename>`). |
+| `--secure-timestamp` | `build-portable` only: attach an Apple secure timestamp (`--timestamp`) when signing. |
+| `--notarize-profile` | `build-portable` only: Keychain profile name for `xcrun notarytool` submission, stapling, Gatekeeper check, and release archiving (implies `--secure-timestamp`). |
 
 | Mode | What it does |
 | --- | --- |
@@ -422,6 +468,7 @@ file>)`; `samples/example_entry.py` is one. The options are named, never positio
 | `uninstall-quick-action` | Removes the Quick Action, only if the kit made it. |
 | `install-app` | Builds, signs and installs the manifest's Dock app into `~/Applications`, then prints its path and a line on allowing its notifications ([dock_kit_app.md](dock_kit_app.md)). |
 | `uninstall-app` | Removes the Dock app, only if the kit made it, with `app.json` and `app-notifications.json`; the queue, the history, `roles.json`, `app-seen.json`, and `app-settings.json` stay. |
+| `build-portable` | Builds and signs a portable Homebrew Dock app into `--out-dir` with hardened runtime and zero build-machine paths in `dock-app.json` (`homebrew` block only), skipping `~/Applications` and linked-worktree checks, and optionally notarizes it when `--notarize-profile` is given. |
 
 Refused items are counted and reported per item, never silently dropped; the items the
 manifest does take are still queued and run. An item that cannot even be checked (a
@@ -473,9 +520,10 @@ know, so a later kit may add one.
 | `skipped_history_lines` | History lines that were not records, a torn last line included; a cleared line is not counted. |
 | `history_total` | Every record the history holds, past `--rows` too, so the app can tell whether `history` is all of it. |
 | `cleared_items` | Each item whose newest run `forget` removed while an older run of it stays, with no run of it since, in the order their cleared lines stand (see "Queue and history"): the app offers no action on its rows. |
-| `actions` | Each action, `run` first, in button order: `name`, `label`, `confirm` (or `null`), `offer_when`, `null` or the manifest's own object form, `{"field": ..., "above": ..., "reason": ...}` (`reason` `null` when the manifest gives none), `symbol` (the action's SF Symbol, or `null`), `tracks`, the action's own tracks guide in the top-level `tracks`'s shape, or `null` for an action read through the top-level one, `offered_on`, the actions on whose rows it is offered (`["run"]` when the manifest gives none), and `pictures`, `null` or a list of `{"label": ..., "files": [...], "action": ...}`. `offer_when` also holds `because`, a list of `{"field": ..., "above": ..., "reason": ...}`, empty when the manifest gives none. |
-| `tracks` | The manifest's `tracks` section in its own shape, or `null`; `overrides`, `reasons` and `notes` are always present, empty (`[]`, `[]`, `{}`) when the manifest leaves them out. |
-| `cover` | The manifest's `app.cover`, `{"files": [...], "embedded": ...}`, or `null` without one. |
+| `actions` | Each action, `run` first, in button order: `name`, `label`, `confirm` (or `null`), `offer_when`, `null` or the manifest's own object form, `{"field": ..., "above": ..., "reason": ...}` (`reason` `null` when the manifest gives none), `symbol` (the action's SF Symbol, or `null`), `tracks`, the action's own tracks guide in the top-level `tracks`'s shape, or `null` for an action read through the top-level one, `offered_on`, the actions on whose rows it is offered (`["run"]` when the manifest gives none, `[]` for global actions), `pictures`, `null` or a list of `{"label": ..., "files": [...], "action": ...}`, and `scope` (`"global"` when global, omitted for item actions). `media`, in the top-level one's shape, and `callouts`, a list in the manifest's shape with `above` filled in, are left out, not `null`, when the action declares none. `offer_when` also holds `because`, a list of `{"field": ..., "above": ..., "reason": ...}`, empty when the manifest gives none. |
+| `tracks` | The manifest's `tracks` section in its own shape, or `null`; `overrides`, `reasons` and `notes` are always present, empty (`[]`, `[]`, `{}`) when the manifest leaves them out, while `changes` and `run_notes` are themselves left out. |
+| `media` | The manifest's `media` with both labels filled in; left out, not `null`, without one. |
+| `cover` | The manifest's `app.cover`, `{"files": [...], "embedded": ...}`, or `null` without one; each of `row_thumbnail`, `show_on_finished` and `show_squareness` is there, `true`, only when the manifest turns it on. |
 
 `running` is shown only while a drainer holds the lock: a `running.json` with none is one
 a stopped drainer left, and the next drainer removes it. The process group and the

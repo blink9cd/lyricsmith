@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import sy_hear_cases  # noqa: E402 - puts the tool, src/ and album's fixtures on the path
 import lyrics_heard_store as hs  # noqa: E402 - import follows the sys.path bootstrap
+import sy_cases  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_heard_dir as hd  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_kind  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_lrc  # noqa: E402 - import follows the sys.path bootstrap above
@@ -101,3 +102,7 @@ class SpentTest(sy_hear_cases.HearCliCase):
             with self.subTest(seam=seam):
                 with mock.patch.object(hd.sy_kind, "text_kind", seam):
                     self.assertFalse(hd._is_released(audio, fingerprint))
+
+    def test_a_text_its_stamps_repeat_past_the_cap_releases_nothing(self) -> None:
+        audio = self.track(sy_cases.repeating_lrc("la " * 100))
+        self.assertEqual([r.path for r in self.clean().listing.records], [audio])

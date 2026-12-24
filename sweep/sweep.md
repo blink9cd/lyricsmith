@@ -222,7 +222,8 @@ such an album is never visited. Under it or `--refetch-untimed`, a track holding
 frame over `album`'s lyrics cap is named the same way, with `album`'s reason (`a USLT
 frame is too large: over 65536 characters`), since either run judges the frame junk and
 asks the track again; it is counted by what it holds beside that frame, a sidecar it
-cannot read holding nothing. Without either option `album` ends such a track as its
+cannot read holding nothing. A timed `.lrc` whose stamps repeat its lines past the cap is
+counted unreadable (`SidecarTooLargeError`), option or none. Without either option `album` ends such a track as its
 error, so it is counted unreadable.
 
 ### The two link rules

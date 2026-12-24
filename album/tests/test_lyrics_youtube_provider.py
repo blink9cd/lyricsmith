@@ -171,6 +171,16 @@ class TimedLinesTest(_ProviderCase):
         answer = self.provider.answer_all_kinds(QUERY)
         self.assertEqual(answer, LrcAnswer(synced=None, plain=text))
 
+    def test_untimed_text_whose_stamps_repeat_past_the_cap_is_passed_over(self) -> None:
+        text = "An invented opening\n" + fixtures.repeated_lrc()
+        self.serve(_found(yr.plain_browse_reply(text)))
+        result = self.fetch()
+        self.assertIsNone(result.lyrics)
+        self.assertEqual(
+            [a.outcome for a in result.attempts], [lm.AttemptOutcome.EMPTY] * 2
+        )
+        self.assertIn("too large", result.attempts[1].detail)
+
     def test_an_oversized_untimed_answer_reaches_the_chain_unread(self) -> None:
         text = "[00:09.00]" + "invented " * (lr.MAX_LYRICS_CHARS // 9 + 1)
         self.serve(_found(yr.plain_browse_reply(text)))

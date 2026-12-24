@@ -12,8 +12,12 @@ import sy_types as st  # noqa: E402 - import follows the sys.path bootstrap abov
 
 
 class TypesTest(sy_cases.IsolatedCase):
-    def test_every_action_but_timing_has_an_outcome(self) -> None:
-        untimed = set(st.Action) - {st.Action.TIME, st.Action.RETIME}
+    def test_every_action_that_runs_no_child_has_an_outcome(self) -> None:
+        untimed = set(st.Action) - {
+            st.Action.TIME,
+            st.Action.RETIME,
+            st.Action.FILL,
+        }
         self.assertEqual(set(st.UNTIMED_OUTCOMES), untimed)
 
     def test_a_skip_reads_the_same_planned_and_done(self) -> None:

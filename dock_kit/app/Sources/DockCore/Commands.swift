@@ -25,6 +25,11 @@ public enum Commands {
     return base(settings) + [modeOption, enqueueMode, "--action", action, "--items"] + paths
   }
 
+  /// Queues a global *action* (no items) and drains the queue.
+  public static func enqueueGlobal(_ settings: AppSettings, action: String) -> [String] {
+    base(settings) + [modeOption, enqueueMode, "--action", action]
+  }
+
   /// The status document, with *rows* history rows.
   public static func status(_ settings: AppSettings, rows: Int) -> [String] {
     base(settings) + ["--mode", "status", "--format", "json", "--rows", String(rows)]
@@ -61,8 +66,12 @@ public enum Commands {
   static let enqueueMode = "enqueue-and-drain"
 
   /// The interpreter and the entry: the start of every command.
-  static func base(_ settings: AppSettings) -> [String] {
-    [settings.interpreter, settings.entry]
+  static func base(_ settings: AppSettings, runtime: ResolvedRuntime? = nil) -> [String] {
+    guard
+      let interpreter = runtime?.interpreter ?? settings.interpreter,
+      let entry = runtime?.entry ?? settings.entry
+    else { return [] }
+    return [interpreter, entry]
   }
 
   /// A file URL's path, decoded, without the trailing slash a folder's URL carries.

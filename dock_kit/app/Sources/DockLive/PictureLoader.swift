@@ -44,6 +44,14 @@ struct Thumbnail {
     return Thumbnail(image: picture, width: decoded.width, height: decoded.height)
   }
 
+  /// Whether *data* is a picture declaring a raster ``decode(_:maxPixelSize:)`` takes, read
+  /// from its header alone.
+  static func admits(_ data: Data) -> Bool {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+    let (width, height) = declaredSize(source)
+    return CoverSpec.admitsSource(width: width, height: height)
+  }
+
   /// The thumbnail ImageIO made, off the main actor, and the size its source declares.
   private struct Decoded: Sendable {
     let image: CGImage
@@ -71,6 +79,26 @@ struct LoadedPicture {
   let bytes: Int?
 }
 
+/// What tells a file from another at its path, or from itself before a write.
+struct FileStamp: Equatable, Sendable {
+  private let device: Int64
+  private let inode: UInt64
+  private let size: Int64
+  private let modified: [Int]
+  private let changed: [Int]
+
+  /// The stamp of the regular file at *path*, or nil for a link or anything else.
+  init?(path: String) {
+    var info = stat()
+    guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+    device = Int64(info.st_dev)
+    inode = info.st_ino
+    size = info.st_size
+    modified = [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec]
+    changed = [info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
+  }
+}
+
 /// Reads and caches the strip's pictures, each by its item and path until the item is
 /// evicted, which the window does whenever a job of that item finishes.
 @MainActor
@@ -82,6 +110,16 @@ final class PictureLoader {
 
   /// Each read so far, by item and path.
   private var cache: [String: Entry] = [:]
+  /// One image of a run's record, and the file it was read from.
+  private struct Recorded {
+    let stamp: FileStamp
+    let picture: LoadedPicture
+  }
+
+  /// The most record images kept: two a run, for the runs looked at last.
+  private static let maxRecorded = 64
+  /// The record images read last, by record folder and path.
+  private var recorded = BoundedCache<Recorded>(capacity: maxRecorded)
   /// Each item's generation, bumped by ``evict(item:)``.
   private var generations = ItemGenerations()
 
@@ -95,6 +133,32 @@ final class PictureLoader {
     // An eviction while this read ran means the file may have changed under it.
     if generations.admits(generation, item: item) { cache[key] = Entry(picture: loaded) }
     return loaded
+  }
+
+  /// The image a run's record names at *path*, inside *recordDir*, the record's own folder,
+  /// under the same checks and bounds as ``picture(path:item:)`` with that folder in the
+  /// item's place; nil when it is refused or is no picture.
+  nonisolated static func recordMedia(path: String, recordDir: String) async -> LoadedPicture? {
+    await load(path: path, item: recordDir)
+  }
+
+  /// ``recordMedia(path:recordDir:)``, with the images read last kept, so going back to a
+  /// run shows its images at once. A later run of the item may write to the same path, so
+  /// each is kept with its file's ``FileStamp``, taken before the read: a file written since
+  /// has another, and is read again.
+  func recordPicture(path: String, recordDir: String) async -> LoadedPicture? {
+    let key = Self.key(item: recordDir) + path
+    let stamp = await Task.detached { FileStamp(path: path) }.value
+    if let stamp, let held = recorded.value(for: key), held.stamp == stamp {
+      return held.picture
+    }
+    let picture = await Self.recordMedia(path: path, recordDir: recordDir)
+    if let stamp, let picture {
+      recorded.store(Recorded(stamp: stamp, picture: picture), for: key)
+    } else {
+      recorded.remove(key: key)
+    }
+    return picture
   }
 
   /// Drop every cached picture of *item*, so each is read again when next asked for, and

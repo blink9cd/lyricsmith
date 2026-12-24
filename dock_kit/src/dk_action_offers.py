@@ -1,6 +1,6 @@
 """Where a dock manifest's actions are offered, and the rules that tie one action to another.
 
-`dk_actions` parses each action on its own; three of its keys name other actions, so they
+`dk_actions` parses each action on its own; four of its keys name other actions, so they
 are checked here once every action is parsed. `offered_on` lists the actions on whose
 finished rows a button is offered (`run` alone when left out). The offer rule reads the
 values of the row it is offered on, so its field, and the field of each `because` entry
@@ -8,7 +8,8 @@ values of the row it is offered on, so its field, and the field of each `because
 action listed. A picture's action must be another declared action, never `run`, offered on
 the rows of the action that declares the picture, or its button could never be shown; and
 a pictured action is offered only on rows of actions that picture it, since the window
-draws its button under its picture alone.
+draws its button under its picture alone. The fourth key, `callouts`, is
+`dk_media_callouts`' to check.
 
 Entry point assumptions: imported with this folder on ``sys.path``; pure, with no file
 system or environment access.
@@ -22,15 +23,15 @@ from typing import Final, Protocol
 
 from dk_manifest_fields import (
     ManifestError,
-    SummarySpec,
     bounded_list,
     check_keys,
+    count_threshold,
     json_object,
     nonempty_string,
     one_line,
     summary_names,
-    whole_number,
 )
+from dk_media_callouts import CalloutAction, check_callouts
 from dk_view_spec import PictureSpec
 
 #: The action every manifest holds: what a drop runs. `dk_actions` re-exports it.
@@ -52,12 +53,8 @@ class OfferBecause:
     reason: str
 
 
-class LinkedAction(Protocol):
+class LinkedAction(CalloutAction, Protocol):
     """What `check_links` reads of a parsed action (`dk_actions.Action` has it all)."""
-
-    @property
-    def summary(self) -> SummarySpec:
-        """The action's summary rule: the fields its rows' values hold."""
 
     @property
     def offer_when(self) -> tuple[str, int] | None:
@@ -96,14 +93,6 @@ def parse_offered_on(
     return tuple(names)
 
 
-def offer_threshold(value: object, label: str) -> int:
-    """*value* as an offer rule's `above`: a whole number, zero or more."""
-    above = whole_number(value, label)
-    if above < 0:
-        raise ManifestError(f"{label} must be a whole number, zero or more")
-    return above
-
-
 def parse_because(value: object, label: str) -> tuple[OfferBecause, ...]:
     """*value* as 1 to MAX_BECAUSE causes; `null` reads as left out, none."""
     if value is None:
@@ -120,13 +109,13 @@ def _cause(value: object, label: str) -> OfferBecause:
     check_keys(fields, _BECAUSE_KEYS, frozenset(), label)
     return OfferBecause(
         field=nonempty_string(fields["field"], f"{label}.field"),
-        above=offer_threshold(fields["above"], f"{label}.above"),
+        above=count_threshold(fields["above"], f"{label}.above"),
         reason=one_line(fields["reason"], f"{label}.reason"),
     )
 
 
 def check_links(actions: Mapping[str, LinkedAction]) -> None:
-    """Refuse an offer field or a picture that the actions it names cannot honor.
+    """Refuse an offer field, a picture or a callout its named actions cannot honor.
 
     *actions* is every action of the manifest, each `offered_on` already checked to name
     only these (`parse_offered_on`).
@@ -135,11 +124,18 @@ def check_links(actions: Mapping[str, LinkedAction]) -> None:
         name: summary_names(action.summary) for name, action in actions.items()
     }
     offered_on = {name: action.offered_on for name, action in actions.items()}
+    globals_set = {name for name, action in actions.items() if action.is_global}
     for name, action in actions.items():
         label = f"actions.{name}"
+        for index, target in enumerate(action.offered_on):
+            if target in globals_set:
+                raise ManifestError(
+                    f"{label}.offered_on[{index}] names global action: {target}"
+                )
         check_offer_fields(_offer_fields(action, label), action.offered_on, summaries)
         check_pictures(name, action.pictures, offered_on, f"{label}.pictures")
     check_pictured_everywhere(actions)
+    check_callouts(actions)
 
 
 def _offer_fields(action: LinkedAction, label: str) -> list[tuple[str, str]]:

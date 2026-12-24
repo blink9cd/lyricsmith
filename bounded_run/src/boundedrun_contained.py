@@ -21,18 +21,29 @@ and this ``src/``'s siblings only.
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
 from collections.abc import Callable, Sequence
 
 import boundedrun_cpu
 import boundedrun_memory
 from boundedrun_drain import (
+    KILL_GRACE_SECONDS,
     Clock,
     KillTreeFn,
     _communicate_bounded,
     _kill_and_reap,
     _Stream,
 )
+
+
+def _cleanup_uncontained(proc: subprocess.Popen[_Stream]) -> None:
+    """Close any open pipe streams on *proc* and reap it within ``KILL_GRACE_SECONDS``."""
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            stream.close()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=KILL_GRACE_SECONDS)
 
 
 def drain_contained(
@@ -64,7 +75,11 @@ def drain_contained(
         )
 
     try:
-        contain(proc)
+        try:
+            contain(proc)
+        except OSError:
+            _cleanup_uncontained(proc)
+            raise
         if memory is not None:  # pragma: only-on posix
             return boundedrun_memory.drain_watched(
                 proc.pid,

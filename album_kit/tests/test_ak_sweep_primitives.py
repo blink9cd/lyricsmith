@@ -111,11 +111,20 @@ class TestSweepLock(unittest.TestCase):
     def test_held_creates_private_lock_and_releases(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / "sub" / "ledger-abc.lock"
-            with ak_sweep_base.held(lock):
-                self.assertTrue(lock.is_file())
-                if os.name == "posix":
-                    self.assertEqual(stat.S_IMODE(lock.parent.stat().st_mode), 0o700)
-                    self.assertEqual(stat.S_IMODE(lock.stat().st_mode) & 0o077, 0)
+            with mock.patch.object(
+                ak_sweep_base.run_lock,
+                "acquire",
+                wraps=ak_sweep_base.run_lock.acquire,
+            ) as spy:
+                with ak_sweep_base.held(lock):
+                    self.assertTrue(lock.is_file())
+                    if os.name == "posix":
+                        self.assertEqual(
+                            stat.S_IMODE(lock.parent.stat().st_mode), 0o700
+                        )
+                        self.assertEqual(stat.S_IMODE(lock.stat().st_mode) & 0o077, 0)
+            if os.name == "posix":
+                spy.assert_called_once_with(lock, private=True)
             # Released on exit, so a second acquisition succeeds immediately.
             with ak_sweep_base.held(lock):
                 pass
@@ -164,15 +173,18 @@ class TestSweepLock(unittest.TestCase):
                     with ak_sweep_base.held(lock):
                         pass  # pragma: no cover - unreachable when refused
 
-    def test_add_path_avoids_duplicates(self) -> None:
-        sentinel = "/nonexistent/album_kit_test_sentinel_path"
+    def test_add_path_avoids_duplicates_and_skips_missing(self) -> None:
+        missing = "/nonexistent/album_kit_test_sentinel_path"
         before = list(sys.path)
-        try:
-            ak_sweep_base._add_path(sentinel)
-            ak_sweep_base._add_path(sentinel)
-            self.assertEqual(sys.path.count(sentinel), 1)
-        finally:
-            sys.path[:] = before
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                ak_sweep_base._add_path(missing)
+                self.assertEqual(sys.path.count(missing), 0)
+                ak_sweep_base._add_path(tmp)
+                ak_sweep_base._add_path(tmp)
+                self.assertEqual(sys.path.count(tmp), 1)
+            finally:
+                sys.path[:] = before
 
 
 class TestArgparseTypes(unittest.TestCase):

@@ -76,7 +76,7 @@ class Planned:
 
 @dataclass(frozen=True)
 class FileResult:
-    """One audio file's outcome, with the lines explaining a failure."""
+    """One audio file's outcome, with the lines explaining a failure or its .ttml."""
 
     audio: Path
     outcome: Outcome

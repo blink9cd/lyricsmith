@@ -27,7 +27,7 @@ DEFAULT_KINDS: Final = frozenset({HeardKind.PROVIDER_TIMED})
 #: The options for the hearing only, by their attribute on the parsed namespace.
 HEAR_ONLY: Final = ("hearing_log", "kinds", "tracks_from", "whisper_model")
 #: The options a hearing refuses: it writes no .lrc to embed or overwrite.
-NOT_FOR_HEAR: Final = ("embed", "overwrite")
+NOT_FOR_HEAR: Final = ("embed", "overwrite", "word_times", "changed_list")
 #: What a hearing by any whisper model but the default refuses: its not-sung record
 #: would replace the default's transcript, against which a later run judges a fixed
 #: text, and its row would skip a timing on another model's verdict.

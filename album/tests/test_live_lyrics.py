@@ -24,9 +24,11 @@ says nothing about the adapter. LRCLIB and NetEase refuse with HTTP 429. The Ban
 step, which reaches MusicBrainz and then Bandcamp, retries every failure on the way
 instead: a timeout, any HTTP status, a refused or reset connection, each also as its
 client's own retries wrap it; once the schedule runs out it skips, naming the error's
-class and status. A page that arrives without the text asked for, and every other
-error, still fail, NetEase refusing a request in an OK body included; the offline
-`BandcampRetryTest` holds the Bandcamp test to that split.
+class and status. It retries an empty answer on the same schedule, since a search or a
+page that came back short reads as one, but an answer still empty at the end fails,
+naming why: a reader that no longer reads the page answers nothing too. Every other
+error still fails at once, NetEase refusing a request in an OK body included; the
+offline `BandcampRetryTest` holds the Bandcamp test to that split.
 
 YouTube Music is never retried: a refusal stops it, so that test skips with the stop's
 detail. The cool-down the stop writes is the test's temporary one, never the real
@@ -53,9 +55,11 @@ sys.path[:0] = [str(_HERE), str(_HERE.parent / "src")]
 
 import fixtures  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_bandcamp as lbc  # noqa: E402 - import follows the sys.path bootstrap above
+import lyrics_bandcamp_page as lbp  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_cooldown as lyc  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_fetch as lf  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_model as lm  # noqa: E402 - import follows the sys.path bootstrap above
+import lyrics_musicbrainz as lmb  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_providers as lp  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_table as ltable  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_tekstowo as ltk  # noqa: E402 - import follows the sys.path bootstrap above
@@ -132,6 +136,10 @@ class _LiveLookup(fixtures.IsolatedCase):
     deadline_s = lf.PROVIDER_DEADLINE_S
     #: The statuses read as a rate limit rather than a failure.
     rate_limits: frozenset[int] = frozenset({_RATE_LIMITED})
+    #: Whether an answer with no text is asked for again before it is returned.
+    retries_empty = False
+    #: The last lookup's step, built anew by each, so no retry reads a kept answer.
+    provider: lm.Provider | None = None
 
     def settings(self) -> ltable.ProviderSettings:
         """The table's settings: the default table holds the LRC steps."""
@@ -150,17 +158,25 @@ class _LiveLookup(fixtures.IsolatedCase):
         return f"rate-limited (HTTP {status})" if status in self.rate_limits else None
 
     def _lookup_past_rate_limits(self) -> str | None:
-        """The lookup's answer, retrying what `retry_reason` names; then a skip."""
+        """The lookup's answer, retrying what `retry_reason` names; then a skip.
+
+        With `retries_empty`, an answer with no text is retried too, and the last one
+        is returned as it is, for the caller to fail on.
+        """
         for scheduled in (*_RETRY_WAITS_S, None):
             try:
-                return self._lookup()
+                text = self._lookup()
             except (lp.ProviderError, lp.ProviderTimeout, OSError) as error:
                 reason = self.retry_reason(error)
                 if reason is None:
                     raise
                 if scheduled is None:
                     self.skipTest(f"{self.source} {reason}")
-                time.sleep(scheduled)
+            else:
+                has_text = bool((text or "").strip())
+                if has_text or scheduled is None or not self.retries_empty:
+                    return text
+            time.sleep(scheduled)
         raise AssertionError("the retry loop ends by returning or skipping")
 
     def _lookup(self) -> str | None:
@@ -169,6 +185,7 @@ class _LiveLookup(fixtures.IsolatedCase):
             _real_network(stack)
             table = ltable.build_provider_table(None, settings=self.settings())
             provider = table[lm.ProviderKey(self.source, self.kind)]
+            self.provider = provider
             kind, query = self.kind, self.query
             return lf.run_with_deadline(
                 lambda: _ask(provider, kind, query), self.deadline_s
@@ -207,6 +224,7 @@ class LiveBandcampTest(_LiveLookup):
     kind = lm.LyricsKind.UNSYNCED
     query = _ON_BANDCAMP
     deadline_s = lbc.BANDCAMP_STEP_DEADLINE_S
+    retries_empty = True
 
     def settings(self) -> ltable.ProviderSettings:
         """The table with its Bandcamp step on; its MusicBrainz User-Agent names no contact."""
@@ -217,10 +235,20 @@ class LiveBandcampTest(_LiveLookup):
         failure = _network_failure(error)
         return None if failure is None else f"unreachable: {failure}"
 
+    def why_empty(self) -> str:
+        """Why the last lookup gave no text, from what its step kept; never any text."""
+        provider = self.provider
+        if not isinstance(provider, lbc.BandcampProvider):
+            return "no lookup was made"
+        return ", ".join(
+            kept.value if isinstance(kept, lmb.Miss) else "no lyrics for the track"
+            for kept in provider._albums.values()  # noqa: SLF001 - the reason is kept only there
+        )
+
     def test_the_album_page_answers_its_track(self) -> None:
         text = self._lookup_past_rate_limits()
-        self.assertTrue(isinstance(text, str), "Bandcamp found nothing")
-        self.assertTrue(bool((text or "").strip()), "Bandcamp's text was blank")
+        has_text = bool((text or "").strip())
+        self.assertTrue(has_text, f"Bandcamp gave no text: {self.why_empty()}")
 
 
 @unittest.skipIf(OFFLINE, "LYRICSMITH_OFFLINE=1 - live YouTube Music lookup skipped")
@@ -283,7 +311,9 @@ class LiveTekstowoTest(_LiveLookup):
 
 
 class BandcampRetryTest(fixtures.IsolatedCase):
-    """Offline: the Bandcamp test retries every network failure, then skips; no text fails.
+    """Offline: the Bandcamp test retries every failure on the way, then skips.
+
+    An empty answer is retried on the same schedule, then fails, naming why.
 
     Each test drives the live class's own retry loop and assertions on an instance
     that never runs, its one lookup faked and the waits patched out, so nothing here
@@ -340,13 +370,40 @@ class BandcampRetryTest(fixtures.IsolatedCase):
         self.live.test_the_album_page_answers_its_track()
         self.assertEqual(self.waits, [_RETRY_WAITS_S[0]])
 
-    def test_a_page_with_no_text_fails(self) -> None:
-        for answer in (None, " \n"):
-            with self.subTest(answer=answer):
-                self.answer(answer)
+    def test_an_empty_answer_then_text_passes(self) -> None:
+        for empty in (None, " \n"):
+            with self.subTest(empty=empty):
+                self.waits.clear()
+                self.answer(empty, "invented words")
+                self.live.test_the_album_page_answers_its_track()
+                self.assertEqual(self.waits, [_RETRY_WAITS_S[0]])
+
+    def test_an_answer_that_stays_empty_fails_after_every_wait(self) -> None:
+        # Never a skip: a reader that stopped reading the page answers nothing too.
+        for empty in (None, " \n"):
+            with self.subTest(empty=empty):
+                self.waits.clear()
+                self.answer(*([empty] * (len(_RETRY_WAITS_S) + 1)))
                 with self.assertRaises(AssertionError):
                     self.live.test_the_album_page_answers_its_track()
-        self.assertEqual(self.waits, [])
+                self.assertEqual(self.waits, list(_RETRY_WAITS_S))
+
+    def test_the_failure_names_why_the_answer_was_empty(self) -> None:
+        # The real table's own step, so this holds the reason to the class it builds.
+        table = ltable.build_provider_table(None, settings=self.live.settings())
+        provider = table[lm.ProviderKey(self.live.source, self.live.kind)]
+        assert isinstance(provider, lbc.BandcampProvider)
+        self.live.provider = provider
+        kept: tuple[tuple[lbc.AlbumOutcome, str], ...] = (
+            (lmb.Miss.NO_LINK, "no link"),
+            (lbp.BandcampAlbum("Invented", ()), "no lyrics for the track"),
+        )
+        for outcome, named in kept:
+            with self.subTest(named=named):
+                provider._albums["", "", ""] = outcome  # noqa: SLF001 - what a lookup keeps
+                self.answer(*([None] * (len(_RETRY_WAITS_S) + 1)))
+                with self.assertRaisesRegex(AssertionError, named):
+                    self.live.test_the_album_page_answers_its_track()
 
     def test_a_reply_the_reader_cannot_read_fails_unretried(self) -> None:
         unreadable = lp.ProviderError("unexpected", detail="unexpected reply")

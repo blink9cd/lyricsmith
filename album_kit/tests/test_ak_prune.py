@@ -486,6 +486,10 @@ class ScanAndRemoveTest(_TempCase):
         self.assertEqual(removed_paths[0], leftover_same)
         self.assertFalse(run_same.exists())
         self.assertTrue(kept_run.exists())
+        gone = ak_prune._read_entry(
+            self.tmp / "vanished", ("20261001T000000Z", 1), inspect, leftover=False
+        )
+        self.assertIs(gone.kind, ak_prune.Kind.NOT_FOLDER)
 
 
 if __name__ == "__main__":  # pragma: no cover - direct test invocation

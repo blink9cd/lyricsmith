@@ -285,6 +285,7 @@ class SignTest(BundleCase):
     def setUp(self) -> None:
         super().setUp()
         self.bundle = self.out_dir / "Invented Example.app"
+        self.bundle.mkdir()
 
     def sign(self) -> None:
         """sign_bundle on the invented bundle with the fake identity."""
@@ -341,6 +342,7 @@ class SignTest(BundleCase):
 
     def test_entitlements_are_signed_into_the_bundle(self) -> None:
         entitlements = self.out_dir / "invented.entitlements"
+        entitlements.write_bytes(b"<plist/>")
         app_bundle.sign_bundle(
             self.kit.host,
             self.bundle,
@@ -415,6 +417,7 @@ class RequirementTest(BundleCase):
     def setUp(self) -> None:
         super().setUp()
         self.bundle = self.out_dir / "Invented Example.app"
+        self.bundle.mkdir()
 
     def read(self) -> str:
         """designated_requirement on the invented bundle."""

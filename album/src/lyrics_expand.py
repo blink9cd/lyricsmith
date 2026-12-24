@@ -30,14 +30,16 @@ from pathlib import Path
 from typing import Final
 
 import lyrics_files
-from lyrics_model import Lyrics, SidecarWrite, Source, SyncedLyrics, parse_lrc
+from lyrics_model import Lyrics, SidecarWrite, Source, SyncedLyrics
 from lyrics_sidecar import (
     machine_label,
+    parse_sidecar,
     plan_sidecars,
     read_sidecar_text,
     sidecar_digest,
 )
 from lyrics_slots import Slot, sidecar_entry, sidecar_paths
+from lyrics_word_notes import drop_stale_words
 
 #: Why a track is refused: what the track holds, then what the staged file holds.
 NOT_MACHINE_TIMED: Final = "the track holds no machine-timed text now"
@@ -67,7 +69,7 @@ class StagedLrc:
 def read_staged(path: Path) -> StagedLrc:
     """The staged ``.lrc`` at *path*. Raises what reading a sidecar raises."""
     text = read_sidecar_text(path)
-    return StagedLrc(text, parse_lrc(text), machine_label(text))
+    return StagedLrc(text, parse_sidecar(path.name, text), machine_label(text))
 
 
 def machine_timed_text(album: Path, path: Path) -> SyncedLyrics | None:
@@ -114,12 +116,16 @@ def write_staged(data: bytes, mp3: Path, _lyrics: Lyrics) -> SidecarWrite:
     Bound to *data*, it is the run's sidecar stage (`lyrics_stages.WriteSidecar`): the
     lyrics the stage is given are the staged file's own, parsed, so its bytes are
     written as they are. The write replaces the name atomically and is read back
-    (`lyrics_files.write_confirmed`); the hash is of the bytes written.
+    (`lyrics_files.write_confirmed`); the hash is of the bytes written. A ``.ttml`` made
+    from an earlier ``.lrc`` is removed too, which the answer does not say.
     """
     lrc, txt = sidecar_paths(mp3)
-    lyrics_files.write_confirmed(lrc, data)
     removed: tuple[str, ...] = ()
-    if sidecar_entry(txt) is not Slot.ABSENT:
-        txt.unlink()
-        removed = (txt.name,)
+    try:
+        lyrics_files.write_confirmed(lrc, data)
+        if sidecar_entry(txt) is not Slot.ABSENT:
+            txt.unlink()
+            removed = (txt.name,)
+    finally:  # The read-back or the .txt's removal can fail with the .lrc replaced.
+        drop_stale_words(mp3)
     return SidecarWrite(lrc.name, sidecar_digest(data), removed)

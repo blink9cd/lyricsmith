@@ -6,10 +6,12 @@ The Dock app names no tool, so what it shows comes from these three optional sec
 record's JSON, each track's name, outcome and details live, as dotted paths, and which
 tone each outcome is shown in.
 Optionally, `tracks` also overrides an outcome by a field's value, says where a looked-at
-track's reason is and how its line reads, and adds a note per outcome; `app.cover` says
-where an item's cover picture is. The kit reads the record only through these paths,
-never by a name in code. An action's `pictures` (`parse_pictures`) name the images the
-window shows beside that cover, each with the action whose button sits under it.
+track's reason is and how its line reads, adds a note per outcome, and says where a
+track's changes and the run's own notes are; `app.cover` says where an item's cover
+picture is, and by its flags where else the window shows it. The kit reads the record
+only through these paths, never by a name in code. An action's `pictures`
+(`parse_pictures`) name the images the window shows beside that cover, each with the
+action whose button sits under it.
 
 Entry point assumptions: imported with this folder on ``sys.path``; touches the file
 system only to resolve and check the icon files `app` names (`parse_app`).
@@ -63,10 +65,15 @@ _TRACKS_KEYS: Final = frozenset(
         "outcomes",
     }
 )
-_TRACKS_OPTIONAL: Final = frozenset({"overrides", "reasons", "notes"})
+_TRACKS_OPTIONAL: Final = frozenset(
+    {"overrides", "reasons", "notes", "changes", "run_notes"}
+)
 _OVERRIDE_KEYS: Final = frozenset({"path", "equals", "outcome", "tone"})
 _REASON_KEYS: Final = frozenset({"path", "text"})
 _COVER_KEYS: Final = frozenset({"files", "embedded"})
+_COVER_FLAGS: Final = frozenset(
+    {"row_thumbnail", "show_on_finished", "show_squareness"}
+)
 #: How many overrides, and how many reasons, a `tracks` section may hold.
 MAX_RULES: Final = 8
 #: How many notes a `tracks` section may hold.
@@ -105,6 +112,12 @@ class CoverSpec:
 
     files: tuple[str, ...]
     embedded: bool
+    #: Whether each finished row of the list draws the cover beside its title.
+    row_thumbnail: bool = False
+    #: Whether a finished run's pane shows the cover, not only a running one's.
+    show_on_finished: bool = False
+    #: Whether an image's caption says how far off square it is.
+    show_squareness: bool = False
 
 
 @dataclass(frozen=True)
@@ -182,6 +195,10 @@ class TracksSpec:
     overrides: tuple[OutcomeOverride, ...] = ()
     reasons: tuple[ReasonSource, ...] = ()
     notes: Mapping[str, str] = MappingProxyType({})
+    #: Where a track's list of change lines is, inside the track.
+    changes: str | None = None
+    #: Where the run's own list of note lines is, inside the record.
+    run_notes: str | None = None
 
 
 # fuzz-target
@@ -231,9 +248,9 @@ def _choose_label(value: object) -> str:
 
 
 def _cover(value: object) -> CoverSpec:
-    """*value* as a CoverSpec: 1 to MAX_COVER_FILES plain file names, and a flag."""
+    """*value* as a CoverSpec: 1 to MAX_COVER_FILES plain file names, and its flags."""
     fields = json_object(value, "app.cover")
-    check_keys(fields, _COVER_KEYS, frozenset(), "app.cover")
+    check_keys(fields, _COVER_KEYS, _COVER_FLAGS, "app.cover")
     files = fields["files"]
     if not isinstance(files, list) or not 1 <= len(files) <= MAX_COVER_FILES:
         raise ManifestError(
@@ -245,18 +262,31 @@ def _cover(value: object) -> CoverSpec:
         if not is_one_path_part(nonempty_string(name, label)):
             raise ManifestError(f"{label} must be one plain file name: {name!r}")
         names.append(name)
-    embedded = fields["embedded"]
-    if not isinstance(embedded, bool):
-        raise ManifestError("app.cover.embedded must be true or false")
-    return CoverSpec(tuple(names), embedded)
+    flags = {
+        key: _flag(fields[key], f"app.cover.{key}")
+        for key in sorted(_COVER_FLAGS)  # one order, so one refusal, every run
+        if fields.get(key) is not None
+    }
+    embedded = _flag(fields["embedded"], "app.cover.embedded")
+    return CoverSpec(tuple(names), embedded, **flags)
+
+
+def _flag(value: object, label: str) -> bool:
+    """*value* as true or false; a number is refused."""
+    if not isinstance(value, bool):
+        raise ManifestError(f"{label} must be true or false")
+    return value
 
 
 def parse_pictures(value: object, label: str) -> tuple[PictureSpec, ...]:
     """*value* as 1 to MAX_PICTURES PictureSpecs, each a caption, paths and an action.
 
-    The action is only checked to be a name here; `dk_actions` checks it is one the
-    manifest declares and offers where the picture is shown.
+    `null` reads as left out, none. The action is only checked to be a name here;
+    `dk_action_offers` checks it is one the manifest declares and offers where the picture
+    is shown.
     """
+    if value is None:
+        return ()
     return tuple(
         _picture(entry, where)
         for entry, where in bounded_list(value, MAX_PICTURES, label, "pictures")
@@ -336,13 +366,14 @@ def parse_tracks(value: object, label: str = "tracks") -> TracksSpec:
     check_keys(fields, _TRACKS_KEYS, _TRACKS_OPTIONAL, label)
     schema = json_object(fields["schema"], f"{label}.schema")
     check_keys(schema, _SCHEMA_KEYS, frozenset(), f"{label}.schema")
+    changes, run_notes = fields.get("changes"), fields.get("run_notes")
     return TracksSpec(
-        schema_field=_dotted(schema["field"], f"{label}.schema.field"),
+        schema_field=dotted_path(schema["field"], f"{label}.schema.field"),
         schema_value=whole_number(schema["equals"], f"{label}.schema.equals"),
-        list_field=_dotted(fields["list"], f"{label}.list"),
-        name_field=_dotted(fields["name"], f"{label}.name"),
-        outcome_field=_dotted(fields["outcome"], f"{label}.outcome"),
-        unreached_field=_dotted(fields["unreached"], f"{label}.unreached"),
+        list_field=dotted_path(fields["list"], f"{label}.list"),
+        name_field=dotted_path(fields["name"], f"{label}.name"),
+        outcome_field=dotted_path(fields["outcome"], f"{label}.outcome"),
+        unreached_field=dotted_path(fields["unreached"], f"{label}.unreached"),
         detail_fields=_details(fields["details"], f"{label}.details"),
         look_if_nonempty=_dotted_list(
             fields["look_if_nonempty"], f"{label}.look_if_nonempty"
@@ -357,6 +388,10 @@ def parse_tracks(value: object, label: str = "tracks") -> TracksSpec:
             for entry, where in _capped(fields.get("reasons"), f"{label}.reasons")
         ),
         notes=_notes(fields.get("notes"), f"{label}.notes"),
+        changes=None if changes is None else dotted_path(changes, f"{label}.changes"),
+        run_notes=None
+        if run_notes is None
+        else dotted_path(run_notes, f"{label}.run_notes"),
     )
 
 
@@ -379,7 +414,7 @@ def _override(value: object, label: str) -> OutcomeOverride:
     if fields["tone"] not in TONES:
         raise ManifestError(f"{label}.tone must be {_TONES_SHOWN}")
     return OutcomeOverride(
-        path=_dotted(fields["path"], f"{label}.path"),
+        path=dotted_path(fields["path"], f"{label}.path"),
         equals=equals,
         outcome=nonempty_string(fields["outcome"], f"{label}.outcome"),
         tone=str(fields["tone"]),
@@ -398,7 +433,7 @@ def _reason(value: object, label: str) -> ReasonSource:
             raise ManifestError(
                 f"{label}.text placeholders must be {{name}} in lower case: {field!r}"
             )
-    return ReasonSource(path=_dotted(fields["path"], f"{label}.path"), text=text)
+    return ReasonSource(path=dotted_path(fields["path"], f"{label}.path"), text=text)
 
 
 def _notes(value: object, label: str) -> Mapping[str, str]:
@@ -416,7 +451,7 @@ def _notes(value: object, label: str) -> Mapping[str, str]:
     )
 
 
-def _dotted(value: object, label: str) -> str:
+def dotted_path(value: object, label: str) -> str:
     """*value* as a dotted path of identifier-like parts."""
     if not isinstance(value, str):
         raise ManifestError(f"{label} must be a string")
@@ -429,7 +464,7 @@ def _dotted_list(value: object, label: str) -> tuple[str, ...]:
     """*value* as a list of dotted paths."""
     if not isinstance(value, list):
         raise ManifestError(f"{label} must be a list of dotted paths")
-    return tuple(_dotted(path, f"{label} path") for path in value)
+    return tuple(dotted_path(path, f"{label} path") for path in value)
 
 
 def _details(value: object, label: str) -> tuple[tuple[str, str], ...]:
@@ -447,7 +482,7 @@ def _details(value: object, label: str) -> tuple[tuple[str, str], ...]:
                 f"{label} entry must be a [title, path] pair: {entry!r}"
             )
         title = nonempty_string(entry[0], f"{label} title")
-        pairs.append((title, _dotted(entry[1], f"{label} path")))
+        pairs.append((title, dotted_path(entry[1], f"{label} path")))
     return tuple(pairs)
 
 

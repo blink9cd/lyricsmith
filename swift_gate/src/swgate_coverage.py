@@ -118,10 +118,18 @@ def _function(entry: object, scope: _Scope) -> FunctionRegions:
     """One export function, keeping only its in-scope code regions."""
     if not isinstance(entry, dict):
         raise TypeError("a function entry is not an object")
-    files = [Path(str(name)).resolve() for name in entry["filenames"]]
+    raw_filenames = entry["filenames"]
+    if not isinstance(raw_filenames, list) or not all(
+        isinstance(name, str) for name in raw_filenames
+    ):
+        raise TypeError("filenames is not a list of strings")
+    raw_regions = entry["regions"]
+    if not isinstance(raw_regions, list):
+        raise TypeError("regions is not a list")
+    files = [Path(name).resolve() for name in raw_filenames]
     regions = tuple(
         region
-        for region in (_region(raw, files) for raw in entry["regions"])
+        for region in (_region(raw, files) for raw in raw_regions)
         if region is not None and scope.admits(region.file)
     )
     return FunctionRegions(files[0] if files else Path(), regions)
@@ -131,9 +139,9 @@ def _region(raw: object, files: Sequence[Path]) -> Region | None:
     """A code region from its 8-tuple, or None for any other kind."""
     if not isinstance(raw, list) or len(raw) != _REGION_FIELDS:
         raise TypeError(f"a region is not an {_REGION_FIELDS}-tuple: {raw!r}")
-    line, col, end_line, end_col, count, file_id, _expanded, kind = (
-        int(value) for value in raw
-    )
+    if not all(type(value) is int for value in raw):
+        raise TypeError(f"a region field is not an int: {raw!r}")
+    line, col, end_line, end_col, count, file_id, _expanded, kind = raw
     # A negative index would pick a file from the end of the list, so a malformed export
     # would be measured against the wrong file rather than refused.
     if file_id < 0:

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 from unittest import mock
 
 import at_place
+import lyricsmith_word_times as wt
 from at_types import TEMP_PREFIX, Action, Planned
 from tests._isolation import IsolatedCase
 
@@ -30,6 +32,11 @@ class PlaceTest(IsolatedCase):
         (workdir / "out.txt").write_text(" x\n", encoding="utf-8", newline="\n")
         return workdir
 
+    def place(self, workdir: Path, lrc_text: str) -> tuple[str, ...]:
+        """`place_pair` of the planned file, its hold closed as it returns."""
+        with contextlib.ExitStack() as held:
+            return at_place.place_pair(workdir, lrc_text, self.planned, held)
+
     def test_workdir_is_a_dot_folder_inside_a_created_destination(self) -> None:
         workdir = at_place.make_workdir(self.dest)
         self.assertEqual(workdir.parent, self.dest)
@@ -37,7 +44,7 @@ class PlaceTest(IsolatedCase):
 
     def test_place_pair_writes_the_labeled_lrc_and_moves_the_txt(self) -> None:
         workdir = self.engine_output()
-        at_place.place_pair(workdir, "LABELED\n", self.planned)
+        self.place(workdir, "LABELED\n")
         self.assertEqual(self.planned.lrc.read_text(encoding="utf-8"), "LABELED\n")
         self.assertEqual(self.planned.txt.read_text(encoding="utf-8"), " x\n")
         at_place.remove_workdir(workdir)
@@ -45,11 +52,23 @@ class PlaceTest(IsolatedCase):
             sorted(p.name for p in self.dest.iterdir()), ["one.lrc", "one.txt"]
         )
 
+    def test_place_pair_removes_the_word_times_of_the_lrc_it_replaces(self) -> None:
+        self.dest.mkdir(parents=True)
+        old = b"[by:machine timed]\n[00:01.000]x\n"
+        self.planned.lrc.write_bytes(old)
+        ttml = self.planned.lrc.with_suffix(".ttml")
+        ttml.write_bytes(wt.sealed("1.0", wt.digest(old), b"<tt/>\n"))
+        notes = self.place(self.engine_output(), "NEW\n")
+        self.assertEqual(
+            notes, ("removed one.ttml: its word times were of an earlier .lrc",)
+        )
+        self.assertFalse(ttml.exists())
+
     def test_place_pair_replaces_existing_files(self) -> None:
         self.dest.mkdir(parents=True)
         self.planned.lrc.write_text("old\n", encoding="utf-8", newline="\n")
         self.planned.txt.write_text("old\n", encoding="utf-8", newline="\n")
-        at_place.place_pair(self.engine_output(), "NEW\n", self.planned)
+        self.place(self.engine_output(), "NEW\n")
         self.assertEqual(self.planned.lrc.read_text(encoding="utf-8"), "NEW\n")
         self.assertEqual(self.planned.txt.read_text(encoding="utf-8"), " x\n")
 
@@ -66,10 +85,26 @@ class PlaceTest(IsolatedCase):
 
         with mock.patch.object(os, "replace", side_effect=replace_then_fail_second):
             with self.assertRaises(OSError):
-                at_place.place_pair(workdir, "LABELED\n", self.planned)
+                self.place(workdir, "LABELED\n")
         self.assertEqual(calls, ["one.lrc", "one.txt"])
         self.assertTrue(self.planned.lrc.exists())
         self.assertFalse(self.planned.txt.exists())
+
+    def test_word_times_go_even_when_the_txt_then_fails(self) -> None:
+        # The .lrc is already the new one, so a player would show the old words over it.
+        workdir = self.engine_output()
+        (workdir / "out.txt").unlink()
+        ttml = self.planned.lrc.with_suffix(".ttml")
+        ttml.write_bytes(wt.sealed("1.0", wt.digest(b"old\n"), b"<tt/>\n"))
+        with self.assertRaises(at_place.TxtNotPlacedError) as caught:
+            self.place(workdir, "NEW\n")
+        self.assertIn("No such file", str(caught.exception))
+        self.assertEqual(
+            caught.exception.notes,
+            ("removed one.ttml: its word times were of an earlier .lrc",),
+        )
+        self.assertTrue(self.planned.lrc.exists())
+        self.assertFalse(ttml.exists())
 
     def test_remove_workdir_removes_leftovers(self) -> None:
         workdir = self.engine_output()

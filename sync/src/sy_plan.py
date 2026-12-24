@@ -8,28 +8,62 @@ caught here too: the first keeps its plan, each later one is refused. Nothing he
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
+from typing import Final
 
 import sy_located  # noqa: F401 - puts the other tools and libraries on sys.path
 from lyrics_heard import text_fingerprint
 from lyrics_heard_store import HeardRecord
-from lyrics_model import PlainLyrics, Source, SyncedLyrics
-from lyrics_sidecar import UNREADABLE, plan_sidecars
+from lyrics_model import WORD_STAMP, PlainLyrics, Source, SyncedLyrics
+from lyrics_sidecar import (
+    UNREADABLE,
+    plan_sidecars,
+    read_sidecar_text,
+)
 from lyrics_slots import Slot, sidecar_entry
+from lyricsmith_word_times import TTML_SUFFIX, WordFile, word_file
+from sy_lrc import lrc_seen
 from sy_text import text_lines, tokenize
-from sy_types import LRC_SUFFIX, TXT_SUFFIX, Action, Planned
+from sy_types import LRC_SUFFIX, TXT_SUFFIX, Action, Planned, TimedLrc
 
 #: A walked name's rows that are no track: a skipped link, or not a regular file.
 UNCLAIMED = frozenset({Action.SKIP_LINKED, Action.ERROR_AUDIO})
 #: The plans that would run a child, which a --by-hand-list row turns into a skip.
-_TIMING = frozenset({Action.TIME, Action.RETIME})
+_TIMING = frozenset({Action.TIME, Action.RETIME, Action.FILL})
+#: Why a .lrc someone else timed gets no .ttml when it holds word stamps itself.
+OWN_WORDS: Final = "its .lrc has word times already"
+#: How often a track is planned while its .lrc is replaced under the plan.
+PLAN_TRIES: Final = 3
 
 
-def plan_track(audio: Path, *, overwrite: bool) -> Planned:
-    """*audio*'s action: time it, re-time it, skip it, or refuse its unreadable text."""
+def plan_track(audio: Path, *, overwrite: bool, word_times: bool = False) -> Planned:
+    """*audio*'s action: time it, re-time it, skip it, or refuse its unreadable text.
+
+    With *word_times*, a timed track that has no current ``.ttml`` is filled, whoever
+    timed it. Under *overwrite* one this tool timed is re-timed instead.
+
+    The ``.lrc`` is looked at before and after it is read, and planned again when it
+    was replaced in between, so the plan's lines and its fingerprint are of one file.
+    """
+    try:
+        for _ in range(PLAN_TRIES):
+            seen = lrc_seen(audio)
+            planned = _plan_from(audio, seen, overwrite=overwrite, words=word_times)
+            if lrc_seen(audio) == seen:
+                return replace(planned, lrc_seen=seen)
+    except OSError as error:
+        detail = _open_error(audio, error, LRC_SUFFIX)
+        return Planned(audio, Action.ERROR_TEXT, detail=detail)
+    name = audio.with_suffix(LRC_SUFFIX).name
+    detail = f"{name} kept changing while it was read"
+    return Planned(audio, Action.ERROR_TEXT, detail=detail)
+
+
+def _plan_from(audio: Path, seen: str, *, overwrite: bool, words: bool) -> Planned:
+    """`plan_track`'s action from the sidecars as they are, *seen* its ``.lrc``'s look."""
     try:
         state = plan_sidecars(audio, audio.parent)
     except UNREADABLE as error:
@@ -38,22 +72,24 @@ def plan_track(audio: Path, *, overwrite: bool) -> Planned:
         return Planned(audio, Action.ERROR_TEXT, detail=_open_error(audio, error))
     lyrics = state.lyrics
     if isinstance(lyrics, SyncedLyrics):
-        ours = state.label is Source.MACHINE_TIMED and _lrc_is_a_file(audio)
+        is_file = _lrc_is_a_file(audio)
+        ours = state.label is Source.MACHINE_TIMED and is_file
+        if words and is_file and not (ours and overwrite):
+            return _plan_fill(audio, lyrics, seen, ours=ours)
         return _plan_timed(audio, lyrics, ours=ours, overwrite=overwrite)
     if isinstance(lyrics, PlainLyrics):
         return _plan_untimed(audio, lyrics, renamed=bool(state.renamed))
     return Planned(audio, Action.SKIP_NO_TEXT)
 
 
-def _open_error(audio: Path, error: OSError) -> str:
+def _open_error(audio: Path, error: OSError, unnamed: str = TXT_SUFFIX) -> str:
     """A sidecar that exists but cannot be opened: its name, then the system's reason.
 
     album's decode errors name the file themselves; an OSError names it only in
-    *filename*, and when it carries none the track's .txt is the sidecar meant.
+    *filename*, and when it carries none the sidecar meant is the one of suffix
+    *unnamed*, the track's .txt unless the caller read another.
     """
-    named = (
-        Path(str(error.filename)) if error.filename else audio.with_suffix(TXT_SUFFIX)
-    )
+    named = Path(str(error.filename)) if error.filename else audio.with_suffix(unnamed)
     return f"{named.name}: {error.strerror}"
 
 
@@ -76,11 +112,43 @@ def _plan_timed(
     from the .lrc. An empty stamped line there is a blank line between verses: it is kept.
     """
     if overwrite and ours:
-        lines = text_lines("\n".join(line.text for line in lyrics.lines))
+        lines = text_lines(lyrics.plain_text())
         if not tokenize(lines).ids:
             return Planned(audio, Action.SKIP_NO_TEXT)
         return Planned(audio, Action.RETIME, lines=lines)
     return Planned(audio, Action.SKIP_TIMED)
+
+
+def _plan_fill(audio: Path, lyrics: SyncedLyrics, seen: str, *, ours: bool) -> Planned:
+    """A timed ``.lrc``: its words added, unless its ``.ttml`` is current.
+
+    A person's ``.ttml`` is left alone, and the row says so. A ``.lrc`` that is not
+    *ours* and holds word times itself gets none, and the row says that. Each of the
+    ``.lrc``'s lines is planned with its stamp, and with *seen*, the file's fingerprint,
+    so a change to it while the track is aligned shows.
+    """
+    ttml, lrc = audio.with_suffix(TTML_SUFFIX).name, audio.with_suffix(LRC_SUFFIX)
+    try:
+        held = word_file(audio)
+        own_words = not ours and WORD_STAMP.search(read_sidecar_text(lrc)) is not None
+    except UNREADABLE as error:
+        return Planned(audio, Action.ERROR_TEXT, detail=str(error))
+    except OSError as error:
+        # Only the .lrc's reads raise here: a .ttml that cannot be read is a person's.
+        detail = _open_error(audio, error, LRC_SUFFIX)
+        return Planned(audio, Action.ERROR_TEXT, detail=detail)
+    if held is WordFile.THEIRS:
+        detail = f"{ttml} is not this tool's: left alone"
+        return Planned(audio, Action.SKIP_TIMED, detail=detail)
+    if own_words:
+        return Planned(audio, Action.SKIP_TIMED, detail=OWN_WORDS)
+    if held is WordFile.CURRENT:
+        return Planned(audio, Action.SKIP_TIMED)
+    lines = tuple(line.text.strip() for line in lyrics.lines)
+    if not tokenize(lines).ids:
+        return Planned(audio, Action.SKIP_TIMED)
+    timed = TimedLrc(tuple(line.ms for line in lyrics.lines), seen, ours=ours)
+    return Planned(audio, Action.FILL, lines=lines, timed=timed)
 
 
 def _plan_untimed(audio: Path, lyrics: PlainLyrics, *, renamed: bool) -> Planned:
@@ -121,7 +189,11 @@ def claim_lrcs(plans: Sequence[Planned]) -> list[Planned]:
         key = (str(lrc.parent), lrc.name.casefold())
         if key in claimed:
             detail = f"another track already claims {lrc.name}"
-            kept.append(Planned(planned.audio, Action.ERROR_TEXT, detail=detail))
+            kept.append(
+                Planned(
+                    planned.audio, Action.ERROR_TEXT, detail=detail, names_track=False
+                )
+            )
             continue
         claimed.add(key)
         kept.append(planned)
@@ -132,6 +204,7 @@ def listed_by_hand(
     planned: Planned,
     listed: Mapping[str, Action],
     heard: Mapping[str, HeardRecord] = MappingProxyType({}),
+    unfilled: Collection[str] = (),
 ) -> Planned:
     """*planned*, or its listed skip when it would time a track the list skips.
 
@@ -146,9 +219,18 @@ def listed_by_hand(
     never heard twice; only a ``not sung`` row whose record's fingerprint is the
     current text's still skips it. With no kept record (an older list, or no
     --heard-dir) a row skips its track as ever.
+
+    A track in *unfilled*, listed as ``no word times``, is skipped only when its words
+    alone are wanted: the row never stops a timing. A ``low confidence`` row asks a
+    person to time the lines, so it never stops the words of a ``.lrc`` that someone
+    else has timed since.
     """
     path = str(planned.audio)
+    if planned.action is Action.FILL and path in unfilled:
+        return Planned(planned.audio, Action.SKIP_NO_WORDS)
     skip = listed.get(path)
+    if skip is Action.SKIP_BY_HAND and planned.timed and not planned.timed.ours:
+        skip = None
     if planned.action not in _TIMING:
         return planned
     record = heard.get(path)

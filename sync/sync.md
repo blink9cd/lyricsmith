@@ -75,10 +75,12 @@ mismatched one is exit `2`, naming `--mode fetch-models`.
 | `--path` | run, hear | required there | one track, or a folder walked recursively; made absolute against the working folder |
 | `--extensions` | run, hear | `mp3` | comma-separated, matched case-insensitively; each must be one ffmpeg may open with an audio demuxer (below), so `lrc`, `txt` and any other name are refused |
 | `--embed` | run | off | after timing, run `lyricsmith album --offline` on each album that gained or changed a `.lrc` |
+| `--changed-list` | run | none | append each embedded track's path to this file, as `album --changed-list` writes it; needs `--embed` |
 | `--overwrite` | run | off | re-time a track whose `.lrc` this tool wrote |
+| `--word-times` | run | off | also write each timed track's word times, a start and an end for every word, to a `.ttml` beside its `.lrc`, and add one to each track timed before that has none, whoever timed it. *Word times* below |
 | `--progress-lines` | run | off | also print `track <n> of <total>` to stdout, flushed at once, after each finished track's rows; for a program reading stdout through a pipe, such as the Dock app. *Output and progress* below |
-| `--record` | run | off | also keep the run's own per-track record, `.lyricsmith/sync/<run id>/record.json` in the `--path` folder, and name it first on stdout as `record: <folder>/`; for the Dock app's pane. A dry run, and a run with no track to time, keep none. *The run's record* below |
-| `--by-hand-list` | run, hear | none | a list file: each low-confidence or not-sung track, each flagged first line and each written track too little heard to check is added as its track ends, and a listed low-confidence or not-sung track is skipped, `--overwrite` or not; remove a track's row to time it again. A hearing lists each text not sung. Made absolute against the working folder; *The by-hand list* below |
+| `--record` | run | off | also keep the run's own per-track record, `.lyricsmith/sync/<run id>/record.json` in the `--path` folder, and name it first on stdout as `record: <folder>/`; for the Dock app's pane. A dry run, and a run that found no track and no unreadable folder, keep none; a run whose tracks are all skipped keeps one. *The run's record* below |
+| `--by-hand-list` | run, hear | none | a list file: each low-confidence or not-sung track, each flagged first line and each written track too little heard to check is added as its track ends, and a listed low-confidence or not-sung track is skipped, `--overwrite` or not; remove a track's row to time it again. A low-confidence row does not stop `--word-times` adding words to a track whose `.lrc` someone else has timed since. Under `--word-times`, a track that got no word times, and would get none next time, is added too; its row stops only adding them, never a timing. A hearing lists each text not sung. Made absolute against the working folder; *The by-hand list* below |
 | `--heard-dir` | run, hear | none | a folder keeping what `whisper-cli` heard of each track found not sung, so a track with a record whose text has changed, or whose row was removed, is judged again without hearing it again, and album can replace the text. Needs `--by-hand-list`; made absolute against the working folder; a name holding anything but a folder is a setup error. *The transcript store* below |
 | `--dry-run` | run, hear | off | print the setup check and each track's planned action; time or hear nothing |
 | `--model-dir` | all | lyricsmith's model folder, then `sync` | where `fetch-models` writes and a run reads; made absolute against the working folder |
@@ -129,22 +131,28 @@ decode is, its detail carrying ffmpeg's `Format not on whitelist`.
 | --- | --- |
 | a `.txt` and no timed `.lrc` | `time`; `ERROR text` when the `.lrc` name holds a link, which the write would replace |
 | a `.lrc` carrying this tool's by-line, under `--overwrite` | `re-time`, the words taken from that `.lrc`; `skip: no untimed text` when they hold nothing to align |
+| a `.lrc` carrying this tool's by-line and no current `.ttml`, under `--word-times` without `--overwrite` | `add word times`; `skip: already timed` when the `.ttml` there is not this tool's |
+| a timed `.lrc` without that by-line and no current `.ttml`, under `--word-times`, with or without `--overwrite` | `add word times`; `skip: already timed` when the `.ttml` there is not this tool's, when the `.lrc` holds word times of its own (`its .lrc has word times already`), or when the `.lrc` is a link |
 | any other timed `.lrc` | `skip: already timed` |
 | an untimed `.lrc` | `skip: untimed .lrc (run album first)` |
 | no `.txt`, or one with nothing to align | `skip: no untimed text` |
 | a sidecar that cannot be read | `ERROR text` |
 | a symlink the walk found | `skip: linked` |
-| a `low confidence` row in the `--by-hand-list`, and a plan to time or re-time it | `skip: listed for timing by hand` |
-| a `not sung` row in the `--by-hand-list`, and a plan to time or re-time it | `skip: listed as not sung`, unless its text has changed since its record in the `--heard-dir` was kept: then `time` or `re-time`, judged first against that record, so the run may still end it `not sung` (*The transcript store*) |
+| a `low confidence` row in the `--by-hand-list`, and a plan to time or re-time it, or to add word times to one this tool timed | `skip: listed for timing by hand` |
+| a `not sung` row in the `--by-hand-list`, and a plan to time or re-time it, or to add word times | `skip: listed as not sung`, unless its text has changed since its record in the `--heard-dir` was kept: then `time`, `re-time`, or `add word times`, judged first against that record, so the run may still find it not sung: `not sung: left untimed`, or, for a plan to add word times, `no word times: not sung, ...` (*The transcript store*) |
+| a `no word times` row in the `--by-hand-list`, and a plan to add word times | `skip: listed as no word times` |
 | no regular file: a FIFO, socket or device | `ERROR audio` |
 
-A re-time takes its words from the `.lrc` because the album tool removes the `.txt` once a
-timed `.lrc` is embedded. Sidecars are found by the album tool's own rules
-(`../album/album.md`, *How a track's lyrics are found*): the same names, the lowercase
-suffixes, a link followed only when it stays inside the track's folder, the same decode and
-the same lyrics cap. So the two tools never disagree about what a track holds. A sidecar
-that is not UTF-8, is over the cap, or cannot be opened is that track's `ERROR text`, naming
-the file.
+A re-time takes its words from the `.lrc` because the album tool removes the `.txt` once a timed
+`.lrc` is embedded. Sidecars are found by the album tool's own rules (`../album/album.md`, *How
+a track's lyrics are found*): the same names, the lowercase suffixes, a link followed only when
+it stays inside the track's folder, the same decode and the same lyrics cap. So the two tools
+never disagree about what a track holds. A sidecar that is not UTF-8, is over the cap, or cannot
+be opened is that track's `ERROR text`, naming the file. So is a timed `.lrc` whose lines pass
+that cap once each, with its line break, is counted for every one of its stamps,
+`<file> is too large: ...`. A chorus written once with several stamps is far under it. Each plan
+is made from one look at the `.lrc`, and made again when the file changed under it; a `.lrc`
+that is replaced each time it is read is that track's `ERROR text` too.
 
 Two tracks can share one `.lrc`: `01 A.mp3` and `01 A.flac` under `--extensions mp3,flac`.
 The first in sorted order keeps its plan, and each later one is `ERROR text` with
@@ -249,6 +257,11 @@ them as lines with nothing to align.
 - **Low confidence.** The track's median line confidence below the floor:
   `low confidence: time by hand`, and no file. The row names the median, and the footer points
   to a tap-along LRC editor run locally.
+- **The `.lrc` is not as planned.** Every track is planned before the first is timed, and a
+  person or a provider may add, change, or remove a `.lrc` before its track's turn or while it
+  is aligned. Just before the write, the name must hold what the plan saw there; otherwise it is
+  left as it is, `skip: .lrc changed during the run`, and not listed. The next run plans it
+  afresh. One that can no longer be read is `ERROR text`.
 - **A stretched first line.** A first line has no gap before it, so it can stretch back over
   the intro. The track is written, and its row says `check the first line: <file> <stamp>`;
   the footer prints the fix.
@@ -291,14 +304,18 @@ too and is given the same grace: that run is `embed not done (interrupted)`, and
 after it `embed not done (not run: ...)`. A run that cannot start is `embed not done (did not
 start)`, and one that would not stop even when killed says so.
 
-**A Ctrl-C while tracks are being timed** reaches the child too, and stops the run there.
-The tracks timed so far keep their `.lrc`; the track in hand gets none, its temporary folder
-removed, unless the interrupt came after its new `.lrc` was in place, timed or re-timed:
-then it is counted and named with the rest, though without its row and without its
-first-line check. The summary goes on to an `interrupted:` line naming how many tracks were
+**A Ctrl-C while tracks are being timed** reaches the child too, and stops the run there. The
+tracks timed so far keep their `.lrc`; the track in hand gets none, its temporary folder
+removed, unless the interrupt came after its new `.lrc` was in place, timed or re-timed: then
+it is counted and named with the rest, though without its row and without its first-line check.
+A `.lrc` another program wrote there meanwhile is not counted: it must hold what this run wrote.
+A track that was getting its word times alone counts as `word times added` when its `.ttml` was
+in place. A stale `.ttml` removed for the track in hand is still named, under a line that
+starts `stopped at`. The summary goes on to an `interrupted:` line naming how many tracks were
 left, then the footer with the album command for each album that gained a `.lrc`, as a run
-without `--embed` prints it. `--embed` is not run, and the run exits `130`. A second run
-skips the tracks already timed, so their album commands are printed only here.
+without `--embed` prints it. `--embed` is not run, and the run exits `130`. A further Ctrl-C is
+ignored while the run records its last track and prints its footer. A second run skips
+the tracks already timed, so their album commands are printed only here.
 
 ## The sung check
 
@@ -334,24 +351,26 @@ stopped: a timed track is skipped as already timed. A low-confidence track gets 
 so without a record of it each leg would time it again, at minutes a track, and its row
 would exist only on standard output. `--by-hand-list <file>` keeps that record.
 
-**What is written, and when.** As each track ends, before its row prints, a
-low-confidence or not-sung track adds a row, and a written track adds one for a flagged
-first line and one when too little was heard to check its text.
-The whole file is then replaced atomically with Ctrl-C held, so an interrupted leg keeps
-every row it reached and a reader never sees a torn line. The file is written as
-lyricsmith's state files are: `0o600`, any missing folder above it made `0o700`, and
+**What is written, and when.** As each track ends, before its row prints, a low-confidence or
+not-sung track adds a row, and a written track adds one for a flagged first line and one when
+too little was heard to check its text. Under `--word-times`, a track with a lasting reason for
+no word times adds one too. The whole file is then replaced atomically with Ctrl-C held, so an
+interrupted leg keeps every row it reached and a reader never sees a torn line. The file is
+written as lyricsmith's state files are: `0o600`, any missing folder above it made `0o700`, and
 confirmed by a read-back; a link, a FIFO or anything but a regular file under its name is
-refused, never written through. Rows for tracks outside this run's `--path` are kept as
-they are. A track written again replaces its earlier `first line` and `little heard` rows
-with its new ones, or drops each that no longer holds, since it was about the old file. A
-low-confidence or not-sung track replaces only its own earlier row of that reason: the old
-`.lrc`, if any, is still in place. A track that wrote its `.lrc` also drops its earlier
-`not sung` and `low confidence` rows, since the track is timed now, and a track left low
-confidence or with a text longer than the track drops its earlier `not sung` row, since
-its text was heard sung.
-A failed write is said beneath the track's row, `--by-hand-list: could not write
-<file>: <reason>`, and the run exits `1`. When rows were added, the footer ends with
-`listed for timing by hand: <n> row(s) added to <file>`. A dry run reads the file, so its
+refused, never written through. Rows for tracks outside this run's `--path` are kept as they
+are. A track written again replaces its earlier `first line` and `little heard` rows with its
+new ones, or drops each that no longer holds, since it was about the old file. A low-confidence
+or not-sung track replaces only its own earlier row of that reason: the old `.lrc`, if any, is
+still in place. A track that wrote its `.lrc` also drops its earlier `not sung` and
+`low confidence` rows, since the track is timed now, and a track given its words, left low
+confidence, or with a text longer than the track drops its earlier `not sung` row, since its
+text was heard sung. A failed write is said beneath the track's row,
+`--by-hand-list: could not write <file>: <reason>`, and the run exits `1`; when a Ctrl-C kept
+that row from printing, the footer says it, and the run exits `130`. When rows were added, the
+footer ends with `listed for timing by hand: <n> row(s) added to <file>`, and `no word times`
+rows, which ask nobody to time anything, are counted apart, as
+`listed as having no word times: <n> row(s) added to <file>`. A dry run reads the file, so its
 plan shows the skips, and never writes it.
 
 **The format.** UTF-8, one row per line, each ended by a linefeed, three tab-separated
@@ -359,9 +378,10 @@ fields: the track's absolute path as the walk names it, the reason, and the deta
 
 | Reason | Detail | What it means |
 | --- | --- | --- |
-| `low confidence` | the median line confidence, as the row printed it (`0.08`), or `not measured` when the run had none to print | the track got no `.lrc`: time it by hand. The next run skips it |
+| `low confidence` | the median line confidence, as the row printed it (`0.08`), or `not measured` when the run had none to print | the track got no `.lrc`: time it by hand. The next run skips it. Once someone has timed its lines, the row does not stop `--word-times` adding its words |
 | `first line` | the flagged first line's stamp (`[00:00.280]`) | the `.lrc` was written: check its first line by ear. Not a skip: the track is already timed |
 | `not sung` | the share of the word pairs heard that are the text's, two decimals (`0.04`), or `not measured` | the track got no `.lrc`: its `.txt` may hold another song's lyrics. The next run skips it |
+| `no word times` | why, as the row printed it (`median line confidence 0.20, under 0.30`) | `--word-times` wrote no `.ttml`, and would write none next time. The next run does not align the track again for its words alone; it stops no timing |
 | `little heard` | the distinct word pairs heard (`12 pairs`) | the `.lrc` was written, but too few pairs were heard to check its text against the vocals. Information only, not a skip |
 
 A path the format cannot hold, one holding a tab, linefeed, carriage return or NUL, one
@@ -379,6 +399,10 @@ one library root matches only runs whose `--path` names the tracks the same way.
 `--heard-dir`, change its text. `--overwrite` does not override the list. Do not edit
 the file while a run is using it: the run rewrites it whole from what it read at the
 start, so an edit made meanwhile is lost at the next row.
+
+A `no word times` row goes by the track's path, not by its lyrics, so it stays when another
+tool, such as album, changes the `.lrc` later. Remove the row by hand for the track to be tried
+again. A `.lrc` that `sync` itself writes replaces or drops it.
 
 ## The transcript store
 
@@ -400,44 +424,49 @@ not kept` is said beneath it, with no change to the exit code. A child that does
 over 64 KB is refused as a malformed reply, and the track is an `ERROR align`. These files
 are what a library's tracks sing: they are never committed and never sent anywhere.
 
-**When it is written.** A track that ends `not sung` writes its record in the same
-Ctrl-C hold as its `not sung` row, so the two are kept or lost together; that is why the
-option needs `--by-hand-list`. A track timed, re-timed or left low confidence was heard
-sung, and has its record removed in the same hold. A track whose text is longer than the
-track keeps its record, so its next text is judged against it. A failed write or removal is said beneath the track's row,
-`--heard-dir: could not keep what was heard in <folder>: <reason>` or
-`--heard-dir: could not remove the record of <track>: <reason>`, and the run exits `1`.
-When records were written, the footer ends with `kept what was heard of <n> track(s) not
-sung in <folder>`.
+**When it is written.** A track that ends `not sung` writes its record in the same Ctrl-C hold
+as its `not sung` row, so the two are kept or lost together; that is why the option needs
+`--by-hand-list`. A track timed, re-timed, given its words or left low confidence was heard
+sung, and has its record removed in the same hold. A track whose text is longer than the track
+keeps its record, so its next text is judged against it. A failed write or removal is said
+beneath the track's row, `--heard-dir: could not keep what was heard in <folder>: <reason>` or
+`--heard-dir: could not remove the record of <track>: <reason>`, and the run exits `1`. When
+records were written, the footer ends with
+`kept what was heard of <n> track(s) not sung in <folder>`.
 
-**The rerun rule.** A track listed `not sung` is skipped when its record's fingerprint is
-its current text's, or when it has no record (a list from before the option, or a run
-without it). Any other track with a record that would be timed, its text changed or its
-row removed, is first judged against the record's transcript in the parent, with no
-child: still not sung, the track ends `not sung` again with the note `judged against what
-was heard before`, and its row and record are written again. Otherwise it is timed, and
-the child is handed the transcript: it still separates the vocals, to align against them,
-but does not run `whisper-cli`.
+**The rerun rule.** A track listed `not sung` is skipped when its record's fingerprint is its
+current text's, or when it has no record (a list from before the option, or a run without it).
+Any other track with a record that would be timed, its text changed or its row removed, is first
+judged against the record's transcript in the parent, with no child: still not sung, the track
+ends `not sung` again with the note `judged against what was heard before`, and its row and
+record are written again. Otherwise it is timed, and the child is handed the transcript: it
+still separates the vocals, to align against them, but does not run `whisper-cli`. A plan to add
+word times is judged the same way, but a text still not sung ends it as
+`no word times: not sung, ...`, since its `.lrc` is timed already: its record and its `not sung`
+row stay as they were, and the list gains a `no word times` row, which later runs with the option
+skip it by.
 
-**Cleaning itself.** At the start of a run, never a dry run, each record whose track lies
-under `--path` and is gone, or now holds a timed `.lrc` that releases it, is removed,
-and the run says
-`--heard-dir: removed <n> record(s) of tracks gone or timed from <folder>`. A `.lrc`
-this tool timed releases its record, since its text was heard sung to be timed. A
-provider's timed `.lrc` releases it only once its words differ from the ones the record
-was judged against, by the same fingerprint: a provider's text the hearing found not
-sung keeps its record through any plain run until the text is fixed. A `not sung` record
-a hearing writes under `--kinds machine-timed` is the exception that does not last: its
-track's `.lrc` is one this tool timed, which releases it, so the next run's start-of-run
-clean, hearing or plain, removes it. The hearing log keeps that verdict. Records of
-tracks outside `--path` are left alone, so a run over one folder never empties the store
-of a library that is not there to look at. A record path holding a `..` part is never read
-as under `--path`, since the store keeps a path as written and `..` could climb out of it,
-so no sidecar outside `--path` is ever read for one. A file in the store that is not a
-record this tool can read (its path holding a NUL byte among them) is reported, `--heard-dir: <file>: transcript record ignored (<error>)`, and
-left as it is. A dry run reads the store, so its plan shows which tracks would be timed,
-and never writes or removes anything. Its plan shows `time` for a track whose record it
-would judge again, even one the run then finds still not sung, since only the run judges.
+**Cleaning itself.** At the start of a run, never a dry run, each record whose track lies under
+`--path` and is gone, or now holds a timed `.lrc` that releases it, is removed, and the run says
+`--heard-dir: removed <n> record(s) of tracks gone or timed from <folder>`. A track still listed
+`not sung` keeps its record while it is there, whatever its `.lrc` holds: the record is what
+shows that its text changed, so a run stopped before the track's turn loses nothing. For any
+other track, a `.lrc` this tool timed releases its record, since its text was heard sung to be
+timed. A provider's timed `.lrc` releases it only once its words differ from the ones the record
+was judged against, by the same fingerprint: a provider's text the hearing found not sung keeps
+its record through any plain run until the text is fixed. A `not sung` record a hearing writes
+under `--kinds machine-timed` is the exception that does not outlast its row: its track's `.lrc`
+is one this tool timed, which releases it, so once the row is removed the next run's
+start-of-run clean, hearing or plain, removes the record. The hearing log keeps that verdict.
+Records of tracks outside `--path` are left alone, so a run over one folder never empties the
+store of a library that is not there to look at. A record path holding a `..` part is never read
+as under `--path`, since the store keeps a path as written and `..` could climb out of it, so no
+sidecar outside `--path` is ever read for one. A file in the store that is not a record this
+tool can read (its path holding a NUL byte among them) is reported,
+`--heard-dir: <file>: transcript record ignored (<error>)`, and left as it is. A dry run reads
+the store, so its plan shows which tracks would be timed, and never writes or removes anything.
+Its plan shows `time` for a track whose record it would judge again, even one the run then finds
+still not sung, since only the run judges.
 
 **When it may go.** The store serves one whole-library run and the album
 fix that follows it. Once that run is done and the fix has been applied, the folder may be
@@ -528,6 +557,93 @@ header lines, before the first timed line, must be exactly that once surrounding
 stripped, the comparison the album tool makes. Any edit to that line makes the file a person's:
 the album tool serves it as an ordinary sidecar, and `--overwrite` never touches it.
 
+## Word times
+
+`--word-times` writes `<track>.ttml` beside each `.lrc` it writes: the same lines, with a start
+and an end for every word, for a player that reads word timing. The `.lrc` is byte for byte
+what a run without the option writes. Blank lines and section headers are left out.
+
+**How good they are.** Over 20 songs with hand-made word times, half the word starts were within
+about 0.05 s and 92% within 0.3 s; 4% were more than a second off. A track this tool times whose
+median line confidence is under 0.30 gets its `.lrc` and no `.ttml`, twice the bar its lines
+pass, since a wrong word is easier to see than a wrong line.
+
+**The file.** Its second line is a comment naming this tool, the SHA-256 of the `.lrc` it was
+made from, and the SHA-256 of the rest of the file. It is TTML in the form Apple Music serves:
+one `p` a line and one `span` a word, clock times throughout. A word with no letters to align,
+such as `1999`, is shown with the word before it. A file over 1 MiB is not written, since
+Navidrome ignores one.
+
+**Tracks this tool timed before.** With the option, one that has no current `.ttml` is separated
+and aligned again, and only the `.ttml` is written: `word times added`. The new line starts must
+each be within 0.1 s of the `.lrc`'s stamps; otherwise the two files would disagree, so the
+track is `no word times` and its row says to use `--overwrite`. So is a track under the 0.30
+bar, one whose text the vocals do not sing or is longer than the track, and one whose file would
+be over 1 MiB. Each is listed in the `--by-hand-list`, when there is one, so it is not aligned
+again for nothing. A `.lrc` changed or removed during the run is said and not listed, since its
+new text was never tried; one that can no longer be read is `ERROR text`. No album is embedded
+for it, since no `.lrc` changed. A stopped run resumes where it left off.
+
+**Tracks someone else timed.** With the option, with or without `--overwrite`, a track whose
+`.lrc` a provider or a person timed gets its `.ttml` too, and its `.lrc` is never changed. The
+text is checked as sung and aligned as above, then aligned once more to follow the `.lrc`'s line
+times, so a highlight cannot stick on one line while the singing goes on (`src/sy_held.py`):
+
+- A `.lrc`'s stamps lead the voice by a constant. The median of that lead is added to each.
+- A line's first letter must fall within 1.0 s of its known start, and its other letters
+  between 1.0 s before that start and 1.0 s after the next later stamp. An empty stamped line
+  or a section header counts as one.
+- No line is carried across a silence of 3 s or more in the separated vocals that begins after
+  its first letter's window, so more than 1.0 s after its start. One that begins sooner does not
+  stop it.
+
+A `.lrc` for another edit, or another song, forces letters onto singing that does not sound like
+them. So a track is held back when following its line times costs more than 0.03 of clarity, or
+when no alignment fits them: `no word times: its line times do not fit the singing`. The clarity
+lost is summed over the lines the free alignment starts more than 1.0 s from their known time,
+the lead taken out: each one's mean letter score in the free alignment less its score in the
+second. That sum is divided by the number of lines, then by the free alignment's median line
+score. The 0.30 confidence bar and the 0.1 s agreement do not apply.
+
+A track is held back with the same words, unaligned, when its line times say too little to
+follow: every line on one stamp, say, or the whole text on one line of a long track. Each letter
+could then sit almost anywhere, and trying every place would take longer than the track is
+allowed (*Fixed settings*, the place bound).
+
+| Tested on 20 public songs and 5 more | Result |
+| --- | --- |
+| Good line times | 0 of 50 held back |
+| Line times that put over 5 points more of the words a second off | 207 of 213 held back |
+| Another song's lyrics and times, 40 pairs | 16 fit nowhere, 24 over the bar |
+
+The bar was chosen on these songs. Set on half of them and tried on the rest, 200 times over, it
+held back 8.2% of the good cases and let 1.8% of the harmful ones through. With line times early
+and uneven, as a provider's are, 1.9 to 2.3% of the words were more than a second off, against
+4.0% when this tool times the lines alone; the median stays near 0.05 s.
+
+**Known limits.** A `.lrc` with a few lines 3 s wrong can pass, and those lines' words follow it.
+So can one that only drifts near its end.
+
+A held-back track is listed in the `--by-hand-list`, when there is one, as are a text not sung,
+one longer than the track, and a file over 1 MiB. With no list it is tried again on each run.
+The Dock app's **Word times** button runs all of this on one album, whoever timed it, with no
+list (`../dock/dock.md`). A press stops after two hours, about 65 tracks; those done are kept,
+and the next press goes on.
+
+**Whose file it is.** Only a `.ttml` whose first two lines and second SHA-256 are exactly this
+tool's is ever replaced or removed. One edited by hand, exported from an editor, or reached
+through a link is a person's, and is left alone; the track's `.lrc` is still timed.
+
+**When the `.lrc` changes.** A `.ttml` of this tool's that no longer matches its `.lrc` would
+show old words, so every lyricsmith tool that writes, renames, restores or removes a `.lrc`
+removes it, and says so. When it cannot, it warns instead, with the reason:
+`could not remove the stale <name>`, or, for a `.lrc` it cannot read,
+`could not check whether <name> is stale`. A run of this tool also removes one whose `.lrc` was
+changed by hand, with or without the option, even one it can no longer read as text; a dry run
+only says what a run would do. There is no backup: album's `--mode undo` restores the `.lrc`
+alone, and the next `--word-times` run makes the `.ttml` again. A `.lrc` changed by another
+program keeps its old `.ttml` until a lyricsmith tool next runs on the track.
+
 ## Beside the album tool
 
 The album tool knows this file by the same `[by:machine timed]` line, as the source
@@ -582,6 +698,10 @@ Each is a named constant beside the code that uses it, with its reason:
 | Break margin | 1.5 s trimmed from each edge of a break, `BREAK_MARGIN_S` | The margin the break figures above were measured with |
 | Ratio smoothing | a running median over 1 s, `RATIO_SMOOTH_S` | The smoothing the break figures above were measured with |
 | Separation shift seed | 0 | demucs shifts the mix by a random offset before separating, drawn from Python's module random generator; unseeded, the same track's stamps moved between runs. The seed fixes the draw, so a run repeats byte for byte. The draw itself moves a track's timing: on one test track, the lines more than 3 s off ranged from 6 to 9 across five seeds. 0 is a fixed choice, set before any seed was measured, not a tuned one |
+| Line time slack | 1.0 s, `START_SLACK_S` | How far a letter may be from its line's known time, for a `.lrc` someone else timed (*Word times*); the bar below was measured with it |
+| Silence a line stops at | 3.0 s under -50 dB in the separated vocals, beginning after its first letter's window, `SILENCE_MIN_S` and `SILENCE_DB` | The silence the bar below was measured with |
+| Clarity bar | 0.03, `LOST_MAX` | No good set of line times cost over it, and 207 of 213 harmful ones did; 0.02 and 0.04 gave much the same |
+| Place bound | 50 million, one for each model frame each letter's line time allows, `MAX_PLACES` | The 25 songs the bar was measured on needed 1.05 million at most. This many took 12 to 17 s and 100 MiB, on a track under 3 minutes and on an hour's |
 
 None is an option: a new value needs a new measurement on the same reference tracks.
 
@@ -595,7 +715,7 @@ each outcome seen, then, without `--embed`, the album command for each album tha
 each written track in no album, then, as `stays a sidecar:`, each written `.lrc` beside a track
 that is no MP3, then the first-line fix when a line was flagged, the note on timing by hand
 when a track was low-confidence, the note on checking the lyrics when a text was not sung,
-and, under `--by-hand-list`, the line naming the list when
+and, under `--by-hand-list`, each line naming the list when
 rows were added to it, then, under `--heard-dir`, the line naming the store when records
 were kept in it:
 
@@ -614,15 +734,16 @@ and draws its bar. There is no line before the first track, none for the track a
 stopped, and none in a dry run; every line is flushed at once, since a pipe would otherwise
 hold it until the run ends. Without the option stdout is exactly as shown above.
 
-With `--record`, a run that has tracks to time first prints the line naming its record
-(*The run's record* below), `record: .lyricsmith/sync/<run id>/`, before the first row.
+With `--record`, a run that found any track first prints the line naming its record (*The
+run's record* below), `record: .lyricsmith/sync/<run id>/`, before the first row.
 Without it a run prints no such line and writes no record. The option is read only in run
 mode and ignored in the others, as `--progress-lines` is.
 
 ### The run's record
 
-A run given `--record` that has tracks to time, never a dry run, keeps its own per-track
-record, for the Dock app's pane, which runs sync with the option:
+A run given `--record` that found any track, skipped ones and an unreadable folder counted,
+never a dry run, keeps its own per-track record, for the Dock app's pane, which runs sync with
+the option:
 `<folder>/.lyricsmith/sync/<run id>/record.json`, where `<folder>` is the `--path` folder
 (or a named file's own folder) and the run id is album's own form, the start time in UTC,
 `-2` and on when taken. It lives in album's `.lyricsmith` folder but under `sync/`, a name
@@ -640,16 +761,16 @@ junction, or no folder refuses the album as an unknown entry. `src/sy_record.py`
 ```
 
 One entry per planned track, in the order the rows print, its `path` as its row names it.
-`outcome` is the row's outcome and `reason` holds one `{"line": ...}` per line printed
-under the row, empty for none; both are `null` until the track is reached, so a stopped
-run's record shows which tracks it never began; a track whose `.lrc` was already written
-when a Ctrl-C stopped the run reads as the footer counts it, timed or re-timed. The whole
-record is written before the first track, then `record:` is printed, and it is written
-again after each track ends, each time to a temporary file then replaced in one step, so a
-reader never sees half of it. A record never stops the timing: a `.lyricsmith` or `sync`
-folder that is a link, or one that cannot be made, prints `record: not kept: <why>` and the
-run times without one, and a rewrite that fails prints `record: stopped: <why>` once and
-writes no more.
+`outcome` is the row's outcome and `reason` holds one `{"line": ...}` per line printed under
+the row, empty for none; both are `null` until the track is reached, so a stopped run's record
+shows which tracks it never began; a track whose `.lrc` was already written when a Ctrl-C
+stopped the run, or its `.ttml` when its words alone were wanted, reads as the footer counts
+it. The whole record is written before the first track, then `record:` is printed, and it is
+written again after each track ends, each time to a temporary file then replaced in one step,
+so a reader never sees half of it. A record never stops the timing: a `.lyricsmith` or `sync`
+folder that is a link, or one that cannot be made, prints `record: not kept: <why>` and the run
+times without one, and a rewrite that fails prints `record: stopped: <why>` once and writes no
+more.
 
 Each command printed names the tools the way this one was run, as `README.md` describes:
 run through the dispatcher, the album tool as `lyricsmith album` and this tool, in the setup
@@ -671,9 +792,9 @@ can neither steer the terminal nor print as another name.
 
 | Code | Meaning |
 | --- | --- |
-| `0` | every track timed, re-timed, skipped, left low-confidence for timing by hand, or left untimed as not sung; under `hear`, every track heard or skipped and its hearing logged; under `fetch-models`, every model present or downloaded |
-| `1` | a track's text, alignment or write failed, a `--by-hand-list` row could not be written, a `--heard-dir` record could not be written or removed, a found name was no regular file, a folder could not be read, or an `--embed` album run failed, was refused or did not finish, or a written track could not be embedded; under `hear`, an `ERROR hear` row or a hearing that could not be logged; under `fetch-models`, any model failed |
-| `2` | a setup problem found before any track is touched: a missing sync install (naming `pip install -r` and `requirements-sync.txt`), no ffmpeg, a missing or mismatched model (naming `--mode fetch-models`), no `whisper-cli` on `PATH`, a missing or mismatched whisper model (naming `lyricsmith transcribe --mode fetch-models`), a `--path` that does not exist, a missing `--path`, an unusable `--extensions`, `lrc`, `txt` and any extension with no listed demuxer included, a `--by-hand-list` that cannot be read or breaks its format (naming the file and the line), `--by-hand-list` or `--heard-dir` given with `--mode fetch-models`, `--heard-dir` without `--by-hand-list`, or a `--heard-dir` naming something that is not a folder, or a folder that cannot be listed; under `hear`, a missing `--hearing-log` or one naming something that is not a folder, a `--kinds` naming no known kind, a `--tracks-from` that cannot be read or breaks its format, and `--embed` or `--overwrite` given, or `--heard-dir` or `--by-hand-list` given with a `--whisper-model` other than the turbo; any of `--hearing-log`, `--kinds`, `--tracks-from` and `--whisper-model` given outside `hear` |
+| `0` | every track timed, re-timed, skipped, left low-confidence for timing by hand, left untimed as not sung, or left with no word times; under `hear`, every track heard or skipped and its hearing logged; under `fetch-models`, every model present or downloaded |
+| `1` | a track's text, alignment or write failed, a `--by-hand-list` row could not be written, a `--heard-dir` record could not be written or removed, a found name was no regular file, a folder could not be read, an `--embed` album run failed, was refused or did not finish, a written track could not be embedded, or `--changed-list` could not be merged or written; under `hear`, an `ERROR hear` row or a hearing that could not be logged; under `fetch-models`, any model failed |
+| `2` | a setup problem found before any track is touched: a missing sync install (naming `pip install -r` and `requirements-sync.txt`), no ffmpeg, a missing or mismatched model (naming `--mode fetch-models`), no `whisper-cli` on `PATH`, a missing or mismatched whisper model (naming `lyricsmith transcribe --mode fetch-models`), a `--path` that does not exist, a missing `--path`, an unusable `--extensions`, `lrc`, `txt` and any extension with no listed demuxer included, a `--by-hand-list` that cannot be read or breaks its format (naming the file and the line), `--by-hand-list` or `--heard-dir` given with `--mode fetch-models`, `--word-times` given with it, `--heard-dir` without `--by-hand-list`, `--changed-list` given without `--embed`, with `--mode fetch-models` or `--mode hear`, or naming an unreadable file, or a `--heard-dir` naming something that is not a folder, or a folder that cannot be listed; under `hear`, a missing `--hearing-log` or one naming something that is not a folder, a `--kinds` naming no known kind, a `--tracks-from` that cannot be read or breaks its format, and `--embed`, `--overwrite`, `--word-times` or `--changed-list` given, or `--heard-dir` or `--by-hand-list` given with a `--whisper-model` other than the turbo; any of `--hearing-log`, `--kinds`, `--tracks-from` and `--whisper-model` given outside `hear` |
 | `130` | Ctrl-C while timing: the tracks timed so far keep their `.lrc`, the footer names the album command for each, and `--embed` is not run; while hearing, every hearing so far is kept in the log |
 
 A shared library or a sibling tool's module that cannot be located, or that a same-named

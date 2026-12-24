@@ -125,7 +125,10 @@ class SelectRunTest(BackupCase):
     def test_other_entries_and_runs_without_a_manifest_are_not_runs(self) -> None:
         self.make_run(_RUN_ID)
         self.make_run("20261015T000000Z", manifest=False)
-        self.make_run("not-a-run")
+        # Made by hand: `run_folder` refuses to name a run by anything but a run id.
+        other = self.album / lr.RUN_FOLDER_NAME / "not-a-run"
+        other.mkdir()
+        (other / lr.MANIFEST_NAME).write_bytes(b"{}")
         (self.album / lr.RUN_FOLDER_NAME / lyrics_album.LOCK_NAME).write_text(
             "1\n", encoding="utf-8", newline=""
         )

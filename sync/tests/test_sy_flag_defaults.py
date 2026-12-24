@@ -18,7 +18,7 @@ import sy_cases  # noqa: E402 - puts the tool, src/ and album's fixtures on the 
 import sync  # noqa: E402 - import follows the sys.path bootstrap above
 
 #: Every on/off option sync takes, by its parsed name.
-FLAGS = ("embed", "overwrite", "dry_run", "record")
+FLAGS = ("embed", "overwrite", "dry_run", "record", "word_times")
 
 
 class FlagDefaultTest(sy_cases.IsolatedCase):

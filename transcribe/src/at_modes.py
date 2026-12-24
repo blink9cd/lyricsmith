@@ -194,15 +194,17 @@ def check_setup(
     return SetupCheck(tuple(lines), tuple(problems), found, version)
 
 
-def _write_failed(planned: Planned, error: OSError) -> FileResult:
-    """A file whose output could not be written; its row says why."""
-    return FileResult(
-        planned.audio, Outcome.FAILED, (f"could not write the output: {error}",)
-    )
+@dataclass(frozen=True)
+class _Tools:
+    """What every file of a run is transcribed with."""
+
+    cli: Path
+    label: Label
+    run: at_engine.Runner
 
 
 def _transcribe_file(
-    planned: Planned, options: Options, cli: Path, label: Label, run: at_engine.Runner
+    planned: Planned, options: Options, tools: _Tools, held: at_place.Held
 ) -> FileResult:
     """Engine, label and place for one file; any failure is this file's row.
 
@@ -212,9 +214,9 @@ def _transcribe_file(
     try:
         workdir = at_place.make_workdir(planned.lrc.parent)
     except OSError as error:
-        result = _write_failed(planned, error)
+        result = at_place.write_failed(planned, error)
     else:
-        result = _run_in_workdir(planned, options, cli, label, run, workdir)
+        result = _run_in_workdir(planned, options, tools, held, workdir)
     if result.outcome in (Outcome.FAILED, Outcome.UNDER_FLOOR):
         at_place.prune_folders(created)
     return result
@@ -223,9 +225,8 @@ def _transcribe_file(
 def _run_in_workdir(
     planned: Planned,
     options: Options,
-    cli: Path,
-    label: Label,
-    run: at_engine.Runner,
+    tools: _Tools,
+    held: at_place.Held,
     workdir: Path,
 ) -> FileResult:
     """Engine, label and place inside the file's temporary folder, then remove it."""
@@ -234,20 +235,20 @@ def _run_in_workdir(
         if options.vocals:
             sync_models = options.model_dir.absolute() / at_vocals.SYNC_SUBFOLDER
             separated = at_vocals.separate_one(
-                planned.audio, sync_models, workdir, run=run
+                planned.audio, sync_models, workdir, run=tools.run
             )
             if not separated.ok:
                 return FileResult(planned.audio, Outcome.FAILED, separated.detail)
             audio_input = separated.wav
         argv = at_engine.build_argv(
-            cli,
+            tools.cli,
             options.model,
             options.vad_model,
             options.language,
             audio_input,
             workdir,
         )
-        engine = at_engine.transcribe_one(argv, workdir, run_bounded=run)
+        engine = at_engine.transcribe_one(argv, workdir, run_bounded=tools.run)
         if options.vocals and options.min_words > 0:
             words = at_vocals.txt_word_count(workdir)
             untimed_only = engine.detail == ("the .lrc has no timestamped line",)
@@ -255,11 +256,13 @@ def _run_in_workdir(
                 return FileResult(planned.audio, Outcome.UNDER_FLOOR)
         if not engine.ok:
             return FileResult(planned.audio, Outcome.FAILED, engine.detail)
-        at_place.place_pair(workdir, at_label.relabel(engine.lrc_text, label), planned)
+        labeled = at_label.relabel(engine.lrc_text, tools.label)
+        notes = at_place.place_pair(workdir, labeled, planned, held)
+    except at_place.TxtNotPlacedError as error:
+        # The .lrc landed and is ours, so --overwrite repairs the pair.
+        return at_place.write_failed(planned, error, error.notes)
     except OSError as error:
-        # Also a failure after the .lrc landed: that .lrc is ours, so --overwrite
-        # repairs the pair.
-        return _write_failed(planned, error)
+        return at_place.write_failed(planned, error)
     finally:
         # A leftover dot-folder is harmless: the walk skips it, and the failure
         # to remove it must not turn a placed file into a failed one.
@@ -270,11 +273,11 @@ def _run_in_workdir(
         if planned.action is Action.OVERWRITE
         else Outcome.TRANSCRIBED
     )
-    return FileResult(planned.audio, done)
+    return FileResult(planned.audio, done, notes)
 
 
 def _result_for(
-    item: Item, options: Options, cli: Path, label: Label, run: at_engine.Runner
+    item: Item, options: Options, tools: _Tools, held: at_place.Held
 ) -> FileResult:
     """A row already failed in planning, or a skipped or refused file's, as is."""
     if isinstance(item, FileResult):
@@ -283,7 +286,7 @@ def _result_for(
         return FileResult(item.audio, Outcome.SKIPPED)
     if item.action is Action.REFUSED:
         return FileResult(item.audio, Outcome.REFUSED)
-    return _transcribe_file(item, options, cli, label, run)
+    return _transcribe_file(item, options, tools, held)
 
 
 def _unreadable_folder(error: OSError, root: Path) -> FileResult:
@@ -402,16 +405,18 @@ def _run_files(
     planned: Sequence[Item],
     root: Path,
     options: Options,
-    cli: Path,
-    label: Label,
-    run: at_engine.Runner,
+    tools: _Tools,
 ) -> list[FileResult]:
-    """Each file in turn, its rows printed as it finishes."""
+    """Each file in turn, its rows printed as it finishes.
+
+    A Ctrl-C once a file's .lrc is being placed stops the run after its rows print.
+    """
     results = []
     for item in planned:
-        result = _result_for(item, options, cli, label, run)
-        for line in at_summary.result_lines(result, root):
-            say(line)
+        with contextlib.ExitStack() as held:
+            result = _result_for(item, options, tools, held)
+            for line in at_summary.result_lines(result, root):
+                say(line)
         results.append(result)
     return results
 
@@ -454,7 +459,8 @@ def transcribe_mode(
         source = options.tracks_from if path is None else path
         say(f"no audio files found under {source}")
         return EXIT_OK
-    results = _run_files(planned, display_root, options, setup.cli, label, run)
+    tools = _Tools(setup.cli, label, run)
+    results = _run_files(planned, display_root, options, tools)
     embed_ok = True
     if options.embed:
         discovered = [item.audio for item in planned if isinstance(item, Planned)]

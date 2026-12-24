@@ -1,0 +1,200 @@
+"""Tests for GUI parity declarations in ``lyricsmith.dock.json``.
+
+Verifies the native Secret Entry Sheet declarations (``secrets``), Settings declarations
+(``settings``), global toolbar actions (``scope: "global"``), and their summary patterns,
+and the Word times button: its command, and where it is offered.
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+import tomllib
+import unittest
+from pathlib import Path
+
+_DOCK_DIR = Path(__file__).resolve().parents[1]
+_PROJECT = _DOCK_DIR.parent
+if str(_DOCK_DIR) not in sys.path:
+    sys.path.insert(0, str(_DOCK_DIR))
+
+import dock  # noqa: E402 - sibling module puts dock_kit on sys.path
+import library_walk  # noqa: E402 - on sys.path once dock is imported
+import lyricsmith_project  # noqa: E402 - on sys.path once dock is imported
+import dk_argv  # noqa: E402 - on sys.path once dock is imported
+import dk_manifest  # noqa: E402 - on sys.path once dock is imported
+
+_PYTHONS = {"": "python-x", "sync": "python-sync"}
+_ITEM_ACTIONS = ("run", "undo", "sync", "words", "accept")
+_ALBUM = Path("/Music/Some Artist/Some Album")
+#: Enough items to cost seconds of CPU when each can match two ways, and few enough that
+#: such a regression still ends; read one way, they cost well under a millisecond.
+_REPEATED_ITEMS = 22
+_MAX_MATCH_CPU_SECONDS = 0.5
+_GLOBAL_ACTIONS = ("doctor", "setup-models", "sweep", "triage")
+_APP_LIBRARIES = ("signed_app", "launchd_agent", "inkscape_locate", "swift_gate")
+_COVER_FILES = (
+    "cover.jpg",
+    "cover.jpeg",
+    "cover.png",
+    "folder.jpg",
+    "folder.jpeg",
+    "folder.png",
+    "front.jpg",
+    "front.png",
+)
+
+
+class ManifestGuiTest(unittest.TestCase):
+    """Manifest declarations for secrets, settings, and global toolbar actions."""
+
+    def setUp(self) -> None:
+        self.manifest = dk_manifest.load_manifest(dock.MANIFEST)
+
+    def test_global_actions_declare_global_scope_without_item(self) -> None:
+        for name in _GLOBAL_ACTIONS:
+            action = self.manifest.actions[name]
+            with self.subTest(action=name):
+                self.assertEqual(action.scope, "global")
+                self.assertNotIn("{item}", action.command)
+                self.assertEqual(
+                    dk_argv.action_argv(action, self.manifest.tool_dir, None, _PYTHONS),
+                    ["python-x", str(_DOCK_DIR / "dock.py"), "--dispatch", name],
+                )
+        for name in _ITEM_ACTIONS:
+            with self.subTest(item_action=name):
+                self.assertEqual(self.manifest.actions[name].scope, "item")
+
+    def test_secrets_declare_genius_and_musicbrainz_in_config_toml(self) -> None:
+        secrets = {secret.id: secret for secret in self.manifest.secrets}
+        self.assertEqual(set(secrets), {"genius_access_token", "musicbrainz_contact"})
+        genius = secrets["genius_access_token"]
+        self.assertEqual(genius.target, "~/.config/lyricsmith/config.toml")
+        self.assertEqual(genius.format, "toml_key")
+        self.assertEqual((genius.section, genius.key), ("genius", "access_token"))
+        mb = secrets["musicbrainz_contact"]
+        self.assertEqual(mb.target, "~/.config/lyricsmith/config.toml")
+        self.assertEqual(mb.format, "toml_key")
+        self.assertEqual((mb.section, mb.key), ("musicbrainz", "contact"))
+
+    def test_settings_declare_library_and_auto_tag_refresh(self) -> None:
+        settings = {setting.key: setting for setting in self.manifest.settings}
+        self.assertEqual(set(settings), {"library_path", "auto_tag_refresh"})
+        self.assertEqual(settings["library_path"].kind, "folder")
+        self.assertEqual(
+            settings["library_path"].default_hint, library_walk.DEFAULT_LIBRARY
+        )
+        self.assertEqual(settings["auto_tag_refresh"].kind, "switch")
+
+    def test_global_action_summary_patterns_render(self) -> None:
+        self.assertEqual(
+            dk_manifest.render_summary(
+                self.manifest, "doctor: 8 ok · 1 warn · 0 fail", 0, action="doctor"
+            ),
+            "8 ok, 1 warning, 0 failures",
+        )
+        self.assertEqual(
+            dk_manifest.render_summary(
+                self.manifest, "models: 3 ready · 0 failed", 0, action="setup-models"
+            ),
+            "3 models ready, 0 failed",
+        )
+        self.assertEqual(
+            dk_manifest.render_summary(
+                self.manifest, "finished; albums left: 0", 0, action="sweep"
+            ),
+            "0 albums left",
+        )
+        self.assertEqual(
+            dk_manifest.render_summary(
+                self.manifest,
+                "triage: 2 albums · 1 low confidence · 3 flagged · 1 errors",
+                0,
+                action="triage",
+            ),
+            "1 low confidence, 3 flagged, 1 error across 2 albums",
+        )
+
+
+class WordTimesTest(unittest.TestCase):
+    """The Word times button: sync with ``--word-times``, on an album already timed too."""
+
+    def setUp(self) -> None:
+        self.manifest = dk_manifest.load_manifest(dock.MANIFEST)
+        self.words = self.manifest.actions["words"]
+
+    def argv(self, action: str) -> list[str]:
+        """*action*'s command for an invented album."""
+        return dk_argv.action_argv(
+            self.manifest.actions[action], _DOCK_DIR, _ALBUM, _PYTHONS
+        )
+
+    def test_it_runs_sync_with_word_times_in_syncs_interpreter(self) -> None:
+        self.assertEqual(
+            self.argv("words"),
+            [
+                "python-sync",
+                str(_DOCK_DIR / "dock.py"),
+                "--dispatch",
+                "words",
+                "--item",
+                str(_ALBUM),
+            ],
+        )
+
+    def test_only_the_option_sets_it_apart_from_sync_timing(self) -> None:
+        argv = self.argv("words")
+        argv[argv.index("words")] = "sync"
+        self.assertEqual(argv, self.argv("sync"))
+
+    def test_it_is_always_offered_on_a_lyrics_a_timing_and_its_own_run(self) -> None:
+        # Sync timing's own rule grays it on an album already timed; this one has none.
+        # Its own rows offer it, so a stopped or partly failed run restarts from its row.
+        self.assertEqual(self.words.offered_on, ("run", "sync", "words"))
+        self.assertIsNone(self.words.offer_when)
+
+    def test_it_asks_nothing_first(self) -> None:
+        self.assertIsNone(self.words.confirm)
+
+    def test_a_long_line_that_is_no_count_line_is_refused_at_once(self) -> None:
+        # Were the pattern's general label to take a named count too, each item would
+        # match two ways, and each one more would double the time.
+        for item in ("timed 1, ", "word times added 1, "):
+            line = item * _REPEATED_ITEMS + "!"
+            with self.subTest(item=item):
+                started = time.process_time()
+                self.assertIsNone(self.words.summary.pattern.search(line))
+                spent = time.process_time() - started
+                self.assertLess(spent, _MAX_MATCH_CPU_SECONDS)
+
+
+class CoverTest(unittest.TestCase):
+    """The window looks for an album's cover by its usual file names, then embedded."""
+
+    def test_the_cover_names_the_usual_files_then_the_embedded_picture(self) -> None:
+        app = dk_manifest.load_manifest(dock.MANIFEST).app
+        assert app is not None  # narrows: the manifest names one
+        cover = app.cover
+        assert cover is not None, "the manifest names no cover"
+        self.assertEqual(cover.files, _COVER_FILES)
+        self.assertTrue(cover.embedded)
+
+
+class SharedLibrariesTest(unittest.TestCase):
+    """The project's manifest names the kit and the libraries it needs beside the others."""
+
+    def test_the_kit_and_its_app_install_libraries_are_shared_libraries(self) -> None:
+        names = {folder.name for folder in lyricsmith_project.shared_library_folders()}
+        self.assertLessEqual({"dock_kit", "atomic_write", *_APP_LIBRARIES}, names)
+
+    def test_the_dock_folder_and_the_app_libraries_are_type_checked(self) -> None:
+        # The project's pyproject.toml at the repository root.
+        with (_PROJECT / "pyproject.toml").open("rb") as stream:
+            mypy_path = tomllib.load(stream)["tool"]["mypy"]["mypy_path"]
+        self.assertIn("$MYPY_CONFIG_FILE_DIR/dock", mypy_path)
+        named = {Path(entry).name for entry in mypy_path}
+        self.assertLessEqual(set(_APP_LIBRARIES) - {"swift_gate"}, named)
+
+
+if __name__ == "__main__":  # pragma: no cover - direct test entry point
+    unittest.main()

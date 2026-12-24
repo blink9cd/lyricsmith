@@ -9,6 +9,10 @@ creates any missing parent folders and writes state files atomically with mode `
 
 from __future__ import annotations
 
+import errno
+import os
+import stat
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
@@ -42,17 +46,68 @@ def state_root(environ: Mapping[str, str]) -> Path:
     return base / HOME_STATE_DIR
 
 
+#: Group and other permission bits that a private state directory must never carry.
+_SHARED_BITS: Final = 0o077
+
+
+def _verify_created_dir(path: Path) -> None:
+    """Confirm *path* is a real directory owned by the running user with no 0o077 bits."""
+    status = os.lstat(path)
+    if ak_files.is_link_entry(status) or not stat.S_ISDIR(status.st_mode):
+        raise OSError(
+            errno.ENOTDIR, "state folder is a link or not a directory", str(path)
+        )
+    if sys.platform == "win32":  # pragma: only-on win32
+        return
+    if status.st_uid != os.geteuid():
+        raise PermissionError(
+            errno.EACCES, "state folder is not owned by this user", str(path)
+        )
+    if status.st_mode & _SHARED_BITS:
+        raise PermissionError(
+            errno.EACCES, "state folder is accessible to other users", str(path)
+        )
+
+
 def make_state_folder(folder: Path) -> None:
     """Make *folder* and each missing folder above it, each 0o700; keep what exists.
 
-    A folder already there, or a link to one, is left as it is, its mode included.
-    A file in the way raises `FileExistsError`, and any other failure its `OSError`.
+    An existing real folder at *folder* is left as it is, its mode included. A symbolic
+    link or junction at *folder* raises an `OSError` (`ELOOP`), a non-directory file
+    raises `FileExistsError`, and every newly created or raced directory is verified
+    via `os.lstat` (non-link directory, caller UID, no group/other bits on POSIX).
     """
-    if folder.is_dir():
-        return
-    make_state_folder(folder.parent)
-    # exist_ok: a folder another process made in the meantime is as good as ours.
-    folder.mkdir(mode=STATE_FOLDER_MODE, exist_ok=True)
+    to_create: list[Path] = []
+    current = folder
+    while True:
+        try:
+            status = os.lstat(current)
+        except FileNotFoundError:
+            parent = current.parent
+            if parent == current:
+                raise
+            to_create.append(current)
+            current = parent
+        else:
+            if current == folder:
+                if ak_files.is_link_entry(status):
+                    raise OSError(
+                        errno.ELOOP,
+                        "state folder is a symbolic link or junction",
+                        str(current),
+                    )
+                if not stat.S_ISDIR(status.st_mode):
+                    raise FileExistsError(
+                        errno.EEXIST, os.strerror(errno.EEXIST), str(current)
+                    )
+                return
+            break
+    for part in reversed(to_create):
+        try:
+            part.mkdir(mode=STATE_FOLDER_MODE)
+        except FileExistsError:
+            pass
+        _verify_created_dir(part)
 
 
 def write_state_file(path: Path, data: bytes) -> None:

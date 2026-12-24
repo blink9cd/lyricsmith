@@ -24,6 +24,22 @@ private func coverFixture() throws -> CoverSpec {
   #expect(CoverSpec.maxBytes == 20 * 1024 * 1024)
 }
 
+@Test func theCoversFlagsAreOffUnlessTheStatusSaysSo() throws {
+  let plain = try coverFixture()
+  #expect(!plain.rowThumbnail)
+  #expect(!plain.showOnFinished)
+  #expect(!plain.showSquareness)
+  let flags: [(String, KeyPath<CoverSpec, Bool>)] = [
+    ("row_thumbnail", \.rowThumbnail), ("show_on_finished", \.showOnFinished),
+    ("show_squareness", \.showSquareness),
+  ]
+  for (key, _) in flags {
+    let spec = try JSONDecoder().decode(
+      CoverSpec.self, from: json(#"{"files": [], "embedded": false, "\#(key)": true}"#))
+    #expect(flags.filter { spec[keyPath: $0.1] }.map(\.0) == [key])
+  }
+}
+
 @Test func coverPicksTheFirstListedName() throws {
   let names = ["Folder.JPG", "cover.jpg"]
   #expect(CoverChoice.file(in: names, spec: try coverFixture()) == "cover.jpg")
@@ -65,17 +81,22 @@ private func trackRow(_ name: String) -> TrackRow {
   TrackRow(id: 0, name: name, outcome: "written", tone: .done, details: [], reasons: [])
 }
 
-@Test func theFirstTrackIsTheFirstRowJoinedToItsItem() {
-  let rows = [trackRow("01 Harbor Bell.mp3"), trackRow("02 Tide Table.mp3")]
+@Test func theEmbeddedTracksAreEveryRowJoinedToItsItemInOrder() {
+  let rows = [trackRow("02 Tide Table.mp3"), trackRow("disc 2/01 Harbor Bell.mp3")]
   #expect(
-    CoverChoice.firstTrack(item: "/music/Paper Lanterns", rows: rows)
-      == "/music/Paper Lanterns/01 Harbor Bell.mp3")
+    CoverChoice.embeddedTracks(item: "/music/Paper Lanterns", rows: rows) == [
+      "/music/Paper Lanterns/02 Tide Table.mp3",
+      "/music/Paper Lanterns/disc 2/01 Harbor Bell.mp3",
+    ])
+  #expect(CoverChoice.embeddedTracks(item: "/music/A", rows: []).isEmpty)
 }
 
-@Test func aFirstTrackThatCouldLeaveTheItemIsNone() {
-  #expect(CoverChoice.firstTrack(item: "/music/A", rows: [trackRow("../B/01.mp3")]) == nil)
-  #expect(CoverChoice.firstTrack(item: "/music/A", rows: [trackRow("/etc/hosts")]) == nil)
-  #expect(CoverChoice.firstTrack(item: "/music/A", rows: []) == nil)
+@Test func aTrackThatCouldLeaveTheItemOrHasNoNameIsPassedOver() {
+  let rows = [
+    trackRow("../B/01.mp3"), trackRow("/etc/hosts"), trackRow(TrackRecord.unavailable),
+    trackRow(""), trackRow("04.mp3"),
+  ]
+  #expect(CoverChoice.embeddedTracks(item: "/music/A", rows: rows) == ["/music/A/04.mp3"])
 }
 
 // Which cover lookup the window asks for, and whether an answer still belongs to what the
@@ -90,7 +111,8 @@ private func trackRow(_ name: String) -> TrackRow {
   #expect(
     asked
       == CoverRequest(
-        jobID: "job-2", item: "/music/A", spec: spec, firstTrack: "/music/A/01 Harbor Bell.mp3"))
+        jobID: "job-2", item: "/music/A", spec: spec,
+        embeddedTracks: ["/music/A/01 Harbor Bell.mp3"]))
   #expect(
     CoverRequest.make(
       selection: "job-1", runningJobID: "job-2", item: "/music/A", spec: spec, rows: rows) == nil)
@@ -105,33 +127,39 @@ private func trackRow(_ name: String) -> TrackRow {
       selection: "job-2", runningJobID: "job-2", item: "/music/A", spec: nil, rows: rows) == nil)
 }
 
-@Test func aCoverAskedForBeforeTheRowsHasNoFirstTrack() throws {
+@Test func aCoverAskedForBeforeTheRowsHasNoTracks() throws {
   let spec = try coverFixture()
   let asked = CoverRequest.make(
     selection: "job-2", runningJobID: "job-2", item: "/music/A", spec: spec, rows: [])
-  #expect(asked == CoverRequest(jobID: "job-2", item: "/music/A", spec: spec, firstTrack: nil))
+  #expect(asked == CoverRequest(jobID: "job-2", item: "/music/A", spec: spec, embeddedTracks: []))
 }
 
 @Test func aCoverIsShownOnlyForTheLookupAskedForLast() throws {
   let spec = try coverFixture()
   let current = CoverRequest(
-    jobID: "job-2", item: "/music/B", spec: spec, firstTrack: "/music/B/01.mp3")
+    jobID: "job-2", item: "/music/B", spec: spec, embeddedTracks: ["/music/B/01.mp3"])
   #expect(current.isAnswered(current: current))
   // The previous run's lookup, one started before the rows were read, and one for a
   // selection that now shows no cover are all dropped.
   let otherRun = CoverRequest(
-    jobID: "job-1", item: "/music/A", spec: spec, firstTrack: "/music/A/01.mp3")
-  let beforeRows = CoverRequest(jobID: "job-2", item: "/music/B", spec: spec, firstTrack: nil)
+    jobID: "job-1", item: "/music/A", spec: spec, embeddedTracks: ["/music/A/01.mp3"])
+  let beforeRows = CoverRequest(jobID: "job-2", item: "/music/B", spec: spec, embeddedTracks: [])
   #expect(!otherRun.isAnswered(current: current))
   #expect(!beforeRows.isAnswered(current: current))
   #expect(!current.isAnswered(current: nil))
+  // A track later than the first counts too: its picture may be the cover.
+  let renamedLater = CoverRequest(
+    jobID: "job-2", item: "/music/B", spec: spec,
+    embeddedTracks: ["/music/B/01.mp3", "/music/B/02.mp3"])
+  #expect(!renamedLater.isAnswered(current: current))
 }
 
-@Test func anUnreadableFirstTrackNameIsNone() {
-  let row = TrackRow(
-    id: 0, name: TrackRecord.unavailable, outcome: TrackRecord.unavailable,
-    tone: .unavailable, details: [], reasons: [])
-  #expect(CoverChoice.firstTrack(item: "/music/A", rows: [row]) == nil)
+@Test func aRequestHoldsEveryTrackOfItsRowsInOrder() throws {
+  let spec = try coverFixture()
+  let rows = [trackRow("01.mp3"), trackRow("02.mp3")]
+  let asked = CoverRequest.make(
+    selection: "job-2", runningJobID: "job-2", item: "/music/A", spec: spec, rows: rows)
+  #expect(asked?.embeddedTracks == ["/music/A/01.mp3", "/music/A/02.mp3"])
 }
 
 // A cover is decoded no larger than ``CoverSpec/maxPixelSize`` on its longer side, so a

@@ -44,6 +44,7 @@ from typing import Final, NamedTuple, Protocol
 
 import run_lock
 
+import dk_ask
 import dk_handoff
 import dk_history
 import dk_notify
@@ -138,6 +139,8 @@ class Seams:
     now_iso: Callable[[], str]
     #: Takes the drain lock.
     acquire: Acquire = acquire_private
+    #: Runs a large drop's question (``dk_ask``); a no unless a real run replaces it.
+    ask: dk_notify.Runner = dk_ask.decline
 
 
 def lock_path(state: Path) -> Path:
@@ -278,7 +281,7 @@ def _record_stopped(
     now = seams.now_iso()
     record = dk_history.Record(
         job_id=job.job_id,
-        item=str(job.item),
+        item=job.item_text,
         exit_code=STOPPED_EXIT,
         summary=STOPPED_SUMMARY,
         started=now,
@@ -300,13 +303,15 @@ def _record_stopped(
 def _announce(
     manifest: Manifest, state: Path, job: dk_spool.Job, summary: str, seams: Seams
 ) -> None:
-    """Announce *job*'s *summary* (``dk_handoff.announce``), and say which way it went.
-
-    The answer goes to stderr, so a notification that never showed can be traced to the
-    app, the runner, or neither.
-    """
+    """Announce *job*'s *summary* (``dk_handoff.announce``), and say which way it went."""
+    action = manifest.actions.get(job.action)
+    title = (
+        job.item.name
+        if job.item is not None
+        else (job.action if action is None else action.label)
+    )
     answer = dk_handoff.announce(
-        manifest, state, job.item.name, summary, job.job_id, seams.notify
+        manifest, state, title, summary, job.job_id, seams.notify
     )
     write_through(f"announced {job.job_id}: {answer}\n")
 
@@ -332,7 +337,7 @@ def _run_job(
         write_through(outcome.stderr)
         record = dk_history.Record(
             job_id=job.job_id,
-            item=str(job.item),
+            item=job.item_text,
             exit_code=outcome.exit_code,
             summary=outcome.summary,
             started=started,
@@ -414,17 +419,24 @@ def _run_or_refuse(
 ) -> _Outcome:
     """`_outcome`'s work, which may raise; ``running.json`` is gone when it returns."""
     item, name = job.item, job.action
-    if name not in manifest.actions:
+    action = manifest.actions.get(name)
+    if action is None:
         return _Outcome(REFUSED_EXIT, f"refused: no action {name}", None)
-    reason = refusal_reason(manifest, item)
-    if reason is not None:
-        return _Outcome(REFUSED_EXIT, f"refused: {reason}", None)
+    if action.is_global:
+        if item is not None:
+            return _Outcome(REFUSED_EXIT, "refused: global action takes no item", None)
+    else:
+        if item is None:
+            return _Outcome(REFUSED_EXIT, f"refused: {name} needs an item", None)
+        reason = refusal_reason(manifest, item)
+        if reason is not None:
+            return _Outcome(REFUSED_EXIT, f"refused: {reason}", None)
     settings = job_settings(manifest, name, state)
     if isinstance(settings, str):
         # The command is not started: a stored value no longer passes its declaration.
         return _Outcome(REFUSED_EXIT, f"refused: {settings}", None)
-    action, base = manifest.actions[name], settings.record_base
-    if base is None and item.is_file():
+    base = settings.record_base
+    if base is None and item is not None and item.is_file():
         # A file cannot hold a relative record inside itself; resolve under its folder.
         base = str(item.parent.resolve())
     try:
@@ -457,7 +469,7 @@ def _run_or_refuse(
 
 
 def _finished_outcome(
-    manifest: Manifest, action: str, item: Path, run: StreamedRun
+    manifest: Manifest, action: str, item: Path | None, run: StreamedRun
 ) -> _Outcome:
     """The outcome of *action*'s run on *item*, which ended by exiting.
 

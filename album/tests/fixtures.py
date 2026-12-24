@@ -467,3 +467,11 @@ def synced_lrc(text: str) -> lm.SyncedLyrics:
     lyrics = lm.parse_lrc(text)
     assert isinstance(lyrics, lm.SyncedLyrics)  # every caller passes timed text
     return lyrics
+
+
+def repeated_lrc(line: str = "la " * 100, stamps: int = 800, header: str = "") -> str:
+    """A small LRC text whose one *line* has so many *stamps* that its lines pass the cap."""
+    leading = "".join(
+        f"[{at // 60:02d}:{at % 60:02d}.00]" for at in range(1, stamps + 1)
+    )
+    return f"{header}{leading}{line}\n"

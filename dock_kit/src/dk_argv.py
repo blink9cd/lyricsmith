@@ -31,7 +31,7 @@ from dk_settings_spec import SETTINGS_PLACEHOLDER
 def action_argv(
     action: Action,
     tool_dir: Path,
-    item: Path,
+    item: Path | None,
     pythons: Mapping[str, str],
     settings: Sequence[str] = (),
 ) -> list[str]:
@@ -51,7 +51,7 @@ def action_argv(
 
 
 def _argv_part(
-    part: str, tool_dir: Path, item: Path, pythons: Mapping[str, str]
+    part: str, tool_dir: Path, item: Path | None, pythons: Mapping[str, str]
 ) -> str:
     """One command part with its placeholder filled or its relative path resolved."""
     if part == ITEM_PLACEHOLDER:

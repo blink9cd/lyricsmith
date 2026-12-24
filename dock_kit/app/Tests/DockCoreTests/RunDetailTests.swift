@@ -200,3 +200,14 @@ func aRecordPathStaysInsideItsItem(record: String, expected: String?) {
   #expect(RecordPath.resolve(item: "/music/A", record: "r.json", base: "/work\0x") == nil)
   #expect(RecordPath.resolve(item: "/music\0A", record: "r.json") == nil)
 }
+
+@Test func aRecordsOwnFolderIsTheOneItsFileSitsIn() throws {
+  let detail = try historyDetail(newestPaperLanterns)
+  #expect(detail.recordDir == "/music/Paper Lanterns/.example/run-9")
+  #expect(try historyDetail(quietHarborUndo).recordDir == nil)
+  let text = try fixtureText("status-history.json")
+    .replacingOccurrences(of: "/music/Paper Lanterns", with: "/")
+    .replacingOccurrences(of: ".example/run-9/manifest.json", with: "manifest.json")
+  let root = try StatusDecode.decode(json(text)).get()
+  #expect(RunDetails.detail(jobID: newestPaperLanterns, in: root)?.recordDir == "/")
+}

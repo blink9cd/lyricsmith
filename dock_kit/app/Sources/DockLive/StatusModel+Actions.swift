@@ -134,13 +134,35 @@ extension StatusModel {
     }
   }
 
-  /// A button on *detail*: its sheet first when it has one, else at once.
+  /// A button on *detail*: its sheet first when it has one, else at once. Running the item
+  /// again is held as a drop is while a tool setting fails its check (``enqueue(_:)``).
   func request(_ intent: Intent, on detail: RunDetail) {
+    if case .action(let info, _) = intent, info.name == ActionInfo.run,
+      let notice = settingNotice
+    {
+      openSettingsWindow(at: notice)
+      return
+    }
     guard let text = detail.confirmation(for: intent) else {
       perform(intent)
       return
     }
     sheet = PendingSheet(text: text, title: intent.title, answer: .intent(intent))
+  }
+
+  /// A global action button from the toolbar: opens Settings if required tool settings
+  /// fail validation, else asks its confirmation sheet (when declared) or queues it now.
+  func requestGlobal(_ action: ActionInfo) {
+    if let notice = settingNotice {
+      openSettingsWindow(at: notice)
+      return
+    }
+    let intent = Intent.globalAction(action)
+    guard let text = Confirmations.action(action, itemName: "") else {
+      perform(intent)
+      return
+    }
+    sheet = PendingSheet(text: text, title: action.label, answer: .intent(intent))
   }
 
   /// Run what a confirmed sheet asked for.
@@ -236,6 +258,7 @@ extension StatusModel {
 
   /// Show *detail*'s item in the Finder.
   func reveal(_ detail: RunDetail) {
+    guard !detail.item.isEmpty else { return }
     NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: detail.item)])
   }
 

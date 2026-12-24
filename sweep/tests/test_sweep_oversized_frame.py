@@ -10,6 +10,8 @@ it unreadable, as before. Every lyric is invented.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import sys
 from pathlib import Path
 
@@ -100,3 +102,22 @@ class OversizedSurveyTest(sf.IsolatedCase):
         survey = self.survey(implausible=True)
         self.assertEqual(survey.implausible, (f"01.mp3 ({BIG_FRAME})",))
         self.assertEqual(survey.none, 1)
+
+
+class RepeatedLrcSurveyTest(sf.IsolatedCase):
+    """A small ``.lrc`` whose stamps repeat its line past the cap is its track's fault."""
+
+    def test_the_survey_names_it_unreadable_and_goes_on(self) -> None:
+        album = self.library / "Artist" / "Junk"
+        mp3 = sf.add_track(album, "01.mp3", lrc="[00:01.00]" * 800 + "la " * 100)
+        sf.add_track(album, "02.mp3", txt=sf.UNTIMED_TXT)
+        before = mp3.with_suffix(".lrc").read_bytes()
+        out = io.StringIO()
+        for option in ((), ("--refetch-untimed",), ("--refetch-implausible",)):
+            with self.subTest(option=option), contextlib.redirect_stdout(out):
+                argv = ["--mode", "survey", "--library", str(self.library), *option]
+                self.assertEqual(sweep.main(argv), 0)
+                said = out.getvalue()
+                self.assertIn("01.mp3 (SidecarTooLargeError)", said)
+                self.assertNotIn("implausible:", said)
+                self.assertEqual(mp3.with_suffix(".lrc").read_bytes(), before)

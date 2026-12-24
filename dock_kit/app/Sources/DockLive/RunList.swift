@@ -51,19 +51,14 @@ struct RunList: View {
   @ViewBuilder
   private func section(_ title: String, rows: [RunRow]) -> some View {
     if !rows.isEmpty {
+      let items = model.thumbnailItems
       Section {
         ForEach(rows) { row in
-          VStack(alignment: .leading, spacing: 2) {
-            // The dot is centered on the name's line; the subtitle starts under the name.
-            HStack(spacing: Self.markGap) {
-              CheckMark(shown: row.needsCheck)
-              Text(row.title).bold(row.needsCheck).lineLimit(1)
+          HStack(spacing: Self.thumbnailGap) {
+            if let item = items[row.id] {
+              RowThumbnail(model: model, item: item)
             }
-            Text(row.subtitle)
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
-              .padding(.leading, CheckMark.size + Self.markGap)
+            rowText(row)
           }
           // Inside the row, so the selection highlight and the click area cover it.
           .padding(.vertical, Self.rowPadding)
@@ -86,6 +81,24 @@ struct RunList: View {
     }
   }
 
+  /// A Done row's mark and name, over its subtitle.
+  private func rowText(_ row: RunRow) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      // The dot is centered on the name's line; the subtitle starts under the name.
+      HStack(spacing: Self.markGap) {
+        CheckMark(shown: row.needsCheck)
+        Text(row.title).bold(row.needsCheck).lineLimit(1)
+      }
+      Text(row.subtitle)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .padding(.leading, CheckMark.size + Self.markGap)
+    }
+  }
+
+  /// Points between a Done row's thumbnail, when it shows one, and its text.
+  private static let thumbnailGap: CGFloat = 6
   /// Points between a Done row's mark and its name.
   private static let markGap: CGFloat = 5
   /// Points above and below a Done row's text, so divided rows do not crowd.
@@ -103,6 +116,38 @@ extension View {
     frame(maxWidth: .infinity, alignment: .leading)
       .contentShape(Rectangle())
       .simultaneousGesture(TapGesture().onEnded { model.select(jobID, origin: .hand) })
+  }
+}
+
+/// The cover of a Done row's item, read as the row appears and dropped from the queue of
+/// reads when it scrolls away first; a quiet square until then, and for an item with none,
+/// so the names stay in line.
+struct RowThumbnail: View {
+  /// The square's side, in points.
+  static let side: CGFloat = 28
+
+  let model: StatusModel
+  /// The row's item, or "" for a global action's run, which has no cover.
+  let item: String
+  @State private var image: NSImage?
+
+  var body: some View {
+    Group {
+      if let image {
+        Image(nsImage: image).resizable().scaledToFit()
+          .accessibilityLabel("Cover")
+      } else {
+        Color.clear.accessibilityHidden(true)
+      }
+    }
+    .frame(width: Self.side, height: Self.side)
+    .background(.quaternary.opacity(0.4))
+    .clipShape(RoundedRectangle(cornerRadius: 3))
+    // A finished job of the item bumps its epoch, and the cover is read again.
+    .task(id: model.thumbnailEpochs.current(item)) {
+      let found = await model.rowThumbnail(item: item)
+      if (try? Task.checkCancellation()) != nil { image = found }
+    }
   }
 }
 

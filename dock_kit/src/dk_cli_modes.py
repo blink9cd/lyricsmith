@@ -28,9 +28,9 @@ import run_lock
 
 import dk_app_open
 import dk_drain
+import dk_enqueue
 import dk_expand
 import dk_history
-import dk_notify
 import dk_quick_action
 import dk_quick_action_icon
 import dk_quick_action_setup
@@ -59,8 +59,8 @@ JOB_MODES: Final = frozenset({"stop", "remove"})
 FORGET_MODE: Final = "forget"
 #: The status formats: the legacy text report, or the status document.
 FORMATS: Final = ("text", "json")
-#: The modes that install or remove the Dock app, the only ones importing signed_app.
-APP_MODES: Final = frozenset({"install-app", "uninstall-app"})
+#: The modes that install, build, or remove the Dock app, importing signed_app.
+APP_MODES: Final = frozenset({"install-app", "uninstall-app", "build-portable"})
 #: The signing setting install-app reads unless told otherwise: signed_app's and
 #: swift_gate's own, outside every checkout. ``~/`` is the home the CLI runs for.
 DEFAULT_SIGNING_CONFIG: Final = "~/.config/swift_gate/signing.toml"
@@ -83,8 +83,22 @@ class Request:
     signing_config: str = DEFAULT_SIGNING_CONFIG
     #: enqueue-and-drain's ``--via-app``: open the installed app on the first job queued.
     via_app: bool = False
+    #: The enqueueing modes' ``--yes``: queue a large drop without asking.
+    yes: bool = False
     #: forget's job ids, one per ``--job``.
     jobs: Sequence[str] = ()
+    #: build-portable's output folder.
+    out_dir: Path | None = None
+    #: build-portable's Homebrew formula token.
+    formula: str | None = None
+    #: build-portable's prefix-relative Python path; None uses the default.
+    python_rel: str | None = None
+    #: build-portable's prefix-relative entry script path; None derives from entry name.
+    entry_rel: str | None = None
+    #: build-portable's ``--secure-timestamp`` flag.
+    secure_timestamp: bool = False
+    #: build-portable's ``--notarize-profile`` Keychain profile name.
+    notarize_profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +116,8 @@ class Context:
     out: TextIO
     #: The app modes' host maker; None makes this process's real one.
     app_host: HostFactory | None = None
+    #: Finds a dropped folder's albums, for a manifest whose ``expand`` is ``albums``.
+    albums: dk_expand.AlbumFinder | None = None
 
 
 def run_mode(request: Request, context: Context) -> int:
@@ -167,7 +183,16 @@ def _queue_and_run(request: Request, context: Context) -> int:
     """
     refused, jobs = 0, list[dk_spool.Job]()
     if request.mode in ENQUEUEING:
-        refused, jobs = _enqueue(context, request.items or (), request.action)
+        if context.manifest.actions[request.action].is_global:
+            job = dk_spool.enqueue_global(
+                context.state, context.seams.clock_ns, action=request.action
+            )
+            jobs = [job]
+            print("queued 1 action", file=context.out)
+        else:
+            refused, jobs = dk_enqueue.enqueue(
+                context, request.items or (), request.action, ask=not request.yes
+            )
     if request.via_app and jobs:
         dk_app_open.show_in_app(
             context.manifest, context.state, jobs[0].job_id, context.seams.notify
@@ -176,64 +201,6 @@ def _queue_and_run(request: Request, context: Context) -> int:
     if request.mode != "enqueue":
         failed = _drain(context)
     return EXIT_FAILED if refused or failed else EXIT_DONE
-
-
-def _enqueue(
-    context: Context, items: Sequence[Path], action: str
-) -> tuple[int, list[dk_spool.Job]]:
-    """Queue each item the tool takes, report and notify each it does not.
-
-    A dropped folder is expanded first when the manifest says so (`dk_expand`). Answers
-    the number refused and the jobs queued.
-    """
-    accepted: list[Path] = []
-    refused = 0
-    for item in items:
-        reason = _enqueue_refusal(context.manifest, item)
-        if reason is None:
-            reason = _expand_into(context, item, accepted)
-        if reason is None:
-            continue
-        refused += 1
-        print(f"refused {item}: {reason}", file=sys.stderr)
-        # Dropped from Finder, stderr goes nowhere a person sees, so each refusal is
-        # also a notification, titled like a run's by the item's name.
-        dk_notify.notify(item.name, f"refused: {reason}", context.seams.notify)
-    jobs = dk_spool.enqueue(
-        context.state, accepted, context.seams.clock_ns, action=action
-    )
-    line = f"queued {_count(len(accepted), 'item')}"
-    print(f"{line}, refused {refused}" if refused else line, file=context.out)
-    return refused, jobs
-
-
-def _expand_into(context: Context, item: Path, accepted: list[Path]) -> str | None:
-    """Add what *item* queues to *accepted*; why it is refused, or None.
-
-    A folder holding no matching file queues nothing and says so, on stderr and in a
-    notification, without being refused.
-    """
-    accepts = context.manifest.accepts
-    try:
-        expanded = dk_expand.expand_items(accepts, [item])
-    except dk_expand.ExpandLimitError as error:
-        return str(error)
-    except OSError as error:
-        return f"it cannot be read: {error.strerror}"
-    accepted.extend(expanded.items)
-    for folder in expanded.empty:
-        print(dk_expand.empty_line(accepts, folder), file=sys.stderr)
-        dk_notify.notify(folder.name, dk_expand.EMPTY_NOTICE, context.seams.notify)
-    return None
-
-
-def _enqueue_refusal(manifest: Manifest, item: Path) -> str | None:
-    """Why *item* is not queued, or None; an item that cannot be read is refused too."""
-    try:
-        return dk_drain.refusal_reason(manifest, item)
-    except OSError as error:
-        # One unreadable item must not stop the rest of the drop from being queued.
-        return f"it cannot be read: {error.strerror}"
 
 
 def _drain(context: Context) -> int:
@@ -252,9 +219,9 @@ def _drain(context: Context) -> int:
             roles_note=note,
         )
     except dk_drain.DrainStopped as stopped:
-        _print_ran(stopped.records, context.out)
+        _print_ran(stopped.records, context.manifest, context.out)
         raise
-    return _print_ran(records, context.out)
+    return _print_ran(records, context.manifest, context.out)
 
 
 def _installed_roles(state: Path) -> tuple[dict[str, str], str | None]:
@@ -271,12 +238,19 @@ def _installed_roles(state: Path) -> tuple[dict[str, str], str | None]:
         return {}, f"{dk_roles.ROLES_FILE} unreadable"
 
 
-def _print_ran(records: Sequence[dk_history.Record], out: TextIO) -> int:
-    """Print each record's item and summary, then a count; the number that failed."""
+def _print_ran(
+    records: Sequence[dk_history.Record], manifest: Manifest, out: TextIO
+) -> int:
+    """Print each record's item (or global action label) and summary, then a count."""
     for record in records:
-        print(f"{Path(record.item).name}: {record.summary}", file=out)
+        if record.item:
+            title = Path(record.item).name
+        else:
+            action = manifest.actions.get(record.action)
+            title = record.action if action is None else action.label
+        print(f"{title}: {record.summary}", file=out)
     failed = sum(1 for record in records if record.exit_code != 0)
-    line = f"ran {_count(len(records), 'item')}"
+    line = f"ran {dk_enqueue.counted(len(records), 'item')}"
     print(f"{line}, {failed} failed" if failed else line, file=out)
     return failed
 
@@ -302,7 +276,7 @@ def _status_text(state: Path, rows: int, out: TextIO) -> int:
     if not view.records:
         print("history: none yet", file=out)
     for record in reversed(view.records):
-        name = Path(record.item).name
+        name = Path(record.item).name if record.item else record.action
         row = f"{record.ended}  {name}  exit {record.exit_code}  {record.summary}"
         print(row, file=out)
     if view.skipped:
@@ -404,6 +378,37 @@ def _uninstall_app(_request: Request, context: Context) -> int:
     return dk_app_install.run_uninstall(context.manifest, host)
 
 
+def _build_portable(request: Request, context: Context) -> int:
+    """Build, sign, and optionally notarize a portable Dock app (``dk_app_portable``)."""
+    try:
+        import dk_app_install
+        import dk_app_portable
+    except ImportError as error:
+        raise _missing_signed_app(error) from None
+    assert request.out_dir is not None  # checked by dock_kit.check_options
+    assert request.formula is not None  # checked by dock_kit.check_options
+    host = (context.app_host or dk_app_install.real_host_for)(context.entry)
+    signing = signing_config_path(request.signing_config, context.home)
+    python_rel = (
+        request.python_rel
+        if request.python_rel is not None
+        else dk_app_portable.DEFAULT_PORTABLE_PYTHON_REL
+    )
+    use_timestamp = request.secure_timestamp or request.notarize_profile is not None
+    return dk_app_portable.run_build_portable(
+        context.manifest,
+        context.entry,
+        request.out_dir,
+        signing,
+        host,
+        formula=request.formula,
+        python_rel=python_rel,
+        entry_rel=request.entry_rel,
+        secure_timestamp=use_timestamp,
+        notarize_profile=request.notarize_profile,
+    )
+
+
 def _missing_signed_app(error: ImportError) -> OSError:
     """The could-not-run error for an app mode whose installer cannot be imported."""
     return OSError(f"the app modes need signed_app beside the kit ({error})")
@@ -414,11 +419,6 @@ def signing_config_path(text: str, home: Path) -> Path:
     if text.startswith(_HOME_PREFIX):
         return home / text.removeprefix(_HOME_PREFIX)
     return Path(text)
-
-
-def _count(number: int, noun: str) -> str:
-    """*number* and *noun*, plural unless the number is one."""
-    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
 _HANDLERS: Final[dict[str, Callable[[Request, Context], int]]] = {
@@ -433,4 +433,5 @@ _HANDLERS: Final[dict[str, Callable[[Request, Context], int]]] = {
     "uninstall-quick-action": _uninstall_quick_action,
     "install-app": _install_app,
     "uninstall-app": _uninstall_app,
+    "build-portable": _build_portable,
 }

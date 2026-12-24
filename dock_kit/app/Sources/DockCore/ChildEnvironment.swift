@@ -7,12 +7,22 @@ public enum ChildEnvironment {
   /// The `PATH` variable's name.
   static let pathKey = "PATH"
 
-  /// *inherited* with `PATH` replaced by the settings' `path` when that is a non-empty
-  /// string; every other variable passes through as it is.
-  public static func make(inherited: [String: String], settings: AppSettings)
-    -> [String: String]
-  {
+  /// *inherited* with `PATH` updated for the active runtime: in portable Homebrew mode,
+  /// `<prefix>/bin` and Homebrew's `bin` are prepended ahead of *inherited*'s `PATH`; in
+  /// local mode, `settings.path` replaces `PATH` when non-empty. Every other variable
+  /// passes through as it is.
+  public static func make(
+    inherited: [String: String],
+    settings: AppSettings,
+    runtime: ResolvedRuntime? = nil
+  ) -> [String: String] {
     var environment = inherited
+    if let active = runtime ?? settings.resolvedHomebrew {
+      let existing = inherited[pathKey] ?? ""
+      let parts = active.pathEntries + (existing.isEmpty ? [] : [existing])
+      environment[pathKey] = parts.joined(separator: ":")
+      return environment
+    }
     if let path = settings.path, !path.isEmpty { environment[pathKey] = path }
     return environment
   }

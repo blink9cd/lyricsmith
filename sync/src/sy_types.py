@@ -33,6 +33,8 @@ TOOL_LABEL: Final = "lyricsmith sync"
 #: The prefix of the temporary folder each track's child process works in.
 TEMP_PREFIX: Final = ".lyricsmith-"
 LRC_SUFFIX: Final = ".lrc"
+#: What `sy_lrc.lrc_seen` says of a .lrc name that holds none.
+NO_LRC: Final = "absent"
 TXT_SUFFIX: Final = ".txt"
 #: The wav2vec2 weights, under the name torchaudio's loader looks for in a model folder.
 WAV2VEC2_FILE: Final = "wav2vec2_fairseq_base_ls960_asr_ls960.pth"
@@ -59,12 +61,15 @@ class Action(enum.Enum):
 
     TIME = "time"
     RETIME = "re-time"
+    #: Timed already, by anyone, with no word times: aligned again for those alone.
+    FILL = "add word times"
     SKIP_TIMED = "skip: already timed"
     SKIP_NO_TEXT = "skip: no untimed text"
     SKIP_UNTIMED_LRC = "skip: untimed .lrc (run album first)"
     SKIP_LINKED = "skip: linked"
     SKIP_BY_HAND = "skip: listed for timing by hand"
     SKIP_NOT_SUNG = "skip: listed as not sung"
+    SKIP_NO_WORDS = "skip: listed as no word times"
     ERROR_TEXT = "ERROR text"
     ERROR_AUDIO = "ERROR audio"
 
@@ -74,13 +79,19 @@ class Outcome(enum.Enum):
 
     TIMED = "timed"
     RETIMED = "re-timed"
+    WORDS_ADDED = "word times added"
+    #: Aligned for its words alone, and none were written; its .lrc is as it was.
+    NO_WORDS = "no word times"
     SKIP_TIMED = Action.SKIP_TIMED.value
     SKIP_NO_TEXT = Action.SKIP_NO_TEXT.value
     SKIP_UNTIMED_LRC = Action.SKIP_UNTIMED_LRC.value
     SKIP_LINKED = Action.SKIP_LINKED.value
     SKIP_BY_HAND = Action.SKIP_BY_HAND.value
     SKIP_NOT_SUNG = Action.SKIP_NOT_SUNG.value
+    SKIP_NO_WORDS = Action.SKIP_NO_WORDS.value
     SKIP_LONG_TRACK = "skip: track too long"
+    #: The .lrc is not as planned, so it is left; the next run plans it afresh.
+    SKIP_LRC_CHANGED = "skip: .lrc changed during the run"
     TOO_LONG = "skip: text longer than the track"
     LOW_CONFIDENCE = "low confidence: time by hand"
     #: whisper-cli heard the vocals, and too little of what it heard is the text.
@@ -100,6 +111,7 @@ UNTIMED_OUTCOMES: Final[Mapping[Action, Outcome]] = MappingProxyType(
         Action.SKIP_LINKED: Outcome.SKIP_LINKED,
         Action.SKIP_BY_HAND: Outcome.SKIP_BY_HAND,
         Action.SKIP_NOT_SUNG: Outcome.SKIP_NOT_SUNG,
+        Action.SKIP_NO_WORDS: Outcome.SKIP_NO_WORDS,
         Action.ERROR_TEXT: Outcome.ERROR_TEXT,
         Action.ERROR_AUDIO: Outcome.ERROR_AUDIO,
     }
@@ -114,6 +126,16 @@ FAILED: Final = frozenset(
 
 
 @dataclass(frozen=True)
+class TimedLrc:
+    """A timed .lrc, as planned: each line's stamp, its fingerprint, and whose it is."""
+
+    stamps_ms: tuple[int, ...]
+    sha256: str
+    #: Whether this tool timed it. The words follow the stamps of one it did not.
+    ours: bool = True
+
+
+@dataclass(frozen=True)
 class Planned:
     """One track's planned action, the lines it would time, and why it is refused."""
 
@@ -124,6 +146,14 @@ class Planned:
     #: What whisper-cli heard of the track when its earlier text was found not sung,
     #: kept so a changed text is judged against it rather than heard again.
     transcript: str | None = None
+    #: The .lrc whose words alone are wanted, for `Action.FILL`; else None.
+    timed: TimedLrc | None = None
+    #: Whether the row names one track with its own .lrc, so the .ttml beside it is
+    #: judged: not a folder, a link, no regular file, or a second claimant of a .lrc.
+    names_track: bool = True
+    #: What the plan was made from at the .lrc's name, as `sy_lrc.lrc_seen` says it: a
+    #: write goes ahead only while the same is there.
+    lrc_seen: str = NO_LRC
 
 
 @dataclass(frozen=True)
@@ -145,6 +175,16 @@ class TrackResult:
     little_heard: int | None = None
     #: A text not sung: what whisper-cli heard, which --heard-dir keeps.
     transcript: str | None = None
+    #: Why word times were asked for and none written, when the next run would end so
+    #: too: --by-hand-list keeps it.
+    no_words: str | None = None
+    #: Whether the track's .lrc was written though its outcome is a failure.
+    lrc_landed: bool = False
+
+
+def wrote_lrc(result: TrackResult) -> bool:
+    """True when *result*'s track gained or changed its .lrc."""
+    return result.outcome in WRITTEN or result.lrc_landed
 
 
 @dataclass(frozen=True)
@@ -178,6 +218,10 @@ class Options:
     progress_lines: bool = False
     #: Whether a run keeps its own per-track record (`sy_record`), as the Dock asks.
     record: bool = False
+    #: Whether a run writes each timed track's word times as a .ttml too.
+    word_times: bool = False
+    #: The --changed-list file, absolute; None when the option is not given.
+    changed_list: Path | None = None
 
 
 @dataclass(frozen=True)

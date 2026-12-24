@@ -317,5 +317,71 @@ class WriteStateFileTest(_TempCase):
             ak_state.write_state_file(path, b"x")
 
 
+class FilesHardeningTest(_TempCase):
+    """Hardening checks for read-back bounds, name truncation, containment, and temp cleanup."""
+
+    def test_write_confirmed_bounds_read_back_to_data_plus_one(self) -> None:
+        target = self.tmp / "bounded.bin"
+        payload = b"hello"
+        with mock.patch.object(
+            ak_files, "read_regular", wraps=ak_files.read_regular
+        ) as spy:
+            ak_files.write_confirmed(target, payload)
+        spy.assert_called_once_with(target, len(payload) + 1, follow=False)
+
+    def test_truncate_utf8_non_positive_limit_and_fit_name_too_small_room(self) -> None:
+        self.assertEqual(ak_files.truncate_utf8("abcdef", 0), "")
+        self.assertEqual(ak_files.truncate_utf8("abcdef", -5), "")
+        with self.assertRaises(ValueError):
+            ak_files.fit_name("x" * 300, ".mp3", reserve=ak_files.NAME_MAX - 8)
+
+    def test_inside_run_folder_rejects_absolute_and_dot(self) -> None:
+        run_dir = self.tmp / "run"
+        run_dir.mkdir()
+        inside = run_dir / "file.bin"
+        inside.write_bytes(b"ok")
+        with self.assertRaises(ak_files.OutsideRunFolderError):
+            ak_files.inside_run_folder(run_dir, str(inside))
+        with self.assertRaises(ak_files.OutsideRunFolderError):
+            ak_files.inside_run_folder(run_dir, ".")
+        with self.assertRaises(ak_files.OutsideRunFolderError):
+            ak_files.inside_run_folder(run_dir, "./")
+
+    def test_sync_folder_passes_directory_and_nonblock_flags(self) -> None:
+        opened_flags: list[int] = []
+        real_open = os.open
+
+        def _spy_open(path: object, flags: int, *args: int) -> int:
+            opened_flags.append(flags)
+            return real_open(path, flags, *args)  # type: ignore[arg-type]
+
+        with (
+            mock.patch.object(ak_files, "FOLDERS_SYNC", True),
+            mock.patch.object(os, "open", side_effect=_spy_open),
+        ):
+            ak_files.sync_folder(self.tmp)
+        self.assertEqual(len(opened_flags), 1)
+        expected = getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NONBLOCK", 0)
+        self.assertEqual(opened_flags[0] & expected, expected)
+
+    def test_replace_atomically_and_link_do_not_unlink_uncreated_temp(self) -> None:
+        target = self.tmp / "item.bin"
+        with (
+            mock.patch.object(os, "open", side_effect=FileExistsError("exists")),
+            mock.patch.object(Path, "unlink") as unlink_spy,
+            self.assertRaises(FileExistsError),
+        ):
+            ak_files.replace_atomically(target, b"data")
+        unlink_spy.assert_not_called()
+
+        with (
+            mock.patch.object(os, "symlink", side_effect=FileExistsError("exists")),
+            mock.patch.object(Path, "unlink") as unlink_spy,
+            self.assertRaises(FileExistsError),
+        ):
+            ak_files.replace_with_link(target, "other")
+        unlink_spy.assert_not_called()
+
+
 if __name__ == "__main__":  # pragma: no cover - standard unittest entry point
     unittest.main()

@@ -259,6 +259,15 @@ class RunRecorderTest(unittest.TestCase):
             recorder2.record(0, "ok")
         self.assertIsNone(recorder2.record_error)
 
+    def test_announce_record_escapes_control_chars(self) -> None:
+        out: list[str] = []
+        recorder = self._make_recorder(progress_out=out.append)
+        recorder.run_id = "20261001T000000Z\x1b[31m"
+        recorder.announce_record()
+        self.assertEqual(len(out), 1)
+        self.assertNotIn("\x1b", out[0])
+        self.assertIn(r"\x1b[31m", out[0])
+
 
 if __name__ == "__main__":  # pragma: no cover - direct test invocation
     unittest.main()

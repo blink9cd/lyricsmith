@@ -208,12 +208,16 @@ class DeclaredSettingsTest(SampleCase):
         number = dict(NUMBER, min=0.0, max=51.0)
         self.assertEqual(baked[2], number)
 
-    def test_expand_is_baked_only_when_true(self) -> None:
-        expanding = {"folders": True, "extensions": [".mov"], "expand": True}
-        self.assertEqual(self.bake(accepts=expanding)["accepts"], expanding)
-        expanding["expand"] = False
-        baked = self.bake(accepts=expanding)["accepts"]
-        self.assertEqual(baked, {"folders": True, "extensions": [".mov"]})
+    def test_expand_is_baked_by_name_and_only_when_set(self) -> None:
+        accepts: dict[str, object] = {"folders": True, "extensions": [".mov"]}
+        for written, baked in ((True, "files"), ("files-recursive", "files-recursive")):
+            with self.subTest(written=written):
+                self.assertEqual(
+                    self.bake(accepts=accepts | {"expand": written})["accepts"],
+                    accepts | {"expand": baked},
+                )
+        plain = self.bake(accepts=accepts | {"expand": False})["accepts"]
+        self.assertEqual(plain, accepts)
 
     def test_no_collapsed_groups_bakes_an_empty_list(self) -> None:
         document = self.bake(**self.declaring([SWITCH], None))
@@ -238,6 +242,114 @@ class DeclaredSettingsTest(SampleCase):
         if collapsed is not None:
             changes["collapsed_groups"] = collapsed
         return changes
+
+
+class PortableSettingsTest(SampleCase):
+    """Portable Homebrew settings: formula + relpaths only, zero machine paths."""
+
+    _HOMEBREW = {
+        "formula": "example-tool",
+        "python_rel": "libexec/venv/bin/python",
+        "entry_rel": "libexec/dock/example_entry.py",
+    }
+
+    def test_portable_document_writes_homebrew_and_omits_local_paths(self) -> None:
+        document = dk_app_layout.settings_document(
+            self.manifest,
+            None,
+            None,
+            _INSTALL_PATH,
+            homebrew=self._HOMEBREW,
+        )
+        self.assertEqual(document["homebrew"], self._HOMEBREW)
+        self.assertNotIn("interpreter", document)
+        self.assertNotIn("entry", document)
+        self.assertNotIn("path", document)
+        self.assertEqual(document["name"], "example-tool")
+
+    def test_portable_bytes_are_ascii_json_with_zero_machine_paths(self) -> None:
+        raw = dk_app_layout.settings_bytes(
+            self.manifest, None, None, None, homebrew=self._HOMEBREW
+        )
+        text = raw.decode("ascii")
+        self.assertNotIn(str(self.tool_dir), text)
+        parsed = json.loads(text)
+        self.assertEqual(parsed["homebrew"], self._HOMEBREW)
+
+    def test_non_portable_requires_interpreter_and_entry(self) -> None:
+        with self.assertRaises(ValueError):
+            dk_app_layout.settings_document(self.manifest, None, self.entry, None)
+        with self.assertRaises(ValueError):
+            dk_app_layout.settings_document(self.manifest, "", self.entry, None)
+        with self.assertRaises(ValueError):
+            dk_app_layout.settings_document(self.manifest, _INTERPRETER, None, None)
+
+    def test_homebrew_rejects_missing_or_extra_keys(self) -> None:
+        with self.assertRaises(ValueError):
+            dk_app_layout.settings_document(
+                self.manifest, None, None, None, homebrew={"formula": "example-tool"}
+            )
+        extra = {**self._HOMEBREW, "extra": "nope"}
+        with self.assertRaises(ValueError):
+            dk_app_layout.settings_document(
+                self.manifest, None, None, None, homebrew=extra
+            )
+
+    def test_homebrew_rejects_invalid_formula_tokens(self) -> None:
+        bad_formulas = [
+            "",
+            "Example",
+            "1tool",
+            "tool_name",
+            "tool--name",
+            "-tool",
+            "tool-",
+            "tool name",
+            "tool/sub",
+        ]
+        for formula in bad_formulas:
+            with self.subTest(formula=formula), self.assertRaises(ValueError):
+                dk_app_layout.settings_document(
+                    self.manifest,
+                    None,
+                    None,
+                    None,
+                    homebrew={**self._HOMEBREW, "formula": formula},
+                )
+
+    def test_homebrew_rejects_unsafe_relative_paths(self) -> None:
+        bad_paths = [
+            "",
+            "/opt/homebrew/bin/python",
+            "~/libexec/dock.py",
+            "../libexec/dock.py",
+            "libexec/../dock.py",
+            "libexec/./dock.py",
+            "libexec//dock.py",
+            "libexec/dock.py/",
+            "libexec\\dock.py",
+            "libexec/dock\n.py",
+            "libexec/dock\x7f.py",
+        ]
+        for key in ("python_rel", "entry_rel"):
+            for bad in bad_paths:
+                with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                    dk_app_layout.settings_document(
+                        self.manifest,
+                        None,
+                        None,
+                        None,
+                        homebrew={**self._HOMEBREW, key: bad},
+                    )
+        for outside in ("libexec", "bin/dock.py", "share/dock/dock.py"):
+            with self.subTest(entry_rel=outside), self.assertRaises(ValueError):
+                dk_app_layout.settings_document(
+                    self.manifest,
+                    None,
+                    None,
+                    None,
+                    homebrew={**self._HOMEBREW, "entry_rel": outside},
+                )
 
 
 if __name__ == "__main__":  # pragma: no cover - direct run

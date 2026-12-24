@@ -26,18 +26,25 @@ from lyrics_records import StripResult
 from lyrics_slots import Slot, check_slot, sidecar_slot, slot_entry
 from lyrics_stages import StripTrack
 from lyrics_tags import strip_lyrics
+from lyrics_word_notes import drop_stale_words
 
 
 def _remove_sidecars(mp3: Path) -> tuple[str, ...]:
-    """Remove each sidecar beside *mp3*, a link itself; return the names removed, sorted."""
+    """Remove each sidecar beside *mp3*, a link itself; return the names removed, sorted.
+
+    A ``.ttml`` made from the ``.lrc`` is removed too, and is not among the names.
+    """
     removed: list[str] = []
-    for name in sorted(sidecar_slot(mp3)):
-        target = mp3.parent / name
-        if slot_entry(target) is Slot.ABSENT:
-            continue
-        # unlink removes a link itself, never the file it points at.
-        target.unlink()
-        removed.append(name)
+    try:
+        for name in sorted(sidecar_slot(mp3)):
+            target = mp3.parent / name
+            if slot_entry(target) is Slot.ABSENT:
+                continue
+            # unlink removes a link itself, never the file it points at.
+            target.unlink()
+            removed.append(name)
+    finally:  # The .txt's removal can fail with the .lrc gone.
+        drop_stale_words(mp3)
     return tuple(removed)
 
 

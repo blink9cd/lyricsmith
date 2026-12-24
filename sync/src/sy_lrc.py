@@ -15,10 +15,15 @@ from typing import Final
 import sy_located  # noqa: F401 - puts the other tools and libraries on sys.path
 from lyrics_files import replace_atomically
 from lyrics_model import SyncedLine, format_lrc
+from lyrics_slots import Slot, sidecar_entry
+from lyricsmith_word_times import lrc_digest
 from stdio_utf8 import spell_unsafe
-from sy_types import LRC_SUFFIX, MACHINE_BY_LINE, TOOL_LABEL, Label
+from sy_types import LRC_SUFFIX, MACHINE_BY_LINE, NO_LRC, TOOL_LABEL, Label
 
 MS_PER_SECOND: Final = 1000
+#: What `lrc_seen` says of a link, and of a file too large to be anyone's lyrics.
+_LINK: Final = "link"
+_UNREAD: Final = "not read"
 
 
 def re_line(label: Label) -> str:
@@ -54,6 +59,22 @@ def lrc_text(label: Label, lines: Sequence[str], starts: Sequence[float]) -> str
 def stamp(seconds: float) -> str:
     """*seconds* as the stamp the .lrc gives it, such as ``[01:01.235]``."""
     return format_lrc([SyncedLine(_ms(seconds), "")]).rstrip("\n")
+
+
+def lrc_seen(audio: Path) -> str:
+    """What *audio*'s .lrc name holds: a file's fingerprint, or a word for what else.
+
+    Two looks that say the same found the same bytes, or nothing both times, so a run
+    can tell that a .lrc it planned from, or did not find, was left alone since. Raise an
+    `OSError` when a file is there and cannot be read.
+    """
+    lrc = audio.with_suffix(LRC_SUFFIX)
+    entry = sidecar_entry(lrc)
+    if entry is Slot.ABSENT:
+        return NO_LRC
+    if entry is Slot.LINK:
+        return _LINK
+    return lrc_digest(lrc) or _UNREAD
 
 
 def write_lrc(audio: Path, text: str) -> None:

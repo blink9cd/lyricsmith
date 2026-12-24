@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from enum import StrEnum
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import TypeVar
 
 from ak_errors import ManifestSchemaError
@@ -126,7 +126,14 @@ def relative_path(value: object, where: str) -> str:
     """*value* as a relative POSIX path that stays below its root, or refused."""
     text = text_value(value, where)
     path = PurePosixPath(text)
-    climbs = path.is_absolute() or ".." in path.parts or not path.parts
+    win = PureWindowsPath(text)
+    climbs = (
+        path.is_absolute()
+        or ".." in path.parts
+        or not path.parts
+        or "\\" in text
+        or bool(win.drive or win.root)
+    )
     if climbs or str(path) != text or "\x00" in text:
         raise malformed(where, "a relative path inside its folder")
     return text

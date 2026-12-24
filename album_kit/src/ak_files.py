@@ -252,15 +252,19 @@ def open_regular(path: Path, mode: OpenMode) -> BinaryIO:
 def inside_run_folder(run_dir: Path, relative: str) -> Path:
     """*run_dir* / *relative*, fully resolved; refuse it unless it lies inside *run_dir*.
 
-    Every link on the way is followed, so one leading out of the run folder, a linked
-    folder or file, raises `OutsideRunFolderError` naming *relative*, and so does a
-    link loop at the last component, which leads nowhere to read. A link that stays
-    inside the run folder is read as it always was. `os.path.realpath`, never
-    `Path.resolve`: on Python 3.12, the floor, `resolve` raises `RuntimeError` on a
-    loop, where `realpath` stops at it, leaving a name that is still a link.
+    Rejects absolute *relative* paths and paths resolving to *run_dir* itself. Every link
+    on the way is followed, so one leading out of the run folder, a linked folder or
+    file, raises `OutsideRunFolderError` naming *relative*, and so does a link loop at
+    the last component, which leads nowhere to read. A link that stays inside the run
+    folder is read as it always was. `os.path.realpath`, never `Path.resolve`: on
+    Python 3.12, the floor, `resolve` raises `RuntimeError` on a loop, where `realpath`
+    stops at it, leaving a name that is still a link.
     """
+    if Path(relative).is_absolute():
+        raise OutsideRunFolderError(f"{relative} is not relative to the run folder")
+    root = Path(os.path.realpath(run_dir))
     path = Path(os.path.realpath(run_dir / relative))
-    if not path.is_relative_to(os.path.realpath(run_dir)):
+    if not path.is_relative_to(root) or path == root:
         raise OutsideRunFolderError(f"{relative} leads outside the run folder")
     if path.is_symlink():
         raise OutsideRunFolderError(f"{relative} is a link loop")
@@ -269,6 +273,8 @@ def inside_run_folder(run_dir: Path, relative: str) -> Path:
 
 def truncate_utf8(text: str, limit: int) -> str:
     """*text* cut to at most *limit* bytes of UTF-8, never inside a character."""
+    if limit <= 0:
+        return ""
     data = text.encode(_ENCODING, "surrogateescape")[:limit]
     return data.decode(_ENCODING, "ignore")
 
@@ -280,14 +286,20 @@ def fit_name(stem: str, suffix: str, reserve: int = 0) -> str:
     what it appends later. A stem that fits is kept whole, so the name stays readable;
     a longer one keeps as much of its head as fits, then ``~`` and a short hash of the
     whole stem, so two long stems sharing a head still name two files, and one stem
-    always names the same one.
+    always names the same one. Raises `ValueError` when the remaining room cannot hold
+    even the hash marker and digest.
     """
     room = NAME_MAX - reserve - _size(suffix)
     if _size(stem) <= room:
         return stem + suffix
+    min_room = len(_HASH_MARK) + _HASH_DIGITS
+    if room < min_room:
+        raise ValueError(
+            f"suffix and reserve leave {room} bytes, less than the {min_room} needed"
+        )
     whole = stem.encode(_ENCODING, "surrogateescape")
     digest = hashlib.sha256(whole).hexdigest()[:_HASH_DIGITS]
-    head = truncate_utf8(stem, room - len(_HASH_MARK) - _HASH_DIGITS)
+    head = truncate_utf8(stem, room - min_room)
     return f"{head}{_HASH_MARK}{digest}{suffix}"
 
 
@@ -319,18 +331,21 @@ def replace_atomically(
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = _temporary_beside(target)
+    created = False
     try:
         # O_BINARY exists only on Windows, where a descriptor opened without it is in
         # text mode and each LF written lands as CRLF: undo restores these bytes exactly.
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         descriptor = os.open(temp, flags, mode)
+        created = True
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp, target)
     except BaseException:
-        temp.unlink(missing_ok=True)
+        if created:
+            temp.unlink(missing_ok=True)
         raise
     sync_folder(target.parent)
 
@@ -347,7 +362,9 @@ def sync_folder(folder: Path) -> None:
     if not FOLDERS_SYNC:
         return
     try:
-        descriptor = os.open(folder, os.O_RDONLY)
+        descriptor = os.open(
+            folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NONBLOCK
+        )
     except OSError:
         # Opening a folder is refused on some platforms and by some permissions; the
         # replace has landed either way, and only its durability is left to the OS.
@@ -372,7 +389,7 @@ def write_confirmed(target: Path, data: bytes, *, mode: int = _NEW_FILE_MODE) ->
     there since is refused (an `OSError`), never read through.
     """
     replace_atomically(target, data, mode=mode)
-    if read_regular(target, follow=False) != data:
+    if read_regular(target, len(data) + 1, follow=False) != data:
         raise ReadBackError(f"{target.name} did not read back as written")
 
 
@@ -385,11 +402,14 @@ def replace_with_link(target: Path, link: str) -> None:
     Raise `ReadBackError` when the link left under *target* does not point at *link*.
     """
     temp = _temporary_beside(target)
+    created = False
     try:
         os.symlink(link, temp)
+        created = True
         os.replace(temp, target)
     except BaseException:
-        temp.unlink(missing_ok=True)
+        if created:
+            temp.unlink(missing_ok=True)
         raise
     sync_folder(target.parent)
     if read_link(target) != link:

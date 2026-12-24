@@ -31,6 +31,7 @@ sys.path.insert(0, str(SRC_DIR))
 import help_formatter  # noqa: E402
 import stdio_utf8  # noqa: E402
 
+import dk_ask  # noqa: E402
 import dk_cli_modes  # noqa: E402
 import dk_drain  # noqa: E402
 import dk_notify  # noqa: E402
@@ -49,6 +50,7 @@ from dk_manifest import Manifest, load_manifest  # noqa: E402
 
 if TYPE_CHECKING:  # pragma: no cover - annotations only; signed_app is imported lazily
     from dk_cli_modes import HostFactory
+    from dk_expand import AlbumFinder
 
 #: Every --mode, in the order --help lists them.
 MODES: Final = (
@@ -63,11 +65,16 @@ MODES: Final = (
     "uninstall-quick-action",
     "install-app",
     "uninstall-app",
+    "build-portable",
 )
 #: The one mode --via-app goes with: the Quick Action's.
 VIA_APP_MODE: Final = "enqueue-and-drain"
-#: The one mode --python and --signing-config go with.
+#: The one mode --python goes with.
 INSTALL_APP: Final = "install-app"
+#: The portable release build mode.
+BUILD_PORTABLE: Final = "build-portable"
+#: The modes that accept --signing-config.
+SIGNING_MODES: Final = frozenset({INSTALL_APP, BUILD_PORTABLE})
 #: How many history rows --mode status shows unless --rows says otherwise.
 DEFAULT_ROWS: Final = 5
 EXIT_COULD_NOT_RUN: Final = dk_cli_modes.EXIT_COULD_NOT_RUN
@@ -77,7 +84,8 @@ _GIVEN: Final = "given_options"
 _EPILOG: Final = """\
 modes:
   enqueue                 queue each --items path the tool takes, for --action;
-                          refuse the rest
+                          refuse the rest; a manifest with accepts.expand queues
+                          what each dropped folder holds, asking first above 50
   drain                   run every queued item, one at a time, oldest first
   enqueue-and-drain       both, in turn (what the Quick Action and the app run);
                           with --via-app, the installed Dock app is opened on the
@@ -96,6 +104,8 @@ modes:
                           =<path>) and the entry; refused from a linked worktree
   uninstall-app           remove the Dock app, only if the kit made it; the queue,
                           history and recorded roles stay
+  build-portable          build, sign, and optionally notarize a portable Homebrew
+                          Dock app into --out-dir with zero build-machine paths
 
 exit codes: 0 done; 1 an item failed or was refused, a stop was refused, the job
 to remove was not waiting, or an app build, sign or install step failed; 2 could
@@ -107,7 +117,10 @@ which names its manifest and puts the kit's sibling libraries on sys.path. State
 in ~/Library/Application Support/<name>-dock. install-app also needs signed_app beside
 the kit, Xcode's swift, and a codesign identity in the signing setting (plus Inkscape
 only when no prebuilt AppIcon.icns sits beside the icon SVG, or when regenerating it),
-and runs from the repository's main checkout. install-quick-action draws the app's icon (and
+and runs from the repository's main checkout. build-portable also needs signed_app and
+Xcode's swift, accepts any checkout or worktree, and with --notarize-profile requires
+xcrun notarytool credentials stored in Keychain plus Developer ID signing with
+--secure-timestamp. install-quick-action draws the app's icon (and
 any menu icon) with signed_app, Inkscape, sips and iconutil, and sets it with osascript;
 it installs without them, with a warning.
 """
@@ -153,6 +166,11 @@ def build_parser(prog: str | None) -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="the enqueueing modes: queue a large folder's jobs without asking first",
+    )
+    parser.add_argument(
         "--action",
         default=RUN,
         action=_StoreGiven,
@@ -193,7 +211,39 @@ def build_parser(prog: str | None) -> argparse.ArgumentParser:
         "--signing-config",
         default=DEFAULT_SIGNING_CONFIG,
         action=_StoreGiven,
-        help="install-app: the signing setting naming the codesign identity",
+        help="install-app or build-portable: the signing setting naming the codesign identity",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        help="build-portable: destination directory for the signed .app bundle",
+    )
+    parser.add_argument(
+        "--formula",
+        help="build-portable: Homebrew formula token resolved at runtime",
+    )
+    parser.add_argument(
+        "--python-rel",
+        help=(
+            "build-portable: prefix-relative Python interpreter path inside the formula "
+            "(effective default: libexec/venv/bin/python)"
+        ),
+    )
+    parser.add_argument(
+        "--entry-rel",
+        help=(
+            "build-portable: prefix-relative dock entry script path inside the formula "
+            "(effective default: libexec/dock/<entry filename>)"
+        ),
+    )
+    parser.add_argument(
+        "--secure-timestamp",
+        action="store_true",
+        help="build-portable: attach an Apple secure timestamp when signing",
+    )
+    parser.add_argument(
+        "--notarize-profile",
+        help="build-portable: Keychain profile name for xcrun notarytool submission",
     )
     return parser
 
@@ -214,10 +264,14 @@ def check_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
     typed: frozenset[str] = getattr(args, _GIVEN, frozenset())
     queueing = args.mode in ENQUEUEING
     queue_modes = " or ".join(sorted(ENQUEUEING))
-    if queueing != (args.items is not None):
+    if not queueing and args.items is not None:
+        parser.error(f"--items goes with --mode {queue_modes} only")
+    if queueing and args.items is None and "action" not in typed:
         parser.error(f"--items goes with --mode {queue_modes} only")
     if args.via_app and args.mode != VIA_APP_MODE:
         parser.error(f"--via-app works only with --mode {VIA_APP_MODE}")
+    if args.yes and not queueing:
+        parser.error(f"--yes goes with --mode {queue_modes} only")
     if "action" in typed and not queueing:
         parser.error(f"--action goes with --mode {queue_modes} only")
     _check_jobs(parser, args)
@@ -225,8 +279,33 @@ def check_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
         parser.error("--format goes with --mode status only")
     if args.python is not None and args.mode != INSTALL_APP:
         parser.error(f"--python goes with --mode {INSTALL_APP} only")
-    if "signing_config" in typed and args.mode != INSTALL_APP:
-        parser.error(f"--signing-config goes with --mode {INSTALL_APP} only")
+    if "signing_config" in typed and args.mode not in SIGNING_MODES:
+        modes = " or ".join(sorted(SIGNING_MODES))
+        parser.error(f"--signing-config goes with --mode {modes} only")
+    _check_portable_options(parser, args)
+
+
+def _check_portable_options(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """Enforce required and allowed flags for ``--mode build-portable``."""
+    portable_flags = (
+        ("--out-dir", args.out_dir is not None),
+        ("--formula", args.formula is not None),
+        ("--python-rel", args.python_rel is not None),
+        ("--entry-rel", args.entry_rel is not None),
+        ("--secure-timestamp", bool(args.secure_timestamp)),
+        ("--notarize-profile", args.notarize_profile is not None),
+    )
+    if args.mode != BUILD_PORTABLE:
+        for flag, present in portable_flags:
+            if present:
+                parser.error(f"{flag} goes with --mode {BUILD_PORTABLE} only")
+        return
+    if args.out_dir is None:
+        parser.error(f"--out-dir is required by --mode {BUILD_PORTABLE}")
+    if args.formula is None:
+        parser.error(f"--formula is required by --mode {BUILD_PORTABLE}")
 
 
 def _check_jobs(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -248,6 +327,7 @@ def real_seams() -> dk_drain.Seams:
         notify=dk_notify.real_run,
         clock_ns=time.time_ns,
         now_iso=dk_drain.utc_now_iso,
+        ask=dk_ask.real_run,
     )
 
 
@@ -261,13 +341,15 @@ def main(
     seams: dk_drain.Seams | None = None,
     stop_seams: dk_stop.StopSeams | None = None,
     app_host: HostFactory | None = None,
+    albums: AlbumFinder | None = None,
 ) -> int:
     """Run one --mode for the tool *manifest* describes; the exit code.
 
     *entry* is the client's entry file, baked into the Quick Action and the app. *home*,
     *seams*, *stop_seams* and *app_host* (which makes the app modes' signed_app host
     from the entry) default to the real home, seams and host; tests pass a temporary
-    home and fakes.
+    home and fakes. *albums* finds the albums in a dropped folder; a tool whose manifest
+    has ``accepts.expand`` ``albums`` must pass it.
     """
     stdio_utf8.force_utf8_streams(sys.stdout, sys.stderr)
     parser = build_parser(prog)
@@ -278,9 +360,11 @@ def main(
         if args.action not in loaded.actions:
             # A usage error, not a refused job: the name typed is one the tool lacks.
             parser.error(f"--action: the manifest declares no action {args.action}")
+        if args.mode in ENQUEUEING:
+            _check_enqueue_items(parser, args, loaded)
         return dk_cli_modes.run_mode(
             _request(args),
-            _context(loaded, entry, home, seams, stop_seams, app_host),
+            _context(loaded, entry, home, seams, stop_seams, app_host, albums),
         )
     except (
         OSError,
@@ -290,6 +374,18 @@ def main(
     ) as error:
         print(f"could not run: {error}", file=sys.stderr)
         return EXIT_COULD_NOT_RUN
+
+
+def _check_enqueue_items(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, loaded: Manifest
+) -> None:
+    """Enforce `--items` presence for item actions and absence for global actions."""
+    action = loaded.actions[args.action]
+    if action.is_global and args.items is not None:
+        parser.error(f"--items is not allowed for global action {args.action}")
+    if not action.is_global and args.items is None:
+        queue_modes = " or ".join(sorted(ENQUEUEING))
+        parser.error(f"--items goes with --mode {queue_modes} only")
 
 
 def _request(args: argparse.Namespace) -> dk_cli_modes.Request:
@@ -304,7 +400,14 @@ def _request(args: argparse.Namespace) -> dk_cli_modes.Request:
         pythons=tuple(args.python or ()),
         signing_config=args.signing_config,
         via_app=args.via_app,
+        yes=args.yes,
         jobs=tuple(args.job or ()) if args.mode == FORGET_MODE else (),
+        out_dir=args.out_dir,
+        formula=args.formula,
+        python_rel=args.python_rel,
+        entry_rel=args.entry_rel,
+        secure_timestamp=args.secure_timestamp,
+        notarize_profile=args.notarize_profile,
     )
 
 
@@ -315,6 +418,7 @@ def _context(
     seams: dk_drain.Seams | None,
     stop_seams: dk_stop.StopSeams | None,
     app_host: HostFactory | None,
+    albums: AlbumFinder | None,
 ) -> dk_cli_modes.Context:
     """The handlers' context, each default filled with the real thing."""
     chosen_home = home or Path.home()
@@ -328,4 +432,5 @@ def _context(
         # Read now, not at import: a caller (a test) may have redirected it.
         out=sys.stdout,
         app_host=app_host,
+        albums=albums,
     )

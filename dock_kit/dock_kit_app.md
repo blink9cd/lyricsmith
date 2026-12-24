@@ -132,9 +132,9 @@ Install rewrites it each time; uninstall leaves it.
 
 ## The Dock badge
 
-While any job waits or runs, the app's Dock badge is their count. Once the queue is empty
-it counts the finished runs that need a look (a `look` value above 0, or an exit that is not
-0; `dock_kit.md`, History) and have not been opened in the app; at zero there is none.
+The app's Dock badge counts the finished runs that need a look (a `look` value above 0, or
+an exit that is not 0; `dock_kit.md`, History) and have not been opened in the app; at zero
+there is none. Waiting and running jobs never appear in the badge.
 Opening a run in the window, or from its notification, while the owner can see the window
 marks it opened in `app-seen.json` in the state folder. That file's `since` is the time it
 was first made, and runs that ended before it count as opened, so the first launch shows no
@@ -156,8 +156,8 @@ finished in between, since they ended after `since` and were never opened in the
 ## The pane's buttons
 
 The pane under a selected run holds one fixed row of buttons, the same for every run and in
-one order: Show in Finder, each action other than `run` in the manifest's
-order, Stop, and Remove. An action a picture names is not in the row: its button sits under
+one order: Show in Finder, the run-again button when `run` gives an `again_label`, each
+action other than `run` in the manifest's order, Stop, and Remove. An action a picture names is not in the row: its button sits under
 its picture instead (see Pictures, below). Each shows its SF Symbol and its label: `folder`,
 the action's own `symbol` (`circle` without one), `stop.fill`, and `xmark`. A button that
 does not apply to the run is grayed rather than hidden, so the row never shifts as the
@@ -172,8 +172,9 @@ usual second.
 | An action on a finished row of an action its `offered_on` does not list (by default, any row that is not a run, such as an undo or a sync) | `Only on a <label> run`, naming each listed action's label in button order (`Only on a Fix album or Undo art run`), with `an` for `a` before a first label starting with a vowel (`Only on an Undo art run`) |
 | An action whose `offer_when` fails on this run | The `reason` of the rule's first `because` entry whose field is above its `above`, else the rule's `reason`, else `Not offered for this run` |
 | An action on a finished run with no record | `This run changed nothing to act on` |
-| An action on the item's newest listed run after a clear (`cleared_items`) | `Drop <item> again first` |
+| An action on the item's newest listed run after a clear (`cleared_items`) | `Drop <item> again first`, or `Choose <again_label> first` when there is that button |
 | An action on a job still waiting or running | `Available once the run finishes` |
+| The run-again button on a global action's row | `Global actions have no item to run again` |
 | Stop on a job that is not running | `Nothing running to stop` |
 | Remove on a job that is not waiting | `Only a waiting job can be removed` |
 
@@ -184,8 +185,24 @@ first that holds wins, except that a waiting or running job's actions say `Avail
 the run finishes` unless a newer job of the item exists, which says `Only on the newest run
 of <item>`. An offer rule is read only on a row the action is offered on, since it reads
 that row's values. The enabled buttons are exactly those the pane offered before the row was
-fixed, less the actions drawn under pictures, and a confirmation or a time bound applies only
-to an enabled one. Notifications still carry only the actions a run offers.
+fixed, less the actions drawn under pictures and any `global` actions (which sit in the
+window's toolbar instead of the per-run row), and the run-again button; a confirmation or a time bound applies only
+to an enabled one. On a global action's own row, Show in Finder is grayed as
+`Global actions have no file in Finder`. Notifications still carry only the actions a run offers.
+
+The run-again button (`arrow.clockwise`, or `run`'s own `symbol`) queues `run` on the item
+just as dropping it does, and like a drop it opens Settings instead while a tool setting fails
+its check. It needs only the item's newest finished row: unlike the other actions, it does not
+care which action that was, whether it left a record, or whether the item was cleared. An older
+row's says `Only on the newest run of <item>`, and an unfinished job's `Available once the run
+finishes`. Notifications do not carry it.
+
+**Moving between runs.** The pane changes to another run in one step, once that run's record and
+pictures are read (`PaneSwap`): until then it shows the last run whole, and its buttons ignore
+presses, so none acts on the run just left. They are not grayed for that moment, which would
+be a flicker of its own. A run still not read after a second is shown with what it has, its
+pictures following. The images runs recorded are kept in memory, the 64 used last, each until
+its file changes, so going back to a run shows them at once.
 
 The Done list sets its rows apart with a thin full-width line between them and a little
 more room above and below each, with the selection highlight covering the row.
@@ -216,6 +233,23 @@ below the item, inside the item, at most 20 MiB, and declaring a raster of at mo
 megapixels in its header; it is decoded as a thumbnail of at most 512 pixels, never whole.
 The covers and pictures read are kept until a job of their item finishes, and read again
 then, so after an action replaced the cover, `Current` shows the new one.
+
+## What a manifest opts into
+
+Four more parts of the window are off until a manifest names them (each key's rules are in
+`dock_kit_manifest.md`):
+
+- `app.cover`'s `row_thumbnail`, `show_on_finished` and `show_squareness`: the cover in the
+  Done list and on finished runs, and how far off square an image is in its caption.
+- `media`, the manifest's or an action's own: the images a run started from and left,
+  or the one image it left as it was, under `unchanged_label`.
+- `tracks.changes` and `tracks.run_notes`: what a run changed in each track, and in the
+  item as a whole.
+- An action's `callouts`: a line for each thing a run left to review.
+
+The status document leaves out every one of these a manifest does not declare, so a tool
+that opts into none keeps its window as it is, and an app built before a key existed
+ignores it. All of them are read from the item and its run record, and none writes there.
 
 ## Old runs leave the Done list
 
@@ -329,6 +363,24 @@ What `DockCore` holds for this, each tested there:
 | `SettingForm` | The form, field by field: the value a field's text stands for (`value(fromText:kind:)`; a number field's text is a number only when it is plain decimal text, so `0x10`, `inf`, and `nan` stay text and read as no number), the text a stored value shows as (`text(of:)`), a switch's and a menu's selection (`isOn`, `choice`, `value(ofChoice:)`, the `Default` row being `defaultChoice`, and `staleChoice`, a stored word the menu no longer lists), why a typed value is not saved (`reason`, which asks the live layer whether a folder exists only once the kit's check passes), the values a change or a Reset leaves (`changed`, `reset`, both keeping only declared keys), a chosen folder's text (`folderText`), and the groups open at first (`expandedGroups`). The same check reads a stored value (`reason(_:value:folderExists:)`), and `line` is the red line under a field. |
 | `SettingNotice` | The main window's notice: `make`, the first declared setting whose stored value fails `SettingForm.reason`, its `key` and its `text` (the form's line, a period added unless it ends with one, then `advice`), or nil when all pass; and `buttonTitle`. |
 | `RunDetail.recordFolder` | The folder a row's record is read under: its `record_base`, else its item; nil without a record. |
+
+## Secrets
+
+A manifest that declares `secrets` (`dock_kit_manifest.md`, "Secrets") gets a `Secrets`
+section in the Settings window showing each secret's label, optional help text, and
+`Configured` / `Missing` status, with `Set…` / `Update…` (opening a native `SecureField`
+sheet) and `Clear` buttons. Secret values are never logged or kept in `StatusModel`: the
+app writes each target atomically at mode `0600` (creating missing parent directories at
+`0700`), preserves unrelated keys and comments in `env` and `toml_key` files, and refuses
+symlink targets.
+
+What `DockCore` holds for secrets and global actions, each tested there:
+
+| Type | Job |
+| --- | --- |
+| `SecretSpec`, `SecretFormat`, `SecretTarget` | The manifest's `secrets` declarations baked into `dock-app.json` (`AppSettings.secrets`), and safe `~/...` target path resolution refusing traversal, NULs, and paths outside `~/`. |
+| `SecretCodec`, `SecretWriteError` | Pure status detection (`isConfigured`), input validation (`validateValue`), and atomic content rendering (`renderUpdate`, `renderRemoval`) for `raw`, `env`, and `toml_key` formats without ever embedding secret values in errors. |
+| `ActionScope`, `StatusDocument.globalActions`, `Commands.enqueueGlobal`, `Intent.globalAction` | Global actions (`scope: "global"`), rendered as clickable toolbar buttons in `MainWindow` and queued through `--mode enqueue-and-drain --action <name>` without `--items`. |
 
 ## Uninstall
 

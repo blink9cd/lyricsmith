@@ -6,7 +6,8 @@ whisper-cli. The pinned starts were measured on the pinned stack; each may move 
 a second, but timing the clip twice gives the same stamps. The clip's 18 distinct word
 pairs are under the sung check's floor, so a run times it and lists it as little heard;
 the check's verdict on its vocal stem is read in this process, against its own text and
-another. The model folders are read when this module loads, before the isolated case
+another. The clip is also timed with its own line starts given, which its words must
+follow at no cost over the bar. The model folders are read when this module loads, before the isolated case
 points HOME elsewhere; each run writes only into the test's temporary folder.
 """
 
@@ -19,6 +20,7 @@ import os
 import shutil
 import sys
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -28,14 +30,18 @@ import at_engine  # noqa: E402 - import follows the sys.path bootstrap above
 import at_models  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_model as lm  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_sidecar as lsc  # noqa: E402 - import follows the sys.path bootstrap above
+import lyricsmith_word_times as wt  # noqa: E402 - follows the bootstrap above
 import sy_by_hand as bh  # noqa: E402 - import follows the sys.path bootstrap above
+import sy_held  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_child  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_heard as lh  # noqa: E402 - import follows the sys.path bootstrap above
+import sy_engine  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_models  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_modes  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_request as rq  # noqa: E402 - import follows the sys.path bootstrap above
 import sync  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_whisper  # noqa: E402 - import follows the sys.path bootstrap above
+from sy_lines import line_start_frames  # noqa: E402 - follows the bootstrap above
 from sy_text import tokenize  # noqa: E402 - import follows the sys.path bootstrap above
 
 #: transcribe's own search for whisper.cpp's bundled jfk.wav, reused rather than copied.
@@ -67,6 +73,7 @@ WRONG = (
 #: Measured on the pinned stack, offline: each line's start in seconds.
 STARTS = (0.42, 3.55, 8.40)
 TOLERANCE_S = 1.0
+_TT = "{http://www.w3.org/ns/ttml}"
 
 
 def stamp_lines(text: str) -> list[str]:
@@ -101,11 +108,17 @@ class LiveSyncTest(sy_cases.IsolatedCase):
             str(WHISPER_MODELS),
             "--by-hand-list",
             str(folder / "by-hand.tsv"),
+            "--word-times",
         ]
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(sync.main(argv), 0)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = sync.main(argv)
+        # The track's row says why it failed, so a failure here must show it.
+        self.assertEqual(code, 0, output.getvalue())
         (row,) = bh.read_by_hand_list(folder / "by-hand.tsv")
-        self.assertEqual((row.path, row.reason), (str(track), bh.REASON_LITTLE))
+        self.assertEqual(
+            (row.path, row.reason), (str(track), bh.REASON_LITTLE), output.getvalue()
+        )
         return track.with_suffix(".lrc").read_text(encoding="utf-8")
 
     def test_the_clips_vocals_are_heard_as_its_own_text_and_not_another(
@@ -135,6 +148,31 @@ class LiveSyncTest(sy_cases.IsolatedCase):
         self.assertGreaterEqual(right.share, 0.9)
         self.assertLess(wrong.share, lh.MIN_HEARD_SHARE)
 
+    def test_the_clip_follows_its_own_line_starts(self) -> None:
+        assert SAMPLE is not None and WHISPER_CLI is not None
+        tokens = tokenize(TEXT.splitlines())
+        request = rq.Request(
+            SAMPLE.resolve(),
+            tokens.ids,
+            MODELS,
+            tokens.line_of,
+            Path(WHISPER_CLI).absolute(),
+            WHISPER_MODELS,
+            starts_ms=tuple(round(start * 1000) for start in STARTS),
+        )
+        seconds = sy_engine.track_seconds(request.audio)
+        done = sy_engine.align(request, self.tmp, at_engine.run_bounded, seconds)
+        reply = done.reply
+        assert isinstance(reply, rq.Reply), done.detail
+        self.assertEqual(reply.status, rq.STATUS_OK)
+        assert reply.lost is not None
+        self.assertLessEqual(reply.lost, sy_held.LOST_MAX)
+        frames = line_start_frames(tokens.line_of, reply.spans, len(STARTS))
+        for frame, expected in zip(frames, STARTS, strict=True):
+            self.assertAlmostEqual(
+                frame * reply.frame_seconds, expected, delta=TOLERANCE_S
+            )
+
     def test_jfk_is_timed_labeled_within_a_second_and_the_same_twice(self) -> None:
         text = self.time_jfk(self.tmp / "first")
         self.assertIs(lsc.machine_label(text), lm.Source.MACHINE_TIMED)
@@ -144,3 +182,14 @@ class LiveSyncTest(sy_cases.IsolatedCase):
             self.assertAlmostEqual(line.ms / 1000, expected, delta=TOLERANCE_S)
         again = self.time_jfk(self.tmp / "second")
         self.assertEqual(stamp_lines(again), stamp_lines(text))
+        first, second = (
+            self.tmp / name / "01 jfk.ttml" for name in ("first", "second")
+        )
+        self.assertIs(wt.word_file(first), wt.WordFile.CURRENT)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        spans = [
+            span
+            for span in ET.fromstring(first.read_bytes()).iter(f"{_TT}span")
+            if "begin" in span.attrib
+        ]
+        self.assertEqual([span.text for span in spans], TEXT.split())

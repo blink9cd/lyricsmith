@@ -64,6 +64,7 @@ class RequireAppFolderTest(unittest.TestCase):
         self.assertEqual(result, folder)
         self.assertTrue(folder.is_dir())
 
+    @unittest.skipIf(sys.platform == "win32", "symlinks require elevated rights")
     def test_a_link_is_refused(self) -> None:
         target = self.root / "target"
         target.mkdir()
@@ -80,6 +81,9 @@ class RequireAppFolderTest(unittest.TestCase):
             app_location.require_app_folder(file_path, self.data_dir, self.uid)
         self.assertIn("is not a folder", str(caught.exception))
 
+    @unittest.skipIf(
+        sys.platform == "win32", "POSIX ownership does not exist on Windows"
+    )
     def test_another_users_folder_is_refused(self) -> None:
         folder = self.root / "Applications"
         folder.mkdir()
@@ -87,6 +91,9 @@ class RequireAppFolderTest(unittest.TestCase):
             app_location.require_app_folder(folder, self.data_dir, self.uid + 1)
         self.assertIn("belongs to another user", str(caught.exception))
 
+    @unittest.skipIf(
+        sys.platform == "win32", "POSIX directory modes do not exist on Windows"
+    )
     def test_a_group_writable_folder_is_refused(self) -> None:
         folder = self.root / "Applications"
         folder.mkdir()
@@ -225,6 +232,42 @@ class AgentsNamingTest(unittest.TestCase):
         plist.write_bytes(plistlib.dumps({"ProgramArguments": [program]}))
         naming, unreadable = app_location.agents_naming(self.bundle, [plist])
         self.assertEqual(naming, ["fallback.name"])
+        self.assertEqual(unreadable, [])
+
+    def test_unwrapped_plist_parse_errors_mark_plist_unreadable(self) -> None:
+        bad = self.agents / "bad-encoding.plist"
+        bad.write_bytes(b'<?xml version="1.0" encoding="nope"?><plist/>')
+        naming, unreadable = app_location.agents_naming(self.bundle, [bad])
+        self.assertEqual(naming, [])
+        self.assertEqual(unreadable, ["bad-encoding.plist"])
+
+    def test_agent_plists_deduplicates_own_plist(self) -> None:
+        first = self.agents / "a.plist"
+        first.write_bytes(b"")
+        result = app_location.agent_plists(self.agents, own=[first])
+        self.assertEqual(result, [first])
+
+    @unittest.skipIf(
+        sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+        "requires non-root POSIX permissions",
+    )
+    def test_agent_plists_propagates_permission_error_on_unreadable_dir(self) -> None:
+        locked = self.kit.home / "locked_agents"
+        locked.mkdir(mode=0o700)
+        locked.chmod(0o000)
+        self.addCleanup(locked.chmod, 0o700)
+        with self.assertRaises(PermissionError):
+            app_location.agent_plists(locked)
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks require elevated rights")
+    def test_agents_naming_matches_symlinked_bundle_path(self) -> None:
+        self.bundle.mkdir(parents=True)
+        alias = self.kit.home / "data-link"
+        alias.symlink_to(self.bundle.parent)
+        program = str(alias / self.bundle.name / "Contents" / "MacOS" / "foo")
+        plist = write_agent(self.agents, "local.invented.symlink", program)
+        naming, unreadable = app_location.agents_naming(self.bundle, [plist])
+        self.assertEqual(naming, ["local.invented.symlink"])
         self.assertEqual(unreadable, [])
 
 

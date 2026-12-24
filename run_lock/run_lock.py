@@ -140,8 +140,10 @@ _PRIVATE_FILE_MODE = 0o600
 _PRIVATE_DIR_MODE = 0o700
 #: The group and other permission bits, none of which a private directory may carry.
 _SHARED_BITS = 0o077
-#: Take: read-write, creating the file when absent.
-_OPEN_LOCK = os.O_RDWR | os.O_CREAT
+#: Take: read-write, creating the file when absent; never block on a FIFO or acquire a ctty.
+_OPEN_LOCK = (
+    os.O_RDWR | os.O_CREAT | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
+)
 
 
 def acquire(
@@ -176,7 +178,7 @@ def acquire(
         if private:  # pragma: only-on posix
             _refuse_unless_own_file(fd, path)
         held = _try_lock(fd)
-    except OSError:
+    except BaseException:
         os.close(fd)
         raise
     if not held:
@@ -196,9 +198,11 @@ def _make_private_dirs(path: Path) -> None:  # pragma: only-on posix
     """
     missing: list[Path] = []
     directory = path
-    # Ends at the root at the latest, which always exists.
+    # Ends at the root at the latest, which always exists (guard avoids infinite loop).
     while not directory.exists():
         missing.append(directory)
+        if directory.parent == directory:
+            break
         directory = directory.parent
     for directory in reversed(missing):
         try:
@@ -238,6 +242,8 @@ def _refuse_unless_own_file(fd: int, path: Path) -> None:  # pragma: only-on pos
         reason = "is owned by another user"
     elif info.st_nlink > 1:
         reason = "has more than one link"
+    elif info.st_mode & _SHARED_BITS:
+        reason = "is open to other users"
     else:
         return
     raise OSError(errno.EPERM, f"private lock file {reason}", str(path))

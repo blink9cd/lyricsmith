@@ -1,37 +1,15 @@
 #!/usr/bin/env python3
 r"""Lay out a self-contained HTML report page: the frame every tool's page shares. Pure.
 
-Why this exists
----------------
 Several tools write a read-only report as one HTML file a person opens in a browser. The
-page around their findings is the same for all of them: the style (light and dark),
-escaped cells, a table in its scrolling wrapper, the summary table, a section, and the
-whole document. Kept here once, every tool's page reads alike, and a fix to the frame
-reaches all of them.
+page around their findings lives here once (light/dark CSS, escaped cells, scrolling
+tables, summary, sections, and document frame), holding inline CSS only so it reads the
+same offline. Every outside value goes through `escaped` (`shown` for control chars and
+lone surrogates, then HTML escaping). `ParsedPage` and `page_problems` verify structure,
+anchors, URL/document attributes, event handlers, inline styles, and fetch/run markers.
 
-It names no tool and no check: each tool's own page module supplies its title, header,
-sections and read-only line. The page holds inline CSS and nothing else: no script, and
-nothing a browser would fetch (no font, image, or stylesheet), so it reads the same
-offline.
-
-Every value from outside goes through `escaped`: first `shown` (a control character as a
-visible ``\xNN``, a lone surrogate as its ``\uXXXX``), then HTML escaping, quotes
-included, so no name can become markup. `shown` is public because a tool's plain-text
-report needs the same escape for its own lines.
-
-`ParsedPage` and `page_problems` are the check every tool's tests hold a page to: a
-strict parse, each element closed in order, each id once, no attribute twice on one
-element, each link an anchor on the page, no URL-bearing attribute (a ``srcdoc`` among
-them), event handler or style attribute, and nothing in the markup or in an attribute's
-decoded value that would fetch or run. The markup is the tags, their attributes,
-comments and the style and script elements' content; CSS is also read with its escapes
-decoded. The page's text is left out, so an escaped name that reads like a fetch
-(``AC//DC``) is not one. One copy serves every tool's suite.
-
-Entry point assumptions
------------------------
-A library with no CLI and no I/O: importers put this folder on ``sys.path`` (see
-``html_page.md``) and call its functions. It imports only the standard library.
+Entry point assumptions: library with no CLI or I/O; importers add this folder to
+``sys.path`` (see ``html_page.md``). Standard library only.
 """
 
 from __future__ import annotations
@@ -141,20 +119,38 @@ def escaped(value: object) -> str:
     return html.escape(shown(str(value)), quote=True)
 
 
+#: Safe single identifier token (for ``id`` / ``href`` anchors).
+_ANCHOR_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+#: Safe space-separated CSS class token list.
+_CSS_CLASS_RE = re.compile(r"^[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+)*$")
+
+
+def _require_token(value: str, pattern: re.Pattern[str], label: str) -> str:
+    """Return *value* if it matches *pattern*, otherwise raise ``ValueError``."""
+    if not pattern.fullmatch(value):
+        raise ValueError(f"invalid {label}: {shown(value)!r}")
+    return value
+
+
+def _escaped_text(text: str) -> str:
+    """*text* as element text: controls shown, angle brackets and ``&`` escaped."""
+    return html.escape(shown(text), quote=False)
+
+
 # --- Tables --------------------------------------------------------------------------
 
 
 def row_markup(row: Row, css_class: str | None = None) -> str:
-    """One table row, with *css_class* on it when given.
-
-    *css_class* is interpolated unescaped, so the caller must pass a fixed identifier
-    token, never data.
-    """
+    """One table row, with validated *css_class* on it when given."""
     cells = (
         f'<td class="num">{c.markup}</td>' if c.numeric else f"<td>{c.markup}</td>"
         for c in row
     )
-    opening = "<tr>" if css_class is None else f'<tr class="{css_class}">'
+    if css_class is None:
+        opening = "<tr>"
+    else:
+        token = _require_token(css_class, _CSS_CLASS_RE, "css_class")
+        opening = f'<tr class="{token}">'
     return f"{opening}{''.join(cells)}</tr>"
 
 
@@ -167,7 +163,7 @@ def table(
 
     *classes* gives each row its class, in order; rows past its end take none.
     """
-    head = "".join(f"<th>{html.escape(c)}</th>" for c in columns)
+    head = "".join(f"<th>{escaped(c)}</th>" for c in columns)
     row_classes = chain(classes, repeat(None))
     return [
         '<div class="wrap"><table>',
@@ -183,12 +179,10 @@ def table(
 
 
 def summary_row(heading: str, count: int | None, anchor: str | None) -> Row:
-    """A summary row: *heading* linked to *anchor* when given; None counts as not run.
-
-    *anchor* is interpolated unescaped, so the caller must pass a fixed identifier
-    token, never data.
-    """
-    shown_heading = html.escape(heading)
+    """A summary row: *heading* linked to validated *anchor* when given; None is not run."""
+    if anchor is not None:
+        _require_token(anchor, _ANCHOR_RE, "anchor")
+    shown_heading = escaped(heading)
     if count is None:
         return (Cell(shown_heading), Cell(NOT_RUN))
     if anchor is not None:
@@ -209,15 +203,12 @@ def summary_section(rows: Sequence[Row]) -> list[str]:
 def section(
     anchor: str, heading: str, count: int, note: str, body: Sequence[str]
 ) -> list[str]:
-    """One section: its heading and count, its one-sentence note, then *body*.
-
-    *anchor* is interpolated unescaped, so the caller must pass a fixed identifier
-    token, never data.
-    """
+    """One section: validated *anchor*, heading and count, one-sentence note, then *body*."""
+    _require_token(anchor, _ANCHOR_RE, "anchor")
     return [
         f'<section id="{anchor}">',
-        f'<h2>{html.escape(heading)} <span class="count">{count}</span></h2>',
-        f'<p class="note">{html.escape(note, quote=False)}</p>',
+        f'<h2>{escaped(heading)} <span class="count">{count}</span></h2>',
+        f'<p class="note">{_escaped_text(note)}</p>',
         *body,
         "</section>",
     ]
@@ -241,15 +232,17 @@ def page(
     *title* heads the page and names it; *header* follows the title inside the page
     header, *main* is the summary and the sections, and the footer holds *read_only*,
     then each line of *footer*, each a paragraph of plain text. *extra_css* is the
-    tool's own rules, after the shared ones. *generator*, when given, names the tool
-    in a ``generator`` meta element, a fixed line the tool can know its own page by;
-    left out, the page is byte for byte the page without it.
+    tool's own rules, after the shared ones (must not contain ``</style``). *generator*,
+    when given, names the tool in a ``generator`` meta element; left out, the page is
+    byte for byte the page without it.
     """
-    shown_title = html.escape(title)
+    if "</style" in extra_css.lower():
+        raise ValueError("extra_css must not contain </style")
+    shown_title = escaped(title)
     named = (
         []
         if generator is None
-        else [f'<meta name="generator" content="{html.escape(generator)}">']
+        else [f'<meta name="generator" content="{escaped(generator)}">']
     )
     lines = [
         "<!DOCTYPE html>",
@@ -270,7 +263,7 @@ def page(
         *main,
         "</main>",
         "<footer>",
-        *(f"<p>{html.escape(line, quote=False)}</p>" for line in (read_only, *footer)),
+        *(f"<p>{_escaped_text(line)}</p>" for line in (read_only, *footer)),
         "</footer>",
         "</body>",
         "</html>",
@@ -280,57 +273,47 @@ def page(
 
 # --- The check -----------------------------------------------------------------------
 
-#: The elements that take no end tag, so the parse never waits for one: HTML's void
-#: elements, ``param`` (obsolete, but still void to a browser) among them.
+#: HTML void elements (``param`` included), which take no end tag.
 VOID_ELEMENTS = frozenset(
     "area base br col embed hr img input link meta param source track wbr".split()
 )
-#: What would make a browser fetch or run something, as it would appear in a page,
-#: matched lowercased against the page's markup (`ParsedPage.markup`) and against each
-#: attribute's decoded value (`ParsedPage.values`), never its text. A scheme is matched
-#: with its colon, so an attribute named ``http-equiv`` is no fetch.
+#: Markers that would make a browser fetch or run something, matched lowercased against
+#: markup (`ParsedPage.markup`) and decoded attribute values (`ParsedPage.values`), never
+#: plain text. Schemes include their colon so ``http-equiv`` is no fetch.
 FETCHING = (
-    "<script",
-    "javascript:",
-    "http:",
-    "https:",
-    "//",
-    "url(",
-    "image-set(",
-    "@import",
-    "<link",
+    *"<script javascript: vbscript: data: blob: file: http: https: ftp: ws: wss:"
+    " // url( image-set( @import <link".split(),
     " src=",
 )
-#: The attributes whose value a browser may fetch, or send a request to, other than
-#: ``href``, which is checked as a link. ``xlink:href`` is SVG's older link.
+#: Attributes whose value a browser may fetch or send a request to (other than ``href``).
 URL_ATTRIBUTES = frozenset(
-    "action background cite data formaction longdesc manifest ping poster src srcset"
-    " xlink:href".split()
+    "action archive background cite classid codebase data formaction imagesrcset"
+    " longdesc manifest ping poster profile src srcset xlink:href".split()
 )
-#: The attributes whose value is a whole document a browser renders: reported whatever
-#: they hold, since a document can run or fetch in more ways than any marker names.
+#: Attributes whose value is a whole document a browser renders.
 DOCUMENT_ATTRIBUTES = frozenset({"srcdoc"})
-#: A meta element's ``http-equiv`` value that makes its ``content`` a URL to load.
 _REFRESH = "refresh"
-#: The element whose content is CSS.
 _STYLE = "style"
-#: The elements whose content is code, not text: their content counts as markup.
 _CODE_ELEMENTS = frozenset({_STYLE, "script"})
-#: What starts an event handler's attribute name.
+_ANIMATION_ELEMENTS = frozenset({"set", "animate"})
+_ANIMATED_URL_ATTRS = URL_ATTRIBUTES | DOCUMENT_ATTRIBUTES | {"href"}
+_ANIMATION_VALUE_ATTRS = frozenset({"to", "from", "values", "by"})
 _HANDLER_PREFIX = "on"
-#: A CSS escape: a backslash and 1-6 hex digits with one optional whitespace after (a CRLF
-#: pair is one), or a backslash before any other character (CSS Syntax).
+#: CSS escape: 1-6 hex digits + optional whitespace, escaped newline (continuation), or
+#: backslash before any other character (CSS Syntax Level 3).
 _CSS_ESCAPE = re.compile(
-    r"\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|(.))", re.DOTALL
+    r"\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|(\r\n|[\n\r\f])|(.))", re.DOTALL
 )
-#: Past the last code point, or a surrogate or NUL, a hex escape reads as U+FFFD.
 _MAX_CODE_POINT = 0x10FFFF
 _SURROGATES = range(0xD800, 0xE000)
+_ASCII_TAB_OR_NEWLINE = str.maketrans("", "", "\t\r\n")
 
 
 def _css_code_point(match: re.Match[str]) -> str:
     """The character the CSS escape *match* stands for."""
-    digits, other = match.groups()
+    digits, newline, other = match.groups()
+    if newline is not None:
+        return ""
     if digits is None:
         return str(other)
     code = int(digits, 16)
@@ -365,8 +348,16 @@ def _is_source(tag: str, name: str, named: dict[str, str | None]) -> bool:
     if name in URL_ATTRIBUTES or name in DOCUMENT_ATTRIBUTES:
         return True
     # A refresh meta element loads the URL in its content, after its delay.
-    refresh = (named.get("http-equiv") or "").lower() == _REFRESH
-    return tag == "meta" and name == "content" and refresh
+    refresh = (named.get("http-equiv") or "").strip().lower() == _REFRESH
+    if tag == "meta" and name == "content" and refresh:
+        return True
+    # SVG <set>/<animate> targeting a URL attribute can mutate href/src at runtime.
+    target = (named.get("attributename") or "").strip().lower()
+    return (
+        tag in _ANIMATION_ELEMENTS
+        and target in _ANIMATED_URL_ATTRS
+        and name in _ANIMATION_VALUE_ATTRS
+    )
 
 
 class ParsedPage(HTMLParser):
@@ -377,11 +368,9 @@ class ParsedPage(HTMLParser):
     ``on*`` attribute, as its tag and name), ``styles`` (each ``style`` attribute),
     ``repeated`` (each attribute given twice on one element, as its tag and name),
     ``sheets`` (each style element's content), ``values``, ``markup``, and ``text`` are
-    recorded in page order. Of an attribute given twice, its first value is the one
-    recorded, as a browser keeps it. ``values`` is each attribute's value with its
-    character references decoded; ``markup`` is each start tag as written, each
-    comment, and the content of each style and script element; ``text`` is every
-    element's content.
+    recorded in page order. For ``id``, ``href``, ``style``, and ``http-equiv`` refresh
+    checks, the first value of a repeated attribute is used (as a browser keeps it), while
+    ``values``, ``sources``, and ``handlers`` inspect every occurrence.
     """
 
     def __init__(self, page: str) -> None:
@@ -405,7 +394,6 @@ class ParsedPage(HTMLParser):
         """Open *tag* unless it is void; record it and what its attributes hold."""
         self.markup.append(self.get_starttag_text() or "")
         named = _first_of_each(attrs)
-        # The parser lowercases attribute names, so TITLE repeats title.
         self.repeated += (f"{tag} {name}" for name in _repeated_names(attrs))
         for key, into in (
             ("id", self.ids),
@@ -414,15 +402,12 @@ class ParsedPage(HTMLParser):
         ):
             if named.get(key) is not None:
                 into.append(str(named[key]))
-        # The parser decodes character references in a value, so an encoded marker
-        # (``&lt;script&gt;`` in a srcdoc) is matched as the browser would read it.
         self.values += (value for _, value in attrs if value is not None)
         self.sources += (
             f"{name}={value}"
             for name, value in attrs
             if value is not None and _is_source(tag, name, named)
         )
-        # The parser lowercases attribute names, so ONCLICK is caught as onclick.
         self.handlers += (
             f"{tag} {name}" for name, _ in attrs if name.startswith(_HANDLER_PREFIX)
         )
@@ -449,17 +434,26 @@ class ParsedPage(HTMLParser):
         """Keep a comment as markup: what it holds is no text a reader sees."""
         self.markup.append(f"<!--{data}-->")
 
+    def handle_pi(self, data: str) -> None:
+        """Keep a processing instruction as markup so embedded URLs are checked."""
+        self.markup.append(f"<?{data}>")
+
+    def unknown_decl(self, data: str) -> None:
+        """Keep an unknown declaration (such as CDATA) as markup."""
+        self.markup.append(f"<![{data}]>")
+
 
 def _read_pieces(parsed: ParsedPage) -> list[str]:
-    """Each piece of *parsed* that `FETCHING` is matched against, lowercased.
-
-    The markup whole; each decoded attribute value on its own, so no marker spans two;
-    and each style attribute and style element with its CSS escapes decoded, a style
-    element's content also with its character references decoded first, as a browser
-    does inside SVG or MathML.
-    """
+    """Each piece of *parsed* that `FETCHING` is matched against, lowercased."""
     css = chain(parsed.styles, parsed.sheets, map(html.unescape, parsed.sheets))
-    pieces = chain(["".join(parsed.markup)], parsed.values, map(css_unescaped, css))
+    # Browsers strip ASCII tab, CR, and LF when parsing URL schemes in attribute values.
+    stripped_values = (v.translate(_ASCII_TAB_OR_NEWLINE) for v in parsed.values)
+    pieces = chain(
+        ["".join(parsed.markup)],
+        parsed.values,
+        stripped_values,
+        map(css_unescaped, css),
+    )
     return [piece.lower() for piece in pieces]
 
 

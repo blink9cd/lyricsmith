@@ -12,6 +12,8 @@ mutate the tool's run folder configured by `ToolLayout`, which itself stays.
 
 from __future__ import annotations
 
+import os
+import stat
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -20,9 +22,9 @@ from pathlib import Path
 from ak_album import AcquireLock, album_lock
 from ak_delete import chosen_delete
 from ak_errors import AlbumKitError
+from ak_files import is_link_entry
 from ak_layout import ToolLayout
 from ak_run_folders import (
-    is_link_or_junction,
     manifest_present,
     refuse_linked_run_folder,
     run_order,
@@ -200,8 +202,12 @@ def _read_entry(
 ) -> Found:
     """Classify one run-id entry: its kind, and a readable run's state and displaced flag."""
     parent = entry.parent
-    # A junction reads as a folder, so test it like a link: never read or deleted as a run.
-    if is_link_or_junction(entry) or not entry.is_dir():
+    # A junction reads as a folder, so test it via a single lstat: never read or delete as a run.
+    try:
+        found = os.lstat(entry)
+    except (FileNotFoundError, NotADirectoryError):
+        return Found(entry.name, order, Kind.NOT_FOLDER, parent=parent)
+    if is_link_entry(found) or not stat.S_ISDIR(found.st_mode):
         return Found(entry.name, order, Kind.NOT_FOLDER, parent=parent)
     if leftover:
         return Found(entry.name, order, Kind.LEFTOVER, parent=parent)

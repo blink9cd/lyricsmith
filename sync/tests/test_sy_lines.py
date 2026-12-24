@@ -85,6 +85,15 @@ class LineStartsTest(sy_cases.IsolatedCase):
 
 
 class MeasureTest(sy_cases.IsolatedCase):
+    def test_a_lines_score_is_the_mean_of_its_letters(self) -> None:
+        # Line 1 has no letter, and the separator belongs to no line.
+        spans = (S(0, 1, 0.2), S(1, 2, 0.4), S(2, 3, 1.0), S(3, 4, 0.9))
+        scores = sl.line_scores((0, 0, NO_LINE, 2), spans)
+        self.assertEqual(list(scores), [0, 2])
+        self.assertAlmostEqual(scores[0], 0.3)
+        self.assertAlmostEqual(scores[2], 0.9)
+        self.assertEqual(sl.line_scores((), ()), {})
+
     def test_frames_needed_counts_a_blank_between_repeats(self) -> None:
         self.assertEqual(sl.frames_needed((5, 5, 6)), 4)
 

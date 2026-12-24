@@ -44,8 +44,10 @@ replacement characters would be embedded and then trusted. One holding more than
 `MAX_LYRICS_CHARS` characters raises `SidecarTooLargeError`, the same way: its byte
 count is checked first, reading no more than the most bytes text under the cap can
 take, so a huge file is never read whole; `read_bounded` is that read, and the backup
-copies a sidecar through it too. Every file read is decided before any rename or
-removal, so a refused track is left exactly as it was found.
+copies a sidecar through it too. A timed ``.lrc``'s lines are then counted, a line break
+each, once for each of their stamps (`parse_sidecar`), so a small one can pass the cap
+as well. Every file read is decided before any rename or removal, so a refused track is
+left exactly as it was found.
 
 Each file the run leaves in place, renamed or written, is hashed from the bytes in hand
 (read for the rename, written for the write), so undo can later tell the run's own
@@ -60,12 +62,13 @@ import dataclasses
 import hashlib
 import io
 import os
-from collections.abc import Mapping
 from pathlib import Path
-from types import MappingProxyType
 
 import lyrics_files
+from lyrics_machine_label import MACHINE_LABELS as MACHINE_LABELS
+from lyrics_machine_label import machine_label as machine_label
 from lyrics_model import (
+    ExpandedTooLargeError,
     LyricsError,
     Lyrics,
     PlainLyrics,
@@ -73,7 +76,6 @@ from lyrics_model import (
     SidecarRename,
     SidecarState,
     SidecarWrite,
-    Source,
     SyncedLine,
     SyncedLyrics,
     format_lrc,
@@ -81,6 +83,7 @@ from lyrics_model import (
 )
 from lyrics_records import MAX_LYRICS_CHARS
 from lyrics_slots import Slot, sidecar_entry, sidecar_paths
+from lyrics_word_notes import drop_stale_words
 
 #: Reads accept, and drop, a leading UTF-8 byte-order mark.
 _READ_ENCODING = "utf-8-sig"
@@ -125,6 +128,18 @@ def _decode(path: Path, data: bytes) -> str:
             f"{path.name} is too large: over {MAX_LYRICS_CHARS} characters"
         )
     return text
+
+
+def parse_sidecar(name: str, text: str) -> Lyrics:
+    """The lyrics *text*, read from the sidecar *name*, holds as a ``.lrc``.
+
+    Raise `SidecarTooLargeError`, naming *name*, when its stamps repeat its lines past
+    the lyrics cap: a sidecar over it by its lines is refused as one over it as text.
+    """
+    try:
+        return parse_lrc(text)
+    except ExpandedTooLargeError as error:
+        raise SidecarTooLargeError(f"{name} is {error}") from error
 
 
 def read_bounded(source: Path, name: str) -> bytes:
@@ -234,39 +249,6 @@ def _plan_from_blank_timed(
     return SidecarState(None, removed=(txt.name,))
 
 
-#: The header lines that label a ``.lrc`` as made by a machine, and the source each names.
-#: Every place that treats a machine-made file apart reads this table, so a new label
-#: needs only its row here.
-MACHINE_LABELS: Mapping[str, Source] = MappingProxyType(
-    {
-        "[by:machine transcript]": Source.MACHINE_TRANSCRIPT,
-        "[by:machine timed]": Source.MACHINE_TIMED,
-    }
-)
-
-
-# fuzz-target
-def machine_label(text: str) -> Source | None:
-    """The source a ``.lrc``'s header labels it with, else None.
-
-    The header is every line before the first one `parse_lrc` reads a stamp from. A
-    header line labels the file when, stripped at both ends, it is a key of
-    `MACHINE_LABELS`. The transcribe tool ends its header with its own stamp pattern,
-    so on hand-edited input the two tools can disagree; on every file transcribe
-    writes they agree, which a test pins against that tool's bundled sample. The sync
-    tool has no reader of its own: it takes its by-line from this function, through
-    `plan_sidecars`. A text with no stamped line has no header, so no label.
-    """
-    header: list[str] = []
-    for line in text.splitlines():
-        if isinstance(parse_lrc(line), SyncedLyrics):
-            return next(
-                (MACHINE_LABELS[h] for h in header if h in MACHINE_LABELS), None
-            )
-        header.append(line.strip())
-    return None
-
-
 def _plan_from_lrc(
     lrc: Path, lrc_source: Path, txt: Path, txt_source: Path | None
 ) -> SidecarState:
@@ -279,7 +261,7 @@ def _plan_from_lrc(
     """
     data = read_bounded(lrc_source, lrc.name)
     text = _decode(lrc, data)
-    lyrics = parse_lrc(text)
+    lyrics = parse_sidecar(lrc.name, text)
     if isinstance(lyrics, SyncedLyrics) and _unless_blank(lyrics) is None:
         return _plan_from_blank_timed(lrc, txt, txt_source)
     removed = (txt.name,) if _present(txt) else ()
@@ -332,16 +314,18 @@ def unreadable_txt(
 
     The plan reads the ``.lrc`` first, and the ``.txt`` only beside no ``.lrc`` or
     one of stamps alone. So once the ``.lrc`` is known to read, or there is none, a
-    plan that still fails failed at the ``.txt``. None when the plan reads, and when
-    the ``.lrc`` is what cannot be read. The error's message says why, naming the
-    file, and its type whether the file is not UTF-8 or too large. Reads, never writes.
+    plan that still fails failed at the ``.txt``. The ``.lrc`` is parsed as well as
+    read, since one over the cap only by its repeated lines fails there. None when the
+    plan reads, and when the ``.lrc`` is what cannot be read. The error's message says
+    why, naming the file, and its type whether the file is not UTF-8 or too large.
+    Reads, never writes.
     """
     root = _target(album)
     lrc, _txt = sidecar_paths(mp3)
     lrc_source = _source(lrc, root)
     try:
         if lrc_source is not None:
-            _read_text(lrc, lrc_source)
+            parse_sidecar(lrc.name, _read_text(lrc, lrc_source))
     except UNREADABLE:
         return None
     try:
@@ -370,11 +354,15 @@ def normalize_sidecars(mp3: Path, *, album: Path, apply: bool) -> SidecarState:
 
     With *apply* False nothing on disk changes, and the state returned is the one an
     applied run would return. A sidecar link leading out of *album* holds no lyrics.
+    With it True, a stale ``.ttml`` is removed too, which the state does not say.
     Raises `SidecarDecodeError` or `SidecarTooLargeError` before changing anything.
     """
     state = plan_sidecars(mp3, album)
     if apply:
-        _apply_plan(mp3.parent, state)
+        try:
+            _apply_plan(mp3.parent, state)
+        finally:  # A failure or a Ctrl-C can follow the .lrc's own change.
+            drop_stale_words(mp3)
     return state
 
 
@@ -428,11 +416,16 @@ def sidecar_keeps(lyrics: Lyrics) -> bool:
     (which the read removes), or opening with what reads as a time stamp, does not
     survive. A provider's answer was read from LRC, which leaves no line holding one
     of those, so it always does; a SYLT frame's entries may not, so a run asks before
-    writing a sidecar from them.
+    writing a sidecar from them. Such a line's own stamps can repeat it past the
+    lyrics cap, which is no less a line that does not survive.
     """
     if isinstance(lyrics, PlainLyrics):
         return True
-    return parse_lrc(format_lrc(_lrc_lines(lyrics))) == lrc_read_back(lyrics)
+    try:
+        read = parse_lrc(format_lrc(_lrc_lines(lyrics)))
+    except ExpandedTooLargeError:
+        return False
+    return read == lrc_read_back(lyrics)
 
 
 def _holds(target: Path, data: bytes) -> bool:
@@ -446,6 +439,19 @@ def _holds(target: Path, data: bytes) -> bool:
 
 
 def write_sidecar(mp3: Path, lyrics: Lyrics) -> SidecarWrite | None:
+    """Write *lyrics* as *mp3*'s sidecar; return what changed, None when nothing did.
+
+    The other kind's sidecar is removed, and so is a ``.ttml`` made from an earlier
+    ``.lrc``, which is not in the answer. Raise `ReadBackError` when the sidecar does
+    not read back as written. `_put_sidecar` has the details.
+    """
+    try:
+        return _put_sidecar(mp3, lyrics)
+    finally:  # A failure can follow the .lrc's own change.
+        drop_stale_words(mp3)
+
+
+def _put_sidecar(mp3: Path, lyrics: Lyrics) -> SidecarWrite | None:
     """Write *lyrics* beside *mp3* as their kind's sidecar, and remove the other kind.
 
     Synced lyrics go to ``.lrc`` as millisecond-stamped lines, each line's text

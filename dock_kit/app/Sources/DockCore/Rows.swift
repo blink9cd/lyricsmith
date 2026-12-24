@@ -47,7 +47,8 @@ public enum Rows {
     if let running = status.running {
       rows.append(
         RunRow(
-          id: running.jobID, section: .now, title: title(ofItem: running.item),
+          id: running.jobID, section: .now,
+          title: title(ofItem: running.item, action: running.action, in: status.actions),
           subtitle: Strip.line(of: running, in: status.actions), action: running.action,
           isNewestForItem: newest.contains(running.jobID), canStop: true, canRemove: false,
           needsCheck: false))
@@ -55,7 +56,8 @@ public enum Rows {
     for job in status.waiting {
       rows.append(
         RunRow(
-          id: job.jobID, section: .now, title: title(ofItem: job.item),
+          id: job.jobID, section: .now,
+          title: title(ofItem: job.item, action: job.action, in: status.actions),
           subtitle: named(waitingText, action: job.action, in: status.actions),
           action: job.action, isNewestForItem: newest.contains(job.jobID), canStop: false,
           canRemove: true, needsCheck: false))
@@ -63,7 +65,8 @@ public enum Rows {
     for record in status.history {
       rows.append(
         RunRow(
-          id: record.jobID, section: .done, title: title(ofItem: record.item),
+          id: record.jobID, section: .done,
+          title: title(ofItem: record.item, action: record.action, in: status.actions),
           subtitle: record.summary, action: record.action,
           isNewestForItem: newest.contains(record.jobID), canStop: false, canRemove: false,
           needsCheck: seen?.needsCheck(record) ?? false))
@@ -94,7 +97,7 @@ public enum Rows {
     jobs += status.history.filter { !cleared.contains($0.item) }.map { ($0.item, $0.jobID) }
     var seen: Set<String> = []
     var newest: Set<String> = []
-    for (item, jobID) in jobs where seen.insert(item).inserted {
+    for (item, jobID) in jobs where !item.isEmpty && seen.insert(item).inserted {
       newest.insert(jobID)
     }
     return newest
@@ -111,6 +114,13 @@ public enum Rows {
   /// An item's last path part, a trailing slash ignored; the root reads as itself.
   public static func title(ofItem item: String) -> String {
     (item as NSString).lastPathComponent
+  }
+
+  /// A job's display title: the item's name, or the action's label for a global job.
+  public static func title(
+    ofItem item: String, action: String, in actions: [ActionInfo]
+  ) -> String {
+    item.isEmpty ? RunDetails.label(ofAction: action, in: actions) : title(ofItem: item)
   }
 }
 
@@ -133,15 +143,11 @@ public enum Selection {
 
 /// The Dock icon's badge.
 public enum Badge {
-  /// The count of jobs waiting and running while there are any; else the count of
-  /// finished runs that need a check (``Seen/needsCheck(_:)``), the Done rows marked;
-  /// nil at zero or with no status.
+  /// The count of finished runs that need a check (``Seen/needsCheck(_:)``), the Done rows
+  /// marked; nil at zero or with no status. Never counts waiting or running jobs.
   public static func label(_ status: StatusDocument?, seen: Seen) -> String? {
     guard let status else { return nil }
-    var count = status.waiting.count + (status.running == nil ? 0 : 1)
-    if count == 0 {
-      count = status.history.count(where: seen.needsCheck)
-    }
+    let count = status.history.count(where: seen.needsCheck)
     return count == 0 ? nil : String(count)
   }
 }

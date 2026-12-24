@@ -144,3 +144,17 @@ private func onlyRow(after: String) throws -> TrackRow {
   #expect(TrackProgress.of(rows) == TrackProgress(done: 2, total: 3))
   #expect(TrackProgress.of([]) == TrackProgress(done: 0, total: 0))
 }
+
+// The pane's bar: the progress line's own count first, then the record's tracks. A record
+// whose tracks all read as reached while the run still goes on says nothing of how far.
+@Test func thePanesBarFollowsTheCountThenTheTracks() throws {
+  let rows = try richRows(fixture("record-running.json"), running: true)
+  let reached = try richRows(fixture("record-running.json"))
+  let counted = ["done": "1", "total": "4"]
+  let stage = ["done": "", "total": ""]
+  #expect(PaneProgress.of(reached, values: counted) == .share(0.25))
+  #expect(PaneProgress.of(rows, values: nil) == .share(2.0 / 3.0))
+  #expect(PaneProgress.of(reached, values: stage) == .working)
+  #expect(PaneProgress.of(reached, values: nil) == .working)
+  #expect(PaneProgress.of([], values: counted) == nil)
+}

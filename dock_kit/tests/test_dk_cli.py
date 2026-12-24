@@ -410,6 +410,7 @@ class HelpTest(CliCase):
                 "uninstall-quick-action",
                 "install-app",
                 "uninstall-app",
+                "build-portable",
             ),
         )
 

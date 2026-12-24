@@ -7,13 +7,14 @@ Dock. `dock/dock.py` installs two front doors to one queue: a Finder Quick Actio
 album folders or supported audio files and choosing the Quick Action, or dropping them on the Dock
 icon, queues each item and runs the album tool on each in turn, one at a time. The app's
 window shows the queue, the running item's progress, and the history, and offers Undo, Sync
-timing, and Accept on a finished run.
+timing, Word times, and Accept on a finished run.
 
 Everything but the manifest, the thin folder-or-track dispatcher in `dock.py`, and the icons
 is the dock kit's: the queue, the runs, the run history, the notifications, the app, and
 every option below. `dock.py` locates the kit, names `lyricsmith.dock.json`, and handles
-`--dispatch <run|undo|accept> --item <path>` so a dropped supported audio file routes to `--album <parent>
---track <file>` while a dropped folder routes to `--album <folder>`. The kit's own docs,
+`--dispatch <run|undo|accept|sync|words|doctor|setup-models|sweep|triage>` so a dropped supported audio
+file routes to `--album <parent> --track <file>`, each album in a dropped folder routes to
+`--album <folder>`, and global toolbar actions run without a dropped item. The kit's own docs,
 `dock_kit.md`, `dock_kit_manifest.md`, and `dock_kit_app.md` in the kit's folder, cover the
 queue, the history, the Quick Action, and the app in full.
 
@@ -42,15 +43,26 @@ the Quick Action's install bakes in the `PATH` of the shell that ran it, which i
 album tool finds `ffmpeg` for its silence check: install again after changing your
 `PATH`. Nothing else is carried, and the shell reads only `~/.zshenv`, so a Genius key
 exported as `GENIUS_ACCESS_TOKEN`, or a config folder moved with `XDG_CONFIG_HOME`, in a
-shell profile is not seen. Put the key in the config file instead, as `access_token`
-under `[genius]` in `~/.config/lyricsmith/config.toml` (*The config file* in
-`album/album.md`).
+shell profile is not seen. Configure both the Genius API access token and the MusicBrainz
+contact directly in the Dock app's Settings window (via the native Secret Entry Sheet),
+which saves them to `~/.config/lyricsmith/config.toml` with mode `0600` under `[genius]`
+and `[musicbrainz]` (*The config file* in `album/album.md`).
+
+**A dropped folder is split into albums.** An album is one job, disc folders and all. An
+artist folder queues each of its albums, and a library folder each album of each artist;
+an album holding no supported audio file is left out of them, and a drop that finds no
+album says so and queues nothing. Inside the **Music library folder** of the Settings
+window (`~/Music/Albums` until it is set) a folder's depth says which of the three it
+is, as **Sweep library** reads it. Elsewhere its contents do; `library_walk.md` in the
+shared library's folder has the rules and their limits. More than 50 albums asks before
+queuing any. A dropped audio file is still one job, for that track alone.
 
 A drop never runs `sync`, `sweep`, or `transcribe`, and never a mode but `run`. Album folders
 and `.mp3`, `.flac`, `.m4a`, `.ogg`, and `.opus` files are taken; any other dropped file is refused, with a notification naming it.
 On a finished run, **Undo** restores that run (for the whole album or the one dropped track),
-**Sync timing** runs `sync --path <item> --mode run --embed --progress-lines --record` when
-any track got untimed lyrics, and **Accept** (after confirmation) runs `album --mode accept
+**Sync timing** runs `sync --path <item> --mode run --extensions mp3,flac,m4a,ogg,opus --embed --progress-lines --record`
+when any track got untimed lyrics, **Word times** runs the same command with `--word-times`
+whether or not any did, and **Accept** (after confirmation) runs `album --mode accept
 --apply` on the album folder to archive its manifests and remove `.lyricsmith/` backups.
 
 ## The notification
@@ -93,35 +105,80 @@ folders; under **Done**, the history. A folder dropped on the icon or the window
 **Find lyrics**; one dropped while another runs waits without taking the window from the
 run in progress, and its pane reads `Starts after the run in progress.` Sync timing,
 run with `--record`, keeps its own per-track record (`sync/sync.md`, "The run's record"),
-so its pane lists each track timed, skipped, or failed, and why, as the run fills it and
-once it ends: the sync action's own `record` rule reads sync's
+as Word times does, so its pane lists each track timed, skipped, or failed, and why, as the
+run fills it and once it ends: each action's own `record` rule reads sync's
 `record: .lyricsmith/sync/<run id>/` line, and its own `tracks` rule reads the record,
-tones `timed` and `re-timed` as done, each skip and `not sung: left untimed` as quiet,
-and `low confidence: time by hand` and each failure as needing a look, with the lines
-under its row as the reason. A finished Find lyrics run that is still its folder's newest
-row offers the other three actions as buttons, on its row and on its notification:
+tones `timed`, `re-timed`, and `word times added` as done, each skip, `no word times`, and
+`not sung: left untimed` as quiet, and `low confidence: time by hand` and each failure as
+needing a look, with the lines under its row as the reason. A finished Find lyrics run that is still its folder's newest
+row offers the other four actions as buttons, on its row and on its notification:
 
 | Action | Runs | Its summary |
 | --- | --- | --- |
 | **Find lyrics** | `album --mode run --progress-lines`, as a drop does. | `<N> got lyrics, <M> need a look`, as the notification. |
-| **Undo** | `album --mode undo`, after asking first: it undoes the newest Find lyrics run on the folder. | `<N> tracks restored, <E> errors`, from undo's `undone … · already undone … · errors … · unchanged …` line: only the tracks undo put back count, not those it found as the backup left them. |
-| **Sync timing** | `sync --path <the folder> --mode run --embed --progress-lines --record`, in sync's own interpreter (*Install the app*); its `track <n> of <total>` lines draw the bar, by the same rule as Find lyrics. | `<N> tracks timed`, from sync's footer count line (`sync/sync.md`, "Output and progress"). |
+| **Undo** | `album --mode undo`, after asking first: it undoes the newest Find lyrics run on the folder, and word times that no longer match the lyrics are removed. | `<N> tracks restored, <E> errors`, from undo's `undone … · already undone … · errors … · unchanged …` line: only the tracks undo put back count, not those it found as the backup left them. |
+| **Sync timing** | `sync --path <the folder> --mode run --extensions mp3,flac,m4a,ogg,opus --embed --progress-lines --record`, in sync's own interpreter (*Install the app*); its `track <n> of <total>` lines draw the bar, by the same rule as Find lyrics. | `<N> tracks timed`, from sync's footer count line (`sync/sync.md`, "Output and progress"). |
+| **Word times** | Sync timing's command with `--word-times`, in the same interpreter and with the same bar: a `.ttml` holding a start and an end for every word, beside each `.lrc` it times and each one timed before, whoever timed it, unless sync finds a reason not to, such as low confidence, or line times that do not fit the singing (`sync/sync.md`, "Word times"). A `.lrc` timed before is not changed. | `<N> tracks timed, word times added to <M> timed before`, both from that count line. |
 | **Accept** | `album --mode accept --apply`, after asking first: it archives the album's manifests and removes `.lyricsmith/` backups. | `<N> runs accepted, <E> errors`, from accept's `removed … · at risk … · errors …` line. |
 
+The Dock app's toolbar also offers four global (`scope: "global"`) actions that run
+without dropping a file or folder:
+
+| Toolbar Action | Runs | Its summary |
+| --- | --- | --- |
+| **Doctor** | Preflight check of Python, core packages, `config.toml` secrets and permissions, `ffmpeg`, `whisper-cli`, pinned models, the music library folder, and optional `tag_refresh`. | `<O> ok, <W> warnings, <F> failures`. |
+| **Setup models** | `transcribe --mode fetch-models` followed by `sync --mode fetch-models`. | `<R> models ready, <F> failed`. |
+| **Sweep library** | `sweep --mode run` over the configured music library folder (after confirmation). | `<N> albums left`. |
+| **Triage low-confidence** | Scans the newest `.lyricsmith/` album manifests and sync records across the music library for low-confidence timings, flagged lyrics, and errors. | `<L> low confidence, <F> flagged, <E> errors across <A> albums`. |
+
+### Settings and secrets
+
+The Dock app's Settings window exposes two settings and two native secret entries:
+
+- **Music library folder** (`library_path`): optional folder passed as `--library` to
+  **Doctor**, **Sweep library**, and **Triage low-confidence** (defaults to
+  `~/Music/Albums` when left blank).
+- **Auto-refresh Music.app tags after writing lyrics** (`auto_tag_refresh`): optional
+  switch that passes `--auto-tag-refresh` to **Find lyrics**, **Undo**, **Sync timing**,
+  **Word times**, and **Sweep library**, automatically running an optional external
+  `tag_refresh` companion script (such as the one from `apple-music-toolbox`, or any custom
+  script accepting `--tracks-from <file>` with one absolute track path per line) when any
+  tracks changed. You can also enable it in `~/.config/lyricsmith/config.toml` under
+  `[tag_refresh]` with `auto = true` and an optional `script = "..."` path (or put
+  `tag_refresh` on `PATH`).
+- **Genius API access token** and **MusicBrainz contact**: entered through the Dock app's
+  native `SecureField` Secret Entry Sheet and saved atomically to
+  `~/.config/lyricsmith/config.toml` (`0700` folder, `0600` file, symlink-refusing).
+
 Undo and Accept are always offered; Sync timing only when the run's counts line reports at least one
-`unsynced` track. The pane's buttons stay in one fixed row, Show in Finder, Undo
-(`arrow.uturn.backward`), Sync timing (`metronome`), Accept (`checkmark.circle`), Stop, and Remove, and one that does not
-apply is grayed, saying why on hover (`dock_kit_app.md`, "The pane's buttons"); a grayed
+`unsynced` track. Word times needs no `unsynced` track: it is offered on a finished Find lyrics
+or Sync timing row, because an album already timed, where Sync timing is grayed, is the one
+it is for, and on its own finished rows, so a run stopped or partly failed while timing can
+be started again from its row. A track timed before is separated and aligned again for its words, so it takes
+about as long as timing it did; one whose `.ttml` is current is skipped, and one that got
+none is tried again on each press. A press stops after two hours, about 65 tracks: those done
+are kept, and the next press goes on.
+
+A Word times run that kept no record cannot be started again from its row, such as one stopped
+during setup or planning, one whose setup failed (a missing model, `ffmpeg`, or `whisper-cli`),
+one that found no track, or one that could not make its record. Its row's Word times button is
+grayed with `This run changed nothing to act on`, so drop the folder again.
+
+The pane's buttons stay in one fixed row, Show in Finder, Undo (`arrow.uturn.backward`), Sync
+timing (`metronome`), Word times (`textformat.size`), Accept (`checkmark.circle`), Stop, and
+Remove, and one that does not apply is grayed, saying why on hover (`dock_kit_app.md`, "The pane's buttons"); a grayed
 Sync timing after a run with no `unsynced` track says `No track got lyrics in this run`, and
-Undo, Sync timing, or Accept on a finished undo, sync, or accept row says `Only on a Find lyrics run`.
+Undo, Sync timing, or Accept on a finished undo, Sync timing, Word times, or Accept row says
+`Only on a Find lyrics run`, and Word times on a finished undo or Accept row says
+`Only on a Find lyrics, Sync timing, or Word times run`.
 
 Sync's count line names only the outcomes a run saw, such as
 `timed 1, skip: listed as not sung 2`, or reads `nothing to time`, so the pattern finds
 `timed <N>` anywhere in it and matches it without one too; the summary's `defaults` then
-reads the missing count as 0, and a run that timed no track reads `0 tracks timed`. A run
-that printed no count line at all still reads `finished (exit 0)`.
+reads the missing count as 0, and a run that timed no track reads `0 tracks timed`. Word
+times reads `word times added <N>` the same way. A run that printed no count line at all still reads `finished (exit 0)`.
 
-Stop, in the window, sends each of the four the Ctrl-C signal, so album finishes the
+Stop, in the window, sends each of the five the Ctrl-C signal, so album finishes the
 save in hand and records where it stopped, and sync prints its footer; each is given six
 minutes before it is killed.
 
@@ -186,13 +243,13 @@ python dock/dock.py --mode uninstall-quick-action
 
 ## Install the app
 
-The app's Sync timing runs `sync` in its own interpreter, the one whose environment holds
-sync's PyTorch stack (`sync/requirements-sync.txt`), which the project's main interpreter
+The app's Sync timing and Word times run `sync` in its own interpreter, the one whose
+environment holds sync's PyTorch stack (`sync/requirements-sync.txt`), which the project's main interpreter
 need not carry. `--python sync=<path>` is optional when installing: omit it to use the app
 for `album` runs without installing sync's PyTorch stack, or pass it to enable **Sync
-timing**. From this project's root folder in the repository's main checkout, with the
+timing** and **Word times**. From this project's root folder in the repository's main checkout, with the
 interpreter that holds the project's dependencies (and with the sync environment at, for
-example, `$HOME/.local/share/lyricsmith/venv-sync` if you want **Sync timing**):
+example, `$HOME/.local/share/lyricsmith/venv-sync` if you want those two):
 
 ```bash
 python dock/dock.py --mode install-app
@@ -220,7 +277,8 @@ python dock/dock.py --mode uninstall-app
 | `--mode` | required | `enqueue`, `drain`, `enqueue-and-drain`, `status`, `stop`, `remove`, `forget`, `install-quick-action`, `uninstall-quick-action`, `install-app`, or `uninstall-app`. |
 | `--items` | none | The folders or supported audio files to queue; taken by `enqueue` and `enqueue-and-drain` only. |
 | `--via-app` | off | `enqueue-and-drain` only: with the Dock app installed, open it on the first job queued, before the drain (what the Quick Action passes). |
-| `--action` | `run` | What those two queue the items for: `run`, `undo`, `sync`, or `accept`. |
+| `--action` | `run` | What those two queue the items for: `run`, `undo`, `sync`, `words`, `accept`, `doctor`, `setup-models`, `sweep`, or `triage`. |
+| `--yes` | off | Those two only: queue more than 50 albums from dropped folders without asking first. |
 | `--job` | none | The job `stop`, `remove`, and `forget` act on. |
 | `--rows` | `5` | How many history rows `--mode status` shows. |
 | `--format` | `text` | `--mode status`'s output: `text`, or `json` for the app. |

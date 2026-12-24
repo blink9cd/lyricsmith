@@ -11,7 +11,8 @@ earlier on ``PATH`` is never run.
 
 Inkscape is found by inkscape_locate, the lookup render_svg uses too (its ``INKSCAPE``
 override, then ``PATH``, then the standard app bundle), so one override steers every tool
-that renders an SVG.
+that renders an SVG. `inkscape_locate` is imported lazily inside `inkscape()`, so importing
+`app_icon` or copying a prebuilt `AppIcon.icns` does not require it.
 Each step runs through the caller's run seam, bounded by `STEP_TIMEOUT_S`, and its output
 file is confirmed before the next step starts: a step that exits nonzero, cannot run,
 times out, or writes nothing is `BuildFailed` naming the tool. The work folder is a
@@ -25,17 +26,21 @@ arranges.
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
-import inkscape_locate
+import atomic_write
 from app_bundle import BuildFailed, last_line
 from app_host import SYSTEM_TOOLS
 from swgate_model import RunFn
+
+#: Upper bound on a prebuilt `.icns` file read into memory (32 MiB).
+_MAX_ICNS_BYTES: Final = 32 * 1024 * 1024
+#: Magic header at the start of every Apple `.icns` file.
+_ICNS_MAGIC: Final = b"icns"
 
 #: The icon's file name in the bundle's Resources folder, and the Info.plist value naming it.
 ICNS_NAME: Final = "AppIcon.icns"
@@ -71,6 +76,8 @@ _SMALL_MASTER: Final = "small.png"
 
 def inkscape() -> str:
     """The Inkscape command, found as every tool here that renders an SVG finds it."""
+    import inkscape_locate
+
     return inkscape_locate.discover_inkscape(None)
 
 
@@ -138,19 +145,16 @@ def build_icns(
     icns = out_dir / ICNS_NAME
     prebuilt = svg.with_name(ICNS_NAME)
     if use_prebuilt:
-        if prebuilt.is_symlink():
-            raise BuildFailed(f"copy {ICNS_NAME} failed: {prebuilt} is a symlink")
-        if prebuilt.is_file():
-            try:
-                if prebuilt.resolve() != icns.resolve():
-                    icns.unlink(missing_ok=True)
-                    shutil.copyfile(prebuilt, icns)
-            except OSError as error:
-                raise BuildFailed(f"copy {ICNS_NAME} failed: {error}") from error
-            return icns
+        copied = _copy_prebuilt_icns(prebuilt, icns)
+        if copied is not None:
+            return copied
     # Removed first, so an icon an earlier build left cannot pass for this one's.
-    icns.unlink(missing_ok=True)
-    with tempfile.TemporaryDirectory(dir=out_dir) as work:
+    try:
+        icns.unlink(missing_ok=True)
+        work_ctx = tempfile.TemporaryDirectory(dir=out_dir)
+    except OSError as error:  # pragma: no cover - unwritable out_dir during setup
+        raise BuildFailed(f"prepare {ICNS_NAME} failed: {error}") from error
+    with work_ctx as work:
         master = Path(work) / _MASTER
         _render(run, svg, master)
         small = master
@@ -174,4 +178,24 @@ def build_icns(
             _step(run, resize, resized)
         pack = [SYSTEM_TOOLS["iconutil"], "-c", "icns", str(iconset), "-o", str(icns)]
         _step(run, pack, icns)
+    return icns
+
+
+def _copy_prebuilt_icns(prebuilt: Path, icns: Path) -> Path | None:
+    """Copy `prebuilt` to `icns` via nofollow read + magic check, or None if absent."""
+    try:
+        raw = atomic_write.read_bytes_nofollow(prebuilt, max_bytes=_MAX_ICNS_BYTES).data
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise BuildFailed(f"copy {ICNS_NAME} failed: {error}") from error
+    if not raw.startswith(_ICNS_MAGIC):
+        raise BuildFailed(
+            f"copy {ICNS_NAME} failed: {prebuilt} does not start with an icns header"
+        )
+    try:
+        if prebuilt.resolve() != icns.resolve():
+            atomic_write.replace_bytes(icns, raw)
+    except OSError as error:
+        raise BuildFailed(f"copy {ICNS_NAME} failed: {error}") from error
     return icns

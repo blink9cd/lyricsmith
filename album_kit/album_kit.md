@@ -15,7 +15,7 @@ and resolves the sibling utilities (`run_lock`, `library_walk`, `stdio_utf8`) vi
 upward search that works identically when libraries sit under `utilities/<name>/` or flattened
 at `<root>/<name>/`.
 
-`album_kit` re-exports `ToolLayout` and all 20 `ak_*` modules in `__all__`.
+`album_kit` re-exports `ToolLayout` and all `ak_*` modules in `__all__`.
 
 `ToolLayout` (`src/ak_layout.py`) binds the tool-specific parameters shared across the
 kit:
@@ -33,17 +33,18 @@ kit:
 Every configured segment is validated on construction: empty strings, `.`, `..`, and path
 separators are rejected with `ValueError`.
 
-`lock_folder_name` lets two layouts take one album lock: two cooperating tools can keep
-separate run folders (and separate run histories) while naming one shared folder as the
-lock folder, so their runs never overlap on an album. `lock_folder` is the
-folder holding the lock and `shares_lock` is true when it differs from the run folder. A
-sharing layout's `drop_lock_folder` removes only its own empty run folder and never
-touches the shared lock folder, and `refuse_linked_run_folder` checks the run folder, the
-lock folder, and the lock for links. The owning layout names the sharers' run folders in
-`lock_sharers`: its `drop_lock_folder` (the path taken where a held folder cannot be
-renamed) keeps the lock and its folder, quietly, while any of them exists. Accept
-releases the lock before that step, so a sharer's run may already hold it; unlinking a
-held lock would let a third run lock a new file beside it.
+`lock_folder_name` lets two layouts take one album lock: for example, a tool's metadata
+half and artwork half can keep separate run folders (and so separate run histories) while
+both naming the primary half's folder as the lock folder, so their runs never overlap on
+an album. `lock_folder` is the folder holding the lock and `shares_lock` is true when it
+differs from the run folder. A sharing layout's `drop_lock_folder` removes only its own
+empty run folder and never touches the shared lock folder, and `refuse_linked_run_folder`
+checks the run folder, the lock folder, and the lock for links. The owning layout names
+the sharers' run folders in `lock_sharers`: its `drop_lock_folder` (the path taken where
+a held folder cannot be renamed) keeps the lock and its folder quietly on POSIX (and on
+Windows while any sharer's run folder exists). Accept releases the lock before that step,
+so a sharer's run may already hold it; unlinking a held lock would let a third run lock
+a new file beside it.
 
 ## Layer 1 primitives
 
@@ -56,8 +57,11 @@ The lower layer provides small, composable modules with no tool-specific policy:
 - `ak_files`: Regular-file reads without following links (`read_regular`), link/junction
   classification (`is_link_entry`), folder syncing (`sync_folder`), atomic file
   replacement (`replace_atomically`), and `RECORD_ERRORS`.
-- `ak_delete`: Safe recursive folder deletion (`chosen_delete`, `same_folder`) resilient
-  to read-only files and platform differences.
+- `ak_delete`: Safe recursive folder deletion (`chosen_delete`, `same_folder`) that
+  never follows symlinks or Windows junctions and stops on an `OSError` (such as a busy
+  or read-only entry), leaving remaining entries untouched. Where
+  `shutil.rmtree.avoids_symlink_attacks` is false (such as Windows), `delete_tree`
+  re-verifies each folder's `os.lstat` identity around each path-based step.
 - `ak_state`: Private user state directory resolution (`state_root`, `make_state_folder`,
   `write_state_file`) using mode `0o700`.
 - `ak_run_folders`: UTC run-id formatting and regex derivation (`RUN_ID_FORMAT`,
@@ -77,12 +81,17 @@ The lower layer provides small, composable modules with no tool-specific policy:
 - `ak_sweep_base`: Sweep-level helpers including `finished_despite_ctrl_c` and sweep
   locking.
 - `ak_sweep_child`: Bounded child-process runner (`ChildRunner`, `ChildResult`) and
-  post-run `new_run_ids` detection.
+  post-run `new_run_ids` detection. Each child runs in the caller's process group and
+  terminal (with stdout redirected to stderr and stdin closed), so terminal Ctrl-C
+  reaches the child and any grandchildren in that process group; on timeout only the
+  direct child is signaled and then killed, so callers spawning grandchildren must manage
+  their own cleanup. Callers building `argv` with untrusted paths are responsible for
+  option termination (`--`).
 - `ak_sweep_ledger`: Incremental sweep ledger persistence and resume support.
 
 ## Layer 2 lifecycle engines
 
-The upper layer builds five generic workflows parameterized by `ToolLayout` and typed
+The upper layer builds generic workflows parameterized by `ToolLayout` and typed
 caller hooks:
 
 - `ak_recorder` (`RunRecorder`): Rewrites the run manifest after each track with

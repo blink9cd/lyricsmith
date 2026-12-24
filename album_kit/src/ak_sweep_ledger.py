@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import math
+import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Final, TypeVar
@@ -49,7 +51,7 @@ class LedgerLineError(ValueError):
 
 def ledger_path(library: Path, layout: ToolLayout, environ: Mapping[str, str]) -> Path:
     """Return the ledger file of *library* for *layout* under *environ*'s state directory."""
-    digest = hashlib.sha256(str(library.resolve()).encode(_ENCODING)).hexdigest()
+    digest = hashlib.sha256(os.fsencode(os.path.realpath(library))).hexdigest()
     return (
         state_root(environ)
         / layout.tool_name
@@ -89,27 +91,41 @@ def ledger_bytes(path: Path) -> bytes:
     return data
 
 
+def _encode_line(line: str) -> bytes:
+    """Encode a single JSONL *line* with trailing LF; reject embedded newlines."""
+    if "\n" in line:
+        raise ValueError("ledger line must not contain a newline")
+    return line.encode(_ENCODING) + b"\n"
+
+
+def _write_appended(path: Path, existing: bytes, encoded: bytes) -> None:
+    """Write *existing* followed by *encoded* to *path*, adding a separating LF if needed."""
+    if existing and not existing.endswith(b"\n"):
+        existing += b"\n"
+    write_state_file(path, existing + encoded)
+
+
 def append_line(path: Path, line: str) -> None:
     """Append *line* to the ledger at *path*, rewriting the file atomically.
 
     Missing parent folders are created, and every existing byte is kept as it was.
+    Raises `ValueError` if *line* contains a newline.
     """
-    existing = ledger_bytes(path)
-    if existing and not existing.endswith(b"\n"):
-        existing += b"\n"
-    write_state_file(path, existing + line.encode(_ENCODING) + b"\n")
+    encoded = _encode_line(line)
+    _write_appended(path, ledger_bytes(path), encoded)
 
 
 def append_line_unless_last(path: Path, line: str) -> None:
     """Append *line* to the ledger at *path* unless it is already the file's last line.
 
     Makes a retried append after Ctrl-C idempotent whether or not the first attempt's
-    atomic replace had already landed.
+    atomic replace had already landed. Raises `ValueError` if *line* contains a newline.
     """
-    encoded = line.encode(_ENCODING) + b"\n"
-    if ledger_bytes(path).endswith(encoded):
+    encoded = _encode_line(line)
+    existing = ledger_bytes(path)
+    if existing == encoded or existing.endswith(b"\n" + encoded):
         return
-    append_line(path, line)
+    _write_appended(path, existing, encoded)
 
 
 def _decode(raw: bytes) -> str:
@@ -146,6 +162,8 @@ def field(document: Mapping[str, object], name: str, kind: type[_T]) -> _T:
     value = document.get(name)
     if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
         raise LedgerLineError(f"{name} is not {kind.__name__}")
+    if kind is float and isinstance(value, float) and not math.isfinite(value):
+        raise LedgerLineError(f"{name} is not a finite float")
     return value
 
 

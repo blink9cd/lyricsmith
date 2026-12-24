@@ -7,15 +7,15 @@ Dock app's window reads) comes from one JSON file the tool ships, read here into
 never a partial manifest.
 
 The actions, their commands and their placeholders are `dk_actions`'; the `app`, `record`
-and `tracks` sections are `dk_view_spec`'s; the shared validators, `ManifestError` and
-`SummarySpec` are `dk_manifest_fields`', re-exported here. `Manifest.command`,
+and `tracks` sections are `dk_view_spec`'s; `media` is `dk_media_callouts`'; the shared
+validators, `ManifestError` and `SummarySpec` are `dk_manifest_fields`', the last two
+re-exported here. `Manifest.command`,
 `timeout_seconds`, `summary` and `undo` read the `run` and `undo` actions, so a legacy
 caller keeps working whichever shape the manifest has. The optional `settings` and
 `collapsed_groups` are `dk_settings_spec`'s; a manifest that declares settings must hold
 `{settings}` in its `run` command, and one that declares none may hold it nowhere. A
 `record` (the top-level one or an action's own) whose `under_setting` names a key must name
-a declared, required `folder` setting. `accepts.expand`, when true, makes a dropped folder a
-container (`dk_expand`).
+a declared, required `folder` setting. `accepts` is `dk_accepts`'s.
 
 Entry point assumptions: imported with this folder on ``sys.path``; reads no environment,
 and touches the file system only to read the manifest, to check that each icon file it
@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from dk_accepts import Accepts, check_library_setting, parse_accepts
 from dk_actions import (
     ITEM_PLACEHOLDER,
     PYTHON_PLACEHOLDER,
@@ -47,7 +48,6 @@ from dk_actions import (
 from dk_argv import action_argv
 from dk_manifest_fields import (
     COUNT_WORD_SEPARATOR,
-    NAME_FORBIDDEN,
     ManifestError,
     SummarySpec,
     check_keys,
@@ -55,8 +55,9 @@ from dk_manifest_fields import (
     is_one_path_part,
     json_object,
     nonempty_string,
-    string_list,
 )
+from dk_media_callouts import MediaSpec, parse_media
+from dk_secrets_spec import SecretSpec, parse_secrets
 from dk_settings_spec import (
     SETTINGS_PLACEHOLDER,
     SettingSpec,
@@ -109,26 +110,15 @@ _OPTIONAL_KEYS: Final = frozenset(
         "app",
         "record",
         "tracks",
+        "media",
         "settings",
         "collapsed_groups",
+        "secrets",
     }
 )
-_ACCEPTS_KEYS: Final = frozenset({"folders", "extensions"})
-#: `expand`: a dropped folder queues each matching file directly inside it (`dk_expand`).
-_ACCEPTS_OPTIONAL: Final = frozenset({"expand"})
 #: A name the app's bundle id and URL scheme can carry, required when `app` is present:
 #: it starts with a letter because a URL scheme must (RFC 3986).
 _APP_NAME: Final = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
-
-
-@dataclass(frozen=True)
-class Accepts:
-    """What a manifest's tool takes as one item."""
-
-    folders: bool
-    extensions: tuple[str, ...]
-    #: Whether a dropped folder is a container, queued as its matching files.
-    expand: bool = False
 
 
 @dataclass(frozen=True)
@@ -147,6 +137,10 @@ class Manifest:
     settings: tuple[SettingSpec, ...] = ()
     #: The settings groups the Settings window opens collapsed.
     collapsed_groups: tuple[str, ...] = ()
+    #: The tool's declared secrets, in declaration order; none for most tools.
+    secrets: tuple[SecretSpec, ...] = ()
+    #: Where a run record names its before and after images; an action's own wins.
+    media: MediaSpec | None = None
 
     @property
     def command(self) -> tuple[str, ...]:
@@ -224,12 +218,16 @@ def parse_manifest(document: object, tool_dir: Path) -> Manifest:
     record, tracks = fields.get("record"), fields.get("tracks")
     actions = parse_actions(fields)
     settings, collapsed = _settings(fields, actions)
+    declared_secrets = fields.get("secrets")
+    secrets = () if declared_secrets is None else parse_secrets(declared_secrets)
     top_record = None if record is None else parse_record(record)
     _check_under_settings(top_record, actions, settings)
+    accepts = parse_accepts(fields["accepts"])
+    check_library_setting(accepts, settings)
     return Manifest(
         name=name,
         action_title=nonempty_string(fields["action_title"], "action_title"),
-        accepts=_accepts(fields["accepts"]),
+        accepts=accepts,
         tool_dir=absolute_dir,
         actions=actions,
         app=None if app is None else parse_app(app, absolute_dir),
@@ -237,6 +235,8 @@ def parse_manifest(document: object, tool_dir: Path) -> Manifest:
         tracks=None if tracks is None else parse_tracks(tracks),
         settings=settings,
         collapsed_groups=collapsed,
+        secrets=secrets,
+        media=parse_media(fields.get("media"), "media"),
     )
 
 
@@ -307,56 +307,6 @@ def _name(value: object) -> str:
     if not is_one_path_part(name):
         raise ManifestError(f"name must be one path part: {name!r}")
     return name
-
-
-def _accepts(value: object) -> Accepts:
-    """*value* as an Accepts that takes at least one kind of item."""
-    fields = json_object(value, "accepts")
-    check_keys(fields, _ACCEPTS_KEYS, _ACCEPTS_OPTIONAL, "accepts")
-    folders = fields["folders"]
-    if not isinstance(folders, bool):
-        raise ManifestError("accepts.folders must be true or false")
-    extensions = string_list(fields["extensions"], "accepts.extensions")
-    for extension in extensions:
-        _check_extension(extension)
-    if not folders and not extensions:
-        raise ManifestError("accepts nothing: no folders and no extensions")
-    return Accepts(
-        folders, extensions, _expand(fields.get("expand"), folders, extensions)
-    )
-
-
-def _expand(value: object, folders: bool, extensions: tuple[str, ...]) -> bool:
-    """*value* as `accepts.expand`: left out or null is false; true needs both kinds."""
-    if value is None:
-        return False
-    if not isinstance(value, bool):
-        raise ManifestError("accepts.expand must be true or false")
-    if value and not folders:
-        # The folder is only a container, so it must be something a drop may hold.
-        raise ManifestError("accepts.expand needs folders: true")
-    if value and not extensions:
-        raise ManifestError("accepts.expand needs extensions")
-    return value
-
-
-def _check_extension(extension: str) -> None:
-    """Refuse an extension that is not lowercase, dotted, and free of path marks.
-
-    Something must follow the last dot, and no part of it may be whitespace: `..`, `.a.`
-    and `. ` would match names no one meant.
-    """
-    if (
-        not extension.startswith(".")
-        or not extension.rsplit(".", 1)[-1]
-        or any(char.isspace() for char in extension)
-        or extension != extension.lower()
-        or any(mark in extension for mark in NAME_FORBIDDEN)
-    ):
-        raise ManifestError(
-            "extension must be lowercase, start with a dot, end in a character that is"
-            f" not a dot, and hold no whitespace: {extension!r}"
-        )
 
 
 def item_argv(

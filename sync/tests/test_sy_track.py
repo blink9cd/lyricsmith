@@ -238,6 +238,7 @@ class TrackTest(sy_cases.IsolatedCase):
         result = self.time(fake_child(reply_for(spaced)), lines=spaced)
         self.assertEqual((result.outcome, result.unaligned), (Outcome.TIMED, 0))
         with_blanks = parse_lrc(self.lrc.read_text(encoding="utf-8"))
+        self.lrc.unlink()
         self.time(fake_child(reply_for(LINES)))
         without = parse_lrc(self.lrc.read_text(encoding="utf-8"))
         assert isinstance(with_blanks, SyncedLyrics)  # a timed .lrc reads as synced

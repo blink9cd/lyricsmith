@@ -1,4 +1,4 @@
-# run_lock.py
+# run_lock
 
 An exclusive lock on a file, held for a process's lifetime and released by the kernel when the
 process dies, **SIGKILL included**, plus a probe that asks whether it is held without taking it.
@@ -33,11 +33,12 @@ both `acquire` and `is_held`:
   Only the path's last component is guarded; a symlinked parent directory that already exists
   is still followed.
 - **An existing lock file must be this user's own.** After the open, the descriptor is
-  `fstat`ed, and a file that is not a regular file, is owned by another user, or has more than
-  one link raises `OSError` (`EPERM`, the message naming which) with the descriptor closed.
-  Without it, another user could plant the file, or a hard link to one they can open, and hold
-  the lock on it forever, so `acquire` would return `None` for good. `is_held` refuses the same
-  files, so a probe never reports such a stranger's lock as a run.
+  `fstat`ed, and a file that is not a regular file, is owned by another user, has more than
+  one link, or carries group/other permission bits raises `OSError` (`EPERM`, the message
+  naming which) with the descriptor closed. Without it, another user could plant the file,
+  or a hard link to one they can open, or open a group/world-readable file `O_RDONLY`, and
+  hold the lock on it forever, so `acquire` would return `None` for good. `is_held` refuses
+  the same files, so a probe never reports such a stranger's lock as a run.
 - **What `acquire` creates is private.** The lock file is created `0o600`, and each missing
   parent directory `0o700`, one at a time (both less the umask). A parent that already exists
   keeps its mode: it is never chmodded, so a shared directory is not narrowed under its other

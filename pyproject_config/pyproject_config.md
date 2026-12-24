@@ -99,7 +99,7 @@ name, so that boundary is the contract, not an apology for it.
 
 | Name | Purpose |
 | --- | --- |
-| `read_path_lists(start, *, table, keys, is_file, read_text)` | Every requested key from `[tool.<table>]` in the nearest pyproject above `start`, resolved. Absent keys come back as `[]`, so a caller can index the result directly |
+| `read_path_lists(start, *, table, keys, is_file, read_text, stop=None, allow_outside_base=False)` | Every requested key from `[tool.<table>]` in the nearest pyproject above `start`, resolved. Absent keys come back as `[]`, so a caller can index the result directly. Absolute entries are rejected, and entries escaping the pyproject directory are rejected unless `allow_outside_base=True` |
 | `read_tool_table(start, *, table, is_file, read_text)` | The same walk, raw: `(pyproject, table)` for the nearest pyproject above `start`, or `None` when there is none. For a consumer whose keys are not path lists |
 | `nearest(start, *, is_file)` | Which `pyproject.toml` answers for `start`, without reading it: the walk with the parse taken off, so a consumer can tell one source from another by identity |
 | `chain(start, *, stop, is_file)` | Every `pyproject.toml` from `start` up to and including `stop`, nearest first, for config that **accumulates** down a tree rather than being answered by one file. A `start` outside `stop` yields `()`: the bound keeps anything above the checkout from changing a verdict, and what to do about a subject reached from outside it is the caller's policy |
@@ -134,16 +134,17 @@ only the first arrives as the parser's own decode error:
 | a target path that cannot be resolved (a NUL in `start`, or in `chain`'s `stop`) | `ValueError` from `Path.resolve` | `ConfigError` from `nearest`, `chain`, and both readers: nothing can say which file would have answered |
 | an entry or a target the filesystem refuses to resolve (a relative target under a vanished working directory, say) | `OSError` from `Path.resolve` | `ConfigError` as in the two rows above, whose message names only the error's type (`FileNotFoundError`), because the error's own text carries the absolute path |
 | an entry or a target inside a symlink loop, on Python before 3.13 | `RuntimeError` from `Path.resolve` | the same: `ConfigError` naming only the error's type |
+| an absolute path-list entry, or a relative entry that escapes the pyproject directory (unless `allow_outside_base=True`) | none: the validator refuses it | `ConfigError` naming the table, the key, the file, and the entry's position counted from 1, never the entry's value |
 
 Two things stay **outside** it, both on purpose:
 
 - **A wrong-shaped table on the way down is absence, not an error.** A `tool` key that
   is not a table, or a `[tool]` entry under the consumer's name that is not one, reads
   as "this pyproject does not configure the tool" and yields an empty table.
-- **`is_under` resolves the path it is handed and converts nothing.** It is a predicate
-  over paths a walk already produced, so whatever `Path.resolve` raises leaves it
-  unchanged. That includes one a real tree can produce: the `RuntimeError` a symlink
-  loop raises on Python before 3.13.
+- **`is_under` returns `False` when `path` cannot be resolved.** It is a predicate over
+  paths a walk already produced, so `(OSError, RuntimeError, ValueError)` from
+  `Path.resolve` (including a symlink loop on Python before 3.13) yields `False` rather
+  than crashing the caller or silently excluding the path.
 
 The suite states the contract as a property as well as by example: `read_tool_table`
 and `read_path_lists` carry `# fuzz-target` markers, and each has a property that accepts

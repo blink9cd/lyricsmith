@@ -22,12 +22,17 @@ OURS = sy_lrc.lrc_text(Label("0", "0", "0"), ("A gull on the railing",), (1.0,))
 
 class PlanTest(sy_cases.IsolatedCase):
     def plan(
-        self, *, overwrite: bool = False, lrc: str | None = None, txt: str | None = None
+        self,
+        *,
+        overwrite: bool = False,
+        word_times: bool = False,
+        lrc: str | None = None,
+        txt: str | None = None,
     ) -> sy_plan.Planned:
         """The plan for one invented track holding the *lrc* and *txt* sidecars given."""
         track = fixtures.TrackSpec("01 A.mp3", seconds=1.0, lrc=lrc, txt=txt)
         (audio,) = fixtures.build_album(self.tmp, (track,))
-        return sy_plan.plan_track(audio, overwrite=overwrite)
+        return sy_plan.plan_track(audio, overwrite=overwrite, word_times=word_times)
 
     def test_a_txt_alone_is_timed_with_its_lines(self) -> None:
         planned = self.plan(txt="\nla la\n\nlo lo\n\n")
@@ -63,6 +68,17 @@ class PlanTest(sy_cases.IsolatedCase):
     def test_someone_elses_lrc_is_never_re_timed(self) -> None:
         edited = OURS.replace("machine timed", "me")
         self.assertIs(self.plan(lrc=edited, overwrite=True).action, Action.SKIP_TIMED)
+
+    def test_a_fill_says_whether_this_tool_timed_the_lines(self) -> None:
+        for lrc, ours in ((OURS, True), (OURS.replace("machine timed", "me"), False)):
+            with self.subTest(ours=ours):
+                planned = self.plan(lrc=lrc, word_times=True)
+                assert planned.timed is not None
+                expected = (Action.FILL, (1000,), ours)
+                timed = planned.timed
+                self.assertEqual(
+                    (planned.action, timed.stamps_ms, timed.ours), expected
+                )
 
     def test_an_untimed_lrc_is_left_for_album(self) -> None:
         self.assertIs(self.plan(lrc="just words\n").action, Action.SKIP_UNTIMED_LRC)

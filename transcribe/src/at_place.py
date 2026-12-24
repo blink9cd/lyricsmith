@@ -8,15 +8,51 @@ ours .lrc that --overwrite can repair, never a .txt alone, which nothing may rep
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import tempfile
 from pathlib import Path
 
-from at_types import ENGINE_STEM, TEMP_PREFIX, TXT_SUFFIX, Planned
+import at_located  # noqa: F401 - puts the shared libraries on sys.path
+import album_kit  # noqa: F401 - puts album_kit/src on sys.path for bare imports
+from ak_album import deferred_interrupt
+from lyricsmith_word_times import drop_noted
+from at_types import (
+    ENGINE_STEM,
+    TEMP_PREFIX,
+    TXT_SUFFIX,
+    FileResult,
+    Outcome,
+    Planned,
+)
 
 #: The labeled .lrc is staged under this name before its rename.
 STAGED_LRC = "labeled.lrc"
+#: Holds a Ctrl-C from a file's first rename until whoever made it closes it.
+Held = contextlib.ExitStack[bool | None]
+
+
+class TxtNotPlacedError(OSError):
+    """The .txt rename failed after the .lrc landed.
+
+    *notes* are the lines the file's row says of the .ttml, as `place_pair` returns
+    them: what became of it is done, whatever the .txt did.
+    """
+
+    def __init__(self, error: OSError, notes: tuple[str, ...]) -> None:
+        """Say what *error* says, and carry *notes*."""
+        super().__init__(str(error))
+        self.notes = notes
+
+
+def write_failed(
+    planned: Planned, error: OSError, notes: tuple[str, ...] = ()
+) -> FileResult:
+    """A file whose output could not be written; its row says why, then *notes*."""
+    return FileResult(
+        planned.audio, Outcome.FAILED, (f"could not write the output: {error}", *notes)
+    )
 
 
 def missing_folders(dest_dir: Path) -> tuple[Path, ...]:
@@ -54,12 +90,28 @@ def make_workdir(dest_dir: Path) -> Path:
     return Path(tempfile.mkdtemp(prefix=TEMP_PREFIX, dir=dest_dir))
 
 
-def place_pair(workdir: Path, lrc_text: str, planned: Planned) -> None:
-    """Stage the labeled .lrc, then rename the .lrc and then the .txt into place."""
+def place_pair(
+    workdir: Path, lrc_text: str, planned: Planned, held: Held
+) -> tuple[str, ...]:
+    """Stage the labeled .lrc, then rename the .lrc and then the .txt into place.
+
+    A ``.ttml`` of ours holding the word times of an earlier .lrc is removed; return
+    the lines the file's row says of it, or raise them in a `TxtNotPlacedError` when
+    the .txt cannot follow. From the first rename a Ctrl-C waits for *held* to close,
+    so none can part a removal from the row that says it.
+    """
     staged = workdir / STAGED_LRC
     staged.write_text(lrc_text, encoding="utf-8", newline="\n")
+    held.enter_context(deferred_interrupt())
     os.replace(staged, planned.lrc)
-    os.replace(workdir / f"{ENGINE_STEM}{TXT_SUFFIX}", planned.txt)
+    # Before the .txt, whose rename may fail: the new .lrc is in place either way, and
+    # a player would show the old words over it.
+    notes = drop_noted(planned.lrc)
+    try:
+        os.replace(workdir / f"{ENGINE_STEM}{TXT_SUFFIX}", planned.txt)
+    except OSError as error:
+        raise TxtNotPlacedError(error, notes) from error
+    return notes
 
 
 def remove_workdir(workdir: Path) -> None:

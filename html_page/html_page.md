@@ -82,7 +82,7 @@ page = html_page.page(
 | `page(...)` | The whole document, keyword-only: `title`, `header`, `main`, `read_only`, `footer`, `extra_css`, and `generator`, which names the tool in a `generator` meta element when given and adds nothing when left out. |
 | `CSS` | The shared style; a tool adds its own rules after it through `extra_css`. |
 | `NOT_RUN` | The summary's word for a check that did not run. |
-| `ParsedPage(page)` | A strict parse of *page*: `ValueError` on an element closed out of order; `stack` (left open), `ids`, `links`, `sources` (each URL-bearing attribute as `name=value`), `handlers`, `styles`, `repeated` (each attribute given twice on one element, as its tag and name), `sheets` (each `style` element's content), `values` (each attribute's value, character references decoded), `markup` and `text`, in page order. Of an attribute given twice, the first value is the one recorded, as a browser keeps it. |
+| `ParsedPage(page)` | A strict parse of *page*: `ValueError` on an element closed out of order; `stack` (left open), `ids`, `links`, `sources` (each URL-bearing attribute as `name=value`), `handlers`, `styles`, `repeated` (each attribute given twice on one element, as its tag and name), `sheets` (each `style` element's content), `values` (each attribute's value, character references decoded), `markup` and `text`, in page order. For `id`, `href`, `style`, and `http-equiv` refresh checks, the first value of a repeated attribute is used (as a browser keeps it), while `values`, `sources`, and `handlers` inspect every occurrence. |
 | `page_problems(page)` | Each way *page* fails the check below, as a line of text; empty for a sound page. |
 | `css_unescaped(text)` | CSS *text* with each escape decoded, as a browser's CSS parser reads it: `u\72l(` is `url(`. |
 | `DOCUMENT_ATTRIBUTES` | The attributes whose value is a whole document a browser renders: `srcdoc`. |
@@ -136,11 +136,13 @@ standard library's `html.parser`; nothing a page builder calls depends on them.
 
 ## Notes
 
-- **Fixed tokens are interpolated unescaped.** An `anchor` or a `css_class` lands in an
-  attribute as given, so a caller passes a fixed identifier, never data. Headings, notes,
-  column names, the title and the footer lines are escaped here; a `Cell`'s markup is
-  escaped by the caller, through `escaped`, because a cell may hold markup of its own (a
-  link, a list).
+- **Fixed tokens are validated.** An `anchor` must match `[A-Za-z0-9_-]+`, and a
+  `css_class` must be space-separated tokens matching the same pattern; anything else
+  raises `ValueError`. `extra_css` rejects case-insensitive `</style` with `ValueError`.
+  Headings, notes, column names, the title, `generator`, and the footer lines are escaped
+  here (with control characters and lone surrogates spelled via `shown`); a `Cell`'s
+  markup is escaped by the caller, through `escaped`, because a cell may hold markup of
+  its own (a link, a list).
 - **Byte-for-byte stability is a contract.** A tool's suite may pin its whole page:
   `library_audit`'s builds three pages and asserts each one's length and SHA-256 digest.
   Any change to the markup or the style here changes every such page, and its pins must

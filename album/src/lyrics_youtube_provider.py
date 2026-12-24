@@ -24,12 +24,11 @@ from dataclasses import dataclass
 
 from lyrics_answer import LrcAnswer
 from lyrics_cooldown import Stop
+from lyrics_lrc import holds_timed_line
 from lyrics_match import has_artist, rank_hits
 from lyrics_model import (
     LyricsKind,
-    SyncedLyrics,
     TrackQuery,
-    parse_lrc,
 )
 from lyrics_records import MAX_LYRICS_CHARS
 from lyrics_youtube_music import (
@@ -54,14 +53,14 @@ def _answer(text: str | None) -> LrcAnswer:
     """The answer for both steps from *text*, the lyrics as `parse_lyrics` gave them.
 
     A timed answer stamps every line. Untimed text in which some line merely opens with
-    a stamp would otherwise read as timed (`parse_lrc`), so its synced step gets
+    a stamp would otherwise read as timed (`holds_timed_line`), so its synced step gets
     nothing instead. Text over `MAX_LYRICS_CHARS` is passed on unread, for the chain to
     refuse before it parses anything.
     """
     if text is None or len(text) > MAX_LYRICS_CHARS:
         return LrcAnswer.same(text)
     timed = all(_TIMED_LINE.match(line) for line in text.splitlines())
-    if not timed and isinstance(parse_lrc(text), SyncedLyrics):
+    if not timed and holds_timed_line(text):
         return LrcAnswer(synced=None, plain=text)
     return LrcAnswer.same(text)
 

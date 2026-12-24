@@ -231,14 +231,16 @@ class ChildTest(sy_cases.IsolatedCase):
 
     def test_a_break_after_the_second_line_is_masked_and_aligned_again(self) -> None:
         align, mask = FakeAligner(FIRST, SECOND), FakeMask()
-        spans = self.reply_spans(TWO_LINES, align, mask, QUIET_FRAMES)
-        self.assertEqual(spans, SECOND)
+        over, spans = self.aligned(TWO_LINES, align, mask, QUIET_FRAMES)
+        self.assertEqual((over, spans), (FakeMask.MASKED, SECOND))
         self.assertEqual(mask.ranges, [TRIMMED_BREAK])
         self.assertEqual(align.over[1], FakeMask.MASKED)
 
     def test_with_no_break_the_first_alignment_stands(self) -> None:
         align, mask = FakeAligner(FIRST), FakeMask()
-        self.assertEqual(self.reply_spans(TWO_LINES, align, mask), FIRST)
+        over, spans = self.aligned(TWO_LINES, align, mask)
+        self.assertEqual(spans, FIRST)
+        self.assertIs(over, align.over[0])
         self.assertEqual((len(align.over), mask.ranges), (1, []))
 
     def test_a_track_of_one_line_has_no_break(self) -> None:
@@ -308,6 +310,16 @@ class ChildTest(sy_cases.IsolatedCase):
         quiet: range = range(0),
     ) -> list[Span]:
         """The spans the child replies with for *request* over the break track."""
+        return self.aligned(request, align, mask, quiet)[1]
+
+    def aligned(
+        self,
+        request: rq.Request,
+        align: FakeAligner,
+        mask: FakeMask,
+        quiet: range = range(0),
+    ) -> tuple[object, list[Span]]:
+        """The emissions *request* was aligned over last, and its spans."""
         emissions = SimpleNamespace(shape=(BREAK_TRACK_FRAMES,))
         track_levels = levels(BREAK_TRACK_FRAMES, quiet)
         return sy_child.reply_spans(emissions, request, track_levels, 1.0, align, mask)

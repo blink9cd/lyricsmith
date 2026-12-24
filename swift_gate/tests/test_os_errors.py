@@ -9,7 +9,6 @@ no tool. Every path, identity and team ID here is an obvious fake.
 from __future__ import annotations
 
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from _fixtures import write
@@ -61,22 +60,19 @@ class NonLaunchErrorTests(test_signing._CliCase):
         self.assert_neutral(code, out)
 
     def test_the_product_copy_failure_does_not_claim_a_swift_launch(self) -> None:
-        with mock.patch.object(swgate_stages.shutil, "copy2", side_effect=self.denied):
+        with mock.patch.object(
+            swgate_stages, "_copy_regular_nofollow", side_effect=self.denied
+        ):
             code, out, _ = self.sign()
         self.assert_neutral(code, out)
         self.assertEqual(self.codesign.calls, [])
 
     def test_the_report_read_failure_does_not_claim_a_swift_launch(self) -> None:
-        real_read = Path.read_text
-        report = self.codecov
-        denied = self.denied
-
-        def read_text(path: Path, *args: object, **kwargs: object) -> str:
-            if path == report:
-                raise denied
-            return real_read(path, *args, **kwargs)  # type: ignore[arg-type]
-
-        with mock.patch.object(Path, "read_text", read_text):
+        with mock.patch.object(
+            swgate_stages.atomic_write,
+            "read_bytes_nofollow",
+            side_effect=self.denied,
+        ):
             code, out, _ = self.main([])
         self.assert_neutral(code, out)
 

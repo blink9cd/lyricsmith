@@ -439,10 +439,8 @@ def read_signing_identity(
         ) from exc
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
-        raise SigningConfigError(
-            f"the signing setting {shown} is not TOML: {exc}"
-        ) from exc
+    except (tomllib.TOMLDecodeError, RecursionError) as exc:
+        raise SigningConfigError(f"the signing setting {shown} is not TOML") from exc
     identity = data.get(IDENTITY_KEY)
     if not isinstance(identity, str) or not identity.strip():
         raise SigningConfigError(

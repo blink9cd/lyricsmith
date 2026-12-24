@@ -22,7 +22,7 @@ func theCoverLoaderReadsAListedFile() async throws {
   let scratch = try LiveScratch()
   let item = try makeFolder("Album", in: scratch)
   try pngData().write(to: URL(filePath: item).appending(path: "Cover.png"))
-  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), firstTrack: nil)
+  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), embeddedTracks: [])
   #expect(cover.source == .file("Cover.png"))
   #expect(cover.image.size.width > 0)
 }
@@ -35,7 +35,7 @@ func theCoverLoaderRefusesALinkLeavingTheItem() async throws {
   try pngData().write(to: URL(filePath: scratch.path("outside.png")))
   try FileManager.default.createSymbolicLink(
     atPath: item + "/cover.png", withDestinationPath: scratch.path("outside.png"))
-  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), firstTrack: nil)
+  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), embeddedTracks: [])
   #expect(cover.source == .appIcon)
 }
 
@@ -47,7 +47,7 @@ func theCoverLoaderRefusesALinkEvenInsideTheItem() async throws {
   try pngData().write(to: URL(filePath: item).appending(path: "art.png"))
   try FileManager.default.createSymbolicLink(
     atPath: item + "/cover.png", withDestinationPath: item + "/art.png")
-  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), firstTrack: nil)
+  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), embeddedTracks: [])
   #expect(cover.source == .appIcon)
 }
 
@@ -57,7 +57,7 @@ func theCoverLoaderRefusesAPipeWithoutHanging() async throws {
   let scratch = try LiveScratch()
   let item = try makeFolder("Album", in: scratch)
   #expect(mkfifo(item + "/cover.png", 0o600) == 0)
-  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), firstTrack: nil)
+  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), embeddedTracks: [])
   #expect(cover.source == .appIcon)
 }
 
@@ -69,7 +69,7 @@ func theCoverLoaderFallsBackToTheAppIcon() async throws {
   try Data("not a picture".utf8).write(to: URL(filePath: item).appending(path: "cover.png"))
   // The embedded picture is tried, but the first track is not there.
   let cover = await CoverLoader().cover(
-    item: item, spec: try coverSpec(embedded: true), firstTrack: item + "/01 Missing.mp3")
+    item: item, spec: try coverSpec(embedded: true), embeddedTracks: [item + "/01 Missing.mp3"])
   #expect(cover.source == .appIcon)
   #expect(cover.image.size.width > 0)
 }
@@ -82,9 +82,9 @@ func theCoverLoaderCachesEachItemsCover() async throws {
   let cover = URL(filePath: item).appending(path: "cover.png")
   try pngData().write(to: cover)
   let loader = CoverLoader()
-  let first = await loader.cover(item: item, spec: try coverSpec(), firstTrack: nil)
+  let first = await loader.cover(item: item, spec: try coverSpec(), embeddedTracks: [])
   try FileManager.default.removeItem(at: cover)
-  let second = await loader.cover(item: item, spec: try coverSpec(), firstTrack: nil)
+  let second = await loader.cover(item: item, spec: try coverSpec(), embeddedTracks: [])
   #expect(first.source == .file("cover.png"))
   #expect(second.source == .file("cover.png"))
 }
@@ -135,7 +135,7 @@ func theCoverLoaderDecodesALargeCoverNoLargerThanTheCap() async throws {
   let data = try pngData(side: 4096)
   #expect(CoverSpec.admits(byteCount: data.count))
   try data.write(to: URL(filePath: item).appending(path: "cover.png"))
-  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), firstTrack: nil)
+  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), embeddedTracks: [])
   #expect(cover.source == .file("cover.png"))
   #expect(widestPixels(cover.image) > 0)
   #expect(widestPixels(cover.image) <= CoverSpec.maxPixelSize)
@@ -173,7 +173,7 @@ func theCoverLoaderRefusesACoverDeclaringAHugeRaster() async throws {
   let data = try blackPNGData(side: 12_000)
   #expect(CoverSpec.admits(byteCount: data.count))
   try data.write(to: URL(filePath: item).appending(path: "cover.png"))
-  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), firstTrack: nil)
+  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), embeddedTracks: [])
   #expect(cover.source == .appIcon)
 }
 
@@ -184,7 +184,7 @@ func theCoverLoaderShowsTheSamePictureWithinTheBound() async throws {
   let scratch = try LiveScratch()
   let item = try makeFolder("Album", in: scratch)
   try blackPNGData(side: 2_000).write(to: URL(filePath: item).appending(path: "cover.png"))
-  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), firstTrack: nil)
+  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), embeddedTracks: [])
   #expect(cover.source == .file("cover.png"))
 }
 
@@ -198,9 +198,9 @@ func theCoverLoaderDecodesAtTheStripsSizeWhenAskedWithItsFacts() async throws {
   let data = try pngData(side: 4096)
   try data.write(to: URL(filePath: item).appending(path: "cover.png"))
   let loader = CoverLoader()
-  let header = await loader.cover(item: item, spec: try coverSpec(), firstTrack: nil)
+  let header = await loader.cover(item: item, spec: try coverSpec(), embeddedTracks: [])
   let strip = await loader.cover(
-    item: item, spec: try coverSpec(), firstTrack: nil, maxPixelSize: Pictures.maxPixelSize)
+    item: item, spec: try coverSpec(), embeddedTracks: [], maxPixelSize: Pictures.maxPixelSize)
   #expect(widestPixels(header.image) <= CoverSpec.maxPixelSize)
   #expect(widestPixels(strip.image) > CoverSpec.maxPixelSize)
   #expect(widestPixels(strip.image) <= Pictures.maxPixelSize)
@@ -215,7 +215,7 @@ func theCoverLoaderDecodesAtTheStripsSizeWhenAskedWithItsFacts() async throws {
 func theAppIconHasNoFacts() async throws {
   let scratch = try LiveScratch()
   let item = try makeFolder("Album", in: scratch)
-  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), firstTrack: nil)
+  let cover = await CoverLoader().cover(item: item, spec: try coverSpec(), embeddedTracks: [])
   #expect(cover.source == .appIcon)
   #expect(cover.width == nil && cover.height == nil && cover.bytes == nil)
 }
@@ -231,16 +231,16 @@ func evictingAnItemReadsItsReplacedCoverAgain() async throws {
   try pngData(side: 2).write(to: cover)
   try pngData(side: 2).write(to: URL(filePath: other).appending(path: "cover.png"))
   let loader = CoverLoader()
-  _ = await loader.cover(item: item, spec: try coverSpec(), firstTrack: nil)
-  _ = await loader.cover(item: other, spec: try coverSpec(), firstTrack: nil)
+  _ = await loader.cover(item: item, spec: try coverSpec(), embeddedTracks: [])
+  _ = await loader.cover(item: other, spec: try coverSpec(), embeddedTracks: [])
   try pngData(side: 3).write(to: cover)
   try pngData(side: 3).write(to: URL(filePath: other).appending(path: "cover.png"))
-  let cached = await loader.cover(item: item, spec: try coverSpec(), firstTrack: nil)
+  let cached = await loader.cover(item: item, spec: try coverSpec(), embeddedTracks: [])
   #expect(widestPixels(cached.image) == 2)
   loader.evict(item: item)
-  let fresh = await loader.cover(item: item, spec: try coverSpec(), firstTrack: nil)
+  let fresh = await loader.cover(item: item, spec: try coverSpec(), embeddedTracks: [])
   #expect(widestPixels(fresh.image) == 3)
-  let untouched = await loader.cover(item: other, spec: try coverSpec(), firstTrack: nil)
+  let untouched = await loader.cover(item: other, spec: try coverSpec(), embeddedTracks: [])
   #expect(widestPixels(untouched.image) == 2)
 }
 
@@ -255,6 +255,73 @@ func theCoverLoaderFindsACoverBesideAFileItem() async throws {
   try Data("mp3".utf8).write(to: track)
   try pngData(side: 4).write(to: URL(filePath: album).appending(path: "cover.png"))
   let cover = await CoverLoader().cover(
-    item: track.path(percentEncoded: false), spec: try coverSpec(), firstTrack: nil)
+    item: track.path(percentEncoded: false), spec: try coverSpec(), embeddedTracks: [])
   #expect(cover.source == .file("cover.png"))
+}
+
+/// An `Album` in *scratch* whose tracks hold *pictures* in order, nil for a bare track, and
+/// the tracks' paths.
+private func writeTracks(
+  _ pictures: [Data?], in scratch: borrowing LiveScratch
+) throws -> (item: String, tracks: [String]) {
+  let item = try makeFolder("Album", in: scratch)
+  let tracks = pictures.indices.map { item + "/0\($0 + 1) Song.mp3" }
+  for (track, picture) in zip(tracks, pictures) {
+    try mp3Data(picture: picture).write(to: URL(filePath: track))
+  }
+  return (item, tracks)
+}
+
+// A bare first track does not hide the picture a later one carries.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func theCoverLoaderFindsALaterTracksPicture() async throws {
+  let scratch = try LiveScratch()
+  let (item, tracks) = try writeTracks([nil, try pngData(side: 5)], in: scratch)
+  let cover = await CoverLoader().cover(
+    item: item, spec: try coverSpec(embedded: true), embeddedTracks: tracks)
+  #expect(cover.source == .embedded)
+  #expect(cover.width == 5)
+}
+
+// The first track carrying a picture wins; one whose picture cannot be shown is passed over.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func theCoverLoaderTriesTheTracksInOrder() async throws {
+  let scratch = try LiveScratch()
+  let broken = Data("not a picture".utf8)
+  let (item, tracks) = try writeTracks(
+    [broken, try pngData(side: 5), try pngData(side: 6)], in: scratch)
+  let spec = try coverSpec(embedded: true)
+  let loader = CoverLoader()
+  #expect(await loader.cover(item: item, spec: spec, embeddedTracks: tracks).width == 5)
+  // The whole list is the cache's key, so a change past the first track is looked up again.
+  let changed = [tracks[0], tracks[2]]
+  #expect(await loader.cover(item: item, spec: spec, embeddedTracks: changed).width == 6)
+}
+
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func theCoverLoaderReadsNoTrackUnlessTheCoverAsksForIt() async throws {
+  let scratch = try LiveScratch()
+  let (item, tracks) = try writeTracks([try pngData()], in: scratch)
+  let cover = await CoverLoader().cover(
+    item: item, spec: try coverSpec(), embeddedTracks: tracks)
+  #expect(cover.source == .appIcon)
+}
+
+// The covers kept are bounded: past the bound the one used longest ago is read again.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func theCoverLoaderKeepsNoMoreCoversThanItsCapacity() async throws {
+  let scratch = try LiveScratch()
+  let items = try ["A", "B"].map { try makeFolder($0, in: scratch) }
+  let loader = CoverLoader(capacity: 1)
+  for side in [2, 3] {
+    for item in items {
+      try pngData(side: side).write(to: URL(filePath: item + "/cover.png"))
+      let cover = await loader.cover(item: item, spec: try coverSpec(), embeddedTracks: [])
+      #expect(cover.width == side)
+    }
+  }
 }

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
+import re
+import signal
 import subprocess
 import sys
 import unittest
@@ -16,6 +20,7 @@ import transcribe
 
 # Importable once transcribe has put the project's folders on sys.path.
 import lyricsmith_project
+import lyricsmith_word_times as wt
 from at_types import (
     EXIT_FILE_FAILED,
     EXIT_OK,
@@ -34,6 +39,12 @@ RE_LINE = (
     "whisper.cpp 1.9.5; ggml-large-v3-turbo]"
 )
 HAND = "[ar:someone]\n[00:01.00] An invented hand-made line.\n"
+#: An earlier transcript of ours, unlike what the fake whisper-cli writes.
+EARLIER = f"{MACHINE_BY_LINE}\n[00:01.00] An earlier invented line.\n".encode()
+#: The removal the tests refuse, and the row's line for each way it can go.
+DENIED = PermissionError(13, "Permission denied")
+REMOVED = "removed one.ttml: its word times were of an earlier .lrc"
+KEPT = "warning: could not remove the stale one.ttml: Permission denied"
 #: A name that would clear the screen if it reached the terminal raw.
 HOSTILE = "bad\x1b[2Jname.mp3"
 
@@ -83,6 +94,84 @@ class TranscribeTest(CliCase):
         self.assertEqual(
             (self.lib / "c" / "three.txt").read_text(encoding="utf-8"), "hand words\n"
         )
+
+    def timed_before(self, folder: Path) -> Path:
+        """An earlier transcript of ours as *folder*/one.lrc, and its current .ttml."""
+        folder.mkdir(parents=True, exist_ok=True)
+        lrc = folder / "one.lrc"
+        lrc.write_bytes(EARLIER)
+        ttml = lrc.with_suffix(".ttml")
+        ttml.write_bytes(wt.sealed("1.0", wt.digest(EARLIER), b"<tt/>\n"))
+        self.assertIs(wt.word_file(lrc), wt.WordFile.CURRENT)
+        return ttml
+
+    def test_a_row_names_the_word_times_its_new_lrc_made_stale(self) -> None:
+        # Under --output-dir, so the .ttml looked for is the .lrc's, not the audio's.
+        out_dir = self.root / "out"
+        ttml = self.timed_before(out_dir / "a")
+        theirs = out_dir / "b" / "two.ttml"
+        theirs.parent.mkdir()
+        theirs.write_bytes(b"<tt/>\n")
+        code, out, _ = self.run_main(
+            "--path", str(self.lib), "--output-dir", str(out_dir), "--overwrite"
+        )
+        self.assertEqual(code, EXIT_OK)
+        self.assertRegex(out, rf"overwritten +a/one\.mp3\n    {re.escape(REMOVED)}\n")
+        self.assertEqual(out.count("removed "), 1)
+        self.assertFalse(ttml.exists())
+        self.assertEqual(theirs.read_bytes(), b"<tt/>\n")
+
+    def test_a_ctrl_c_once_the_lrc_landed_waits_for_the_row(self) -> None:
+        ttml = self.timed_before(self.lib / "a")
+        real = os.replace
+
+        def landed(source: Path, target: Path) -> None:
+            """The real rename, a Ctrl-C landing just after the .lrc's."""
+            real(source, target)
+            if target == ttml.with_suffix(".lrc"):
+                signal.raise_signal(signal.SIGINT)
+
+        out = io.StringIO()
+        argv = ["--model-dir", str(self.models), "--path", str(self.lib), "--overwrite"]
+        with (
+            mock.patch.object(at_place.os, "replace", landed),
+            contextlib.redirect_stdout(out),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            transcribe.main(argv)
+        self.assertRegex(
+            out.getvalue(), rf"overwritten +a/one\.mp3\n    {re.escape(REMOVED)}\n"
+        )
+        self.assertFalse(ttml.exists())
+        self.assertTrue(ttml.with_suffix(".txt").exists())
+        # It stopped there: the next file was never begun.
+        self.assertEqual(len(self.transcriptions()), 1)
+        self.assertFalse((self.lib / "b" / "two.lrc").exists())
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
+    def test_word_times_that_cannot_be_removed_are_a_warning_on_the_row(self) -> None:
+        ttml = self.timed_before(self.lib / "a")
+        with mock.patch.object(wt, "drop_stale", side_effect=DENIED):
+            code, out, _ = self.run_main("--path", str(self.lib), "--overwrite")
+        self.assertEqual(code, EXIT_OK)
+        self.assertRegex(out, rf"overwritten +a/one\.mp3\n    {re.escape(KEPT)}\n")
+        self.assertTrue(ttml.exists())
+
+    def test_a_failed_row_still_says_what_became_of_the_word_times(self) -> None:
+        # A folder named one.txt: the .lrc lands, then the .txt rename fails.
+        (self.lib / "a" / "one.txt").mkdir()
+        drops = {REMOVED: wt.drop_stale, KEPT: mock.Mock(side_effect=DENIED)}
+        for line, drop in drops.items():
+            with self.subTest(line=line):
+                self.timed_before(self.lib / "a")
+                with mock.patch.object(wt, "drop_stale", drop):
+                    code, out, _ = self.run_main("--path", str(self.lib), "--overwrite")
+                self.assertEqual(code, EXIT_FILE_FAILED)
+                self.assertRegex(
+                    out,
+                    r"failed +a/one\.mp3\n    could not write the output: .+\n"
+                    rf"    {re.escape(line)}\n",
+                )
 
     def test_output_dir_mirrors_the_tree_and_writes_nothing_beside(self) -> None:
         out_dir = self.root / "out"
@@ -212,7 +301,9 @@ class TranscribeTest(CliCase):
 
     def test_a_placement_failing_after_the_lrc_landed_is_that_files_row(self) -> None:
         # The .lrc is renamed into place, then the .txt rename fails.
-        def lrc_then_fail(workdir: Path, lrc_text: str, planned: Planned) -> None:
+        def lrc_then_fail(
+            workdir: Path, lrc_text: str, planned: Planned, _held: at_place.Held
+        ) -> None:
             planned.lrc.write_text(lrc_text, encoding="utf-8", newline="\n")
             raise FileNotFoundError(
                 2, "No such file or directory", str(workdir / "out.txt")

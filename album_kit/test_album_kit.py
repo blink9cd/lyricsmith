@@ -52,10 +52,12 @@ _EXPECTED_SUBMODULES: tuple[str, ...] = (
 #: derived so a lost suite fails loudly.
 _MIN_TESTS_BY_FILE: dict[str, int] = {
     "test_ak_accept.py": 11,
+    "test_ak_accept_hardening.py": 5,
     "test_ak_album.py": 9,
     "test_ak_changed_summary.py": 12,
     "test_ak_files.py": 22,
     "test_ak_foundation.py": 37,
+    "test_ak_foundation_hardening.py": 6,
     "test_ak_manifest_exit.py": 17,
     "test_ak_progress.py": 8,
     "test_ak_prune.py": 9,
@@ -65,6 +67,7 @@ _MIN_TESTS_BY_FILE: dict[str, int] = {
     "test_ak_sweep_ledger.py": 15,
     "test_ak_sweep_primitives.py": 26,
     "test_ak_sweep_run.py": 12,
+    "test_ak_sweep_run_hardening.py": 3,
     "test_ak_undo.py": 10,
 }
 

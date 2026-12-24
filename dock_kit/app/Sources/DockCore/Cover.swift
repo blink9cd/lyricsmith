@@ -1,15 +1,38 @@
 import Foundation
 
 /// The manifest's `app.cover`, as the status document carries it: the file names an item's
-/// cover may have, in the order they are tried, and whether the first track's embedded
-/// picture is tried after them.
+/// cover may have, in the order they are tried, whether the tracks' embedded pictures are
+/// tried after them, and where else a cover shows.
 public struct CoverSpec: Decodable, Sendable, Equatable {
   /// The largest cover file read; a larger one is not shown.
   public static let maxBytes = 20 * 1024 * 1024
   /// Plain file names, first listed wins.
   public let files: [String]
-  /// Whether the first track's embedded picture is tried when no file matches.
+  /// Whether the tracks' embedded pictures are tried when no file matches.
   public let embedded: Bool
+  /// Whether each Done row shows its item's cover.
+  public let rowThumbnail: Bool
+  /// Whether a finished row's pane shows the current cover when it has nothing else to show.
+  public let showOnFinished: Bool
+  /// Whether a cover's caption says how far from square it is.
+  public let showSquareness: Bool
+
+  enum CodingKeys: String, CodingKey {
+    case files, embedded
+    case rowThumbnail = "row_thumbnail"
+    case showOnFinished = "show_on_finished"
+    case showSquareness = "show_squareness"
+  }
+
+  /// Each flag is off when the status leaves it out, as it does unless a manifest sets it.
+  public init(from decoder: Decoder) throws {
+    let keyed = try decoder.container(keyedBy: CodingKeys.self)
+    files = try keyed.decode([String].self, forKey: .files)
+    embedded = try keyed.decode(Bool.self, forKey: .embedded)
+    rowThumbnail = try keyed.decodeIfPresent(Bool.self, forKey: .rowThumbnail) ?? false
+    showOnFinished = try keyed.decodeIfPresent(Bool.self, forKey: .showOnFinished) ?? false
+    showSquareness = try keyed.decodeIfPresent(Bool.self, forKey: .showSquareness) ?? false
+  }
 
   /// Whether a picture of *byteCount* bytes is shown: something, and no more than
   /// ``maxBytes``. The reader reads one byte past the cap, so a larger file shows here.
@@ -69,11 +92,11 @@ public enum CoverChoice {
     return nil
   }
 
-  /// The file whose embedded picture stands in for a missing cover: the first row's name
-  /// joined to *item*, by the rules a record path follows, so it can never leave the item.
-  /// Nil with no rows, or when the first row's name could not be read.
-  public static func firstTrack(item: String, rows: [TrackRow]) -> String? {
-    guard let name = rows.first?.name, name != TrackRecord.unavailable else { return nil }
-    return RecordPath.resolve(item: item, record: name)
+  /// The files whose embedded pictures are tried, in order, for a missing cover: each row's
+  /// name joined to *item*, by the rules a record path follows, so none can leave the item.
+  /// A row whose name could not be read, or could leave the item, is passed over.
+  public static func embeddedTracks(item: String, rows: [TrackRow]) -> [String] {
+    rows.map(\.name).filter { $0 != TrackRecord.unavailable }
+      .compactMap { RecordPath.resolve(item: item, record: $0) }
   }
 }

@@ -458,5 +458,16 @@ class PageProblemsTest(unittest.TestCase):
                 )
 
 
-if __name__ == "__main__":
+def load_tests(
+    loader: unittest.TestLoader, standard_tests: unittest.TestSuite, pattern: str | None
+) -> unittest.TestSuite:
+    """Fold the grouped suites in `tests/` into every run of this file."""
+    suite_dir = Path(__file__).resolve().parent / "tests"
+    standard_tests.addTests(
+        loader.discover(str(suite_dir), top_level_dir=str(suite_dir))
+    )
+    return standard_tests
+
+
+if __name__ == "__main__":  # pragma: no cover - direct execution entry point
     unittest.main()

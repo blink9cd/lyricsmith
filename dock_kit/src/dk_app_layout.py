@@ -17,12 +17,15 @@ environment (the installing shell's ``PATH`` is handed in), except that
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 from dk_manifest import Manifest
 from dk_quick_action import send_file_types
+from dk_secrets_spec import secret_document
 from dk_settings_spec import declaration_document
 
 #: The Dock app's version: the kit's, since the one app serves every tool.
@@ -43,6 +46,14 @@ DOCUMENT_ROLE: Final = "Viewer"
 HANDLER_RANK: Final = "None"
 #: The document type's name, shown nowhere a person reads.
 DOCUMENT_TYPE_NAME: Final = "Dropped item"
+#: Allowed Homebrew formula token: lowercase ASCII letters, digits, single hyphens.
+HOMEBREW_FORMULA_PATTERN: Final = re.compile(
+    r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", re.ASCII
+)
+#: Required keys in the portable ``homebrew`` settings object.
+HOMEBREW_KEYS: Final = frozenset({"formula", "python_rel", "entry_rel"})
+#: Disallowed path segments in portable relative paths.
+_DOT_SEGMENTS: Final = frozenset({"", ".", ".."})
 
 
 class NoAppSection(ValueError):
@@ -109,48 +120,122 @@ def plist_extra(manifest: Manifest) -> dict[str, object]:
     }
 
 
+def validate_formula(formula: str) -> str:
+    """Validate a Homebrew formula token; ValueError when invalid."""
+    if not HOMEBREW_FORMULA_PATTERN.fullmatch(formula):
+        raise ValueError(
+            f"invalid Homebrew formula token {formula!r}; expected lowercase "
+            "ASCII letters, digits, and single hyphens"
+        )
+    return formula
+
+
+def validate_relative_path(path: str, label: str) -> str:
+    """Validate a prefix-relative POSIX path; ValueError when unsafe or malformed."""
+    if (
+        not path
+        or path.startswith(("/", "~"))
+        or "\\" in path
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in path)
+    ):
+        raise ValueError(f"{label} must be a clean relative path: {path!r}")
+    segments = path.split("/")
+    if any(segment in _DOT_SEGMENTS for segment in segments):
+        raise ValueError(
+            f"{label} must not contain empty, '.', or '..' segments: {path!r}"
+        )
+    return path
+
+
+def validate_homebrew_settings(homebrew: Mapping[str, str]) -> dict[str, str]:
+    """Validate a portable ``homebrew`` mapping and return a plain string dict."""
+    keys = set(homebrew.keys())
+    if keys != HOMEBREW_KEYS:
+        raise ValueError(
+            f"homebrew settings must have exact keys {sorted(HOMEBREW_KEYS)}; "
+            f"got {sorted(keys)}"
+        )
+    formula = validate_formula(homebrew["formula"])
+    python_rel = validate_relative_path(homebrew["python_rel"], "python_rel")
+    entry_rel = validate_relative_path(homebrew["entry_rel"], "entry_rel")
+    entry_segments = entry_rel.split("/")
+    if len(entry_segments) < 2 or entry_segments[0] != "libexec":
+        raise ValueError(
+            f"entry_rel must point to a file inside 'libexec/': {entry_rel!r}"
+        )
+    return {
+        "formula": formula,
+        "python_rel": python_rel,
+        "entry_rel": entry_rel,
+    }
+
+
 def settings_document(
-    manifest: Manifest, interpreter: str, entry: Path, path_env: str | None
+    manifest: Manifest,
+    interpreter: str | None,
+    entry: Path | None,
+    path_env: str | None,
+    *,
+    homebrew: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
     """``dock-app.json``'s fields, in the Swift `AppSettings`' snake_case keys.
 
-    *interpreter* runs *entry*, the tool's dock entry script, made absolute and resolved
-    so the app finds it from any working folder. *path_env* is the installing shell's
-    ``PATH``, which the app gives the jobs it runs, since an app opened from the Dock
-    gets a minimal one; the ``path`` key is left out when it is None. A manifest that
-    declares tool settings adds ``settings`` (each declaration as the manifest spelled
-    it) and ``collapsed_groups``; their values never go into this sealed document.
-    ``accepts.expand`` is written only when true.
+    For local installs (*homebrew* is None), *interpreter* runs *entry*, the tool's dock
+    entry script, made absolute and resolved so the app finds it from any working folder,
+    and *path_env* is the installing shell's ``PATH`` (omitted when None). For portable
+    Homebrew builds (*homebrew* is provided), ``interpreter``, ``entry``, and ``path`` are
+    omitted and ``homebrew`` carries only the validated formula token and prefix-relative
+    paths. A manifest that declares tool settings adds ``settings`` and
+    ``collapsed_groups``; ``accepts.expand`` is written, by its mode's
+    name, only when set.
     """
     layout = layout_for(manifest)
     accepts: dict[str, object] = {
         "folders": manifest.accepts.folders,
         "extensions": list(manifest.accepts.extensions),
     }
-    if manifest.accepts.expand:
-        # Written only when true, so a tool that does not expand bakes the same bytes.
-        accepts["expand"] = True
+    if manifest.accepts.expand is not None:
+        # Written only when set, so a tool that does not expand bakes the same bytes. For
+        # a reader of the file alone: the app hands a dropped folder over as it is.
+        accepts["expand"] = manifest.accepts.expand
     document: dict[str, object] = {
         "name": manifest.name,
         "display_name": layout.display_name,
         "scheme": scheme_for(manifest),
-        "interpreter": interpreter,
-        "entry": str(entry.resolve()),
-        "accepts": accepts,
     }
-    if path_env is not None:
+    if homebrew is not None:
+        document["homebrew"] = validate_homebrew_settings(homebrew)
+    else:
+        if not interpreter or entry is None:
+            raise ValueError(
+                "local settings require both interpreter and entry when homebrew is omitted"
+            )
+        document["interpreter"] = interpreter
+        document["entry"] = str(entry.resolve())
+    document["accepts"] = accepts
+    if homebrew is None and path_env is not None:
         document["path"] = path_env
     if manifest.settings:
         # Written only when declared, so a tool without settings bakes the same bytes.
         document["settings"] = [declaration_document(s) for s in manifest.settings]
         document["collapsed_groups"] = list(manifest.collapsed_groups)
+    if manifest.secrets:
+        # Written only when declared, so a tool without secrets bakes the same bytes.
+        document["secrets"] = [secret_document(s) for s in manifest.secrets]
     return document
 
 
 def settings_bytes(
-    manifest: Manifest, interpreter: str, entry: Path, path_env: str | None
+    manifest: Manifest,
+    interpreter: str | None,
+    entry: Path | None,
+    path_env: str | None,
+    *,
+    homebrew: Mapping[str, str] | None = None,
 ) -> bytes:
     """`settings_document` as ASCII JSON, so no reader's encoding can change it."""
-    document = settings_document(manifest, interpreter, entry, path_env)
+    document = settings_document(
+        manifest, interpreter, entry, path_env, homebrew=homebrew
+    )
     text = json.dumps(document, ensure_ascii=True, indent=2)
     return (text + "\n").encode("ascii")

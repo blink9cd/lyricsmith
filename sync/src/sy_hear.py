@@ -81,7 +81,11 @@ def hear_mode(
     if problems and not options.dry_run:
         raise SetupError("; ".join(problems))
     keeper, _, said = sy_heard_dir.open_store(
-        options.heard_dir, store, path, dry_run=options.dry_run
+        options.heard_dir,
+        store,
+        path,
+        sy_by_hand.not_sung_paths(listed),
+        dry_run=options.dry_run,
     )
     for line in [*said, *log.problems]:
         say(line)
@@ -127,6 +131,7 @@ def _hear_each(
                 results.append(sy_hear_rows.skipped(plan))
             for line in sy_hear_rows.result_lines(results[-1], root):
                 say(line)
+                recorder.kept.recorder.said(line)
     except KeyboardInterrupt:
         # Not swallowed: the caller prints the footer and exits 130.
         return results, True
@@ -134,11 +139,16 @@ def _hear_each(
 
 
 def _footer(results: Sequence[HearResult], recorder: Recorder) -> None:
-    """Print the counts, then the lines naming the log, the list and the store."""
+    """Print the counts, then the lines naming the log, the list and the store.
+
+    Before the list's, its failed save, when a Ctrl-C kept the track's row from saying so.
+    """
     kept = recorder.kept
+    unsaid = kept.recorder.unsaid
     lines = [
         sy_hear_rows.count_line(results),
         *sy_hear_rows.logged_lines(recorder.added, recorder.folder),
+        *(() if unsaid is None else (unsaid,)),
         *sy_summary.by_hand_lines(kept.recorder.added, kept.recorder.target),
         *sy_heard_dir.kept_lines(kept.keeper),
     ]

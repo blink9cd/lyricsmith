@@ -3,8 +3,9 @@
 `status_document` gathers, for one tool's state folder, whether a drainer holds the
 queue, the jobs waiting, the job running and its progress, the newest history rows, and
 the manifest's window sections (the app's names, each action with the rows it is offered
-on, its offer rule's causes and its pictures, the tracks guide). The CLI
-prints it with ``--mode status --format json``; ``dock_kit.md`` lists every field.
+on, its offer rule's causes, its pictures and its callouts, the tracks guide, the media
+paths). The CLI prints it with ``--mode status --format json``; ``dock_kit.md`` lists
+every field.
 
 It reads only, and never takes the lock: the drain lock is probed, not held, waiting job
 files are read but never moved (one that is not a job is left out, for the next drainer
@@ -33,6 +34,7 @@ from dk_actions import Action
 from dk_drain import lock_path
 from dk_handoff import NOTIFICATIONS_FILE
 from dk_manifest import Manifest
+from dk_media_callouts import CalloutSpec, MediaSpec
 from dk_view_spec import AppSpec, CoverSpec, TracksSpec
 
 #: The document's format; the app refuses any other.
@@ -79,6 +81,7 @@ def status_document(manifest: Manifest, state: Path, rows: int) -> dict[str, obj
         "actions": [_action(action) for action in manifest.actions.values()],
         "tracks": None if manifest.tracks is None else _tracks(manifest.tracks),
         "cover": _cover(None if app is None else app.cover),
+        **_media(manifest.media),
     }
 
 
@@ -102,7 +105,7 @@ def _waiting(state: Path) -> list[dict[str, object]]:
         # OSError: claimed (gone) since the listing, a link, a folder, or over the cap.
         except (OSError, dk_spool.JobError):
             continue
-        jobs.append({"job_id": job.job_id, "item": str(job.item), "action": job.action})
+        jobs.append({"job_id": job.job_id, "item": job.item_text, "action": job.action})
     return jobs
 
 
@@ -153,10 +156,11 @@ def _action(action: Action) -> dict[str, object]:
     `symbol` and `offer_when.reason` are null when the manifest gives none; the window then
     draws its default symbol and says its default reason. `offered_on` is always a list
     (`["run"]` by default), `offer_when.because` always a list (empty by default), and
-    `pictures` null when the action shows none.
+    `pictures` null when the action shows none. `media` and `callouts` are left out, not
+    null, when the action declares none, and so is `again_label`.
     """
     offer = action.offer_when
-    return {
+    entry: dict[str, object] = {
         "name": action.name,
         "label": action.label,
         "confirm": action.confirm,
@@ -181,11 +185,41 @@ def _action(action: Action) -> dict[str, object]:
             if action.pictures
             else None
         ),
+        **_media(action.media),
     }
+    if action.callouts:
+        entry["callouts"] = [_callout(each) for each in action.callouts]
+    if action.again_label is not None:
+        entry["again_label"] = action.again_label
+    if action.is_global:
+        # Left out for item actions, so an app without global actions keeps its shape.
+        entry["scope"] = action.scope.value
+    return entry
+
+
+def _media(media: MediaSpec | None) -> dict[str, object]:
+    """``media`` in the manifest's shape, its labels filled in, or nothing without one.
+
+    `unchanged_label`, which has no default, is left out when the manifest gives none.
+    """
+    if media is None:
+        return {}
+    fields = dataclasses.asdict(media)
+    return {"media": {key: text for key, text in fields.items() if text is not None}}
+
+
+def _callout(callout: CalloutSpec) -> dict[str, object]:
+    """One callout in the manifest's shape, an optional key it leaves out left out."""
+    fields = dataclasses.asdict(callout)
+    return {key: value for key, value in fields.items() if value is not None}
 
 
 def _tracks(tracks: TracksSpec) -> dict[str, object]:
-    """The tracks guide in the manifest's own section shape."""
+    """The tracks guide in the manifest's own section shape.
+
+    `changes` and `run_notes` are left out when the manifest gives none.
+    """
+    paths = {"changes": tracks.changes, "run_notes": tracks.run_notes}
     return {
         "schema": {"field": tracks.schema_field, "equals": tracks.schema_value},
         "list": tracks.list_field,
@@ -198,11 +232,24 @@ def _tracks(tracks: TracksSpec) -> dict[str, object]:
         "overrides": [dataclasses.asdict(each) for each in tracks.overrides],
         "reasons": [dataclasses.asdict(each) for each in tracks.reasons],
         "notes": dict(tracks.notes),
+        **{key: path for key, path in paths.items() if path is not None},
     }
 
 
 def _cover(cover: CoverSpec | None) -> dict[str, object] | None:
-    """Where an item's cover is, in the manifest's shape, or None without one."""
+    """Where an item's cover is, in the manifest's shape, or None without one.
+
+    A flag that is off is left out, so a cover without flags keeps its shape.
+    """
     if cover is None:
         return None
-    return {"files": list(cover.files), "embedded": cover.embedded}
+    flags = {
+        "row_thumbnail": cover.row_thumbnail,
+        "show_on_finished": cover.show_on_finished,
+        "show_squareness": cover.show_squareness,
+    }
+    return {
+        "files": list(cover.files),
+        "embedded": cover.embedded,
+        **{key: True for key, on in flags.items() if on},
+    }

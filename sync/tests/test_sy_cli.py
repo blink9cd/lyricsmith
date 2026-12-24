@@ -22,6 +22,7 @@ import sy_embed  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_lrc  # noqa: E402 - import follows the sys.path bootstrap above
 from lyrics_model import Source  # noqa: E402 - follows the bootstrap above
 from lyrics_sidecar import machine_label  # noqa: E402 - follows the bootstrap
+from lyricsmith_word_times import digest  # noqa: E402 - follows the bootstrap above
 import sy_models  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_in_hand  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_modes  # noqa: E402 - import follows the sys.path bootstrap above
@@ -275,7 +276,9 @@ class CliTest(sy_cases.IsolatedCase):
         )
         for name, make, remove in cases:
             with self.subTest(entry=name):
-                in_hand = sy_in_hand.InHand(0, planned, sy_in_hand.lrc_identity(lrc))
+                before = sy_in_hand.lrc_identity(lrc)
+                aim = [digest(outside.read_bytes())]
+                in_hand = sy_in_hand.InHand(0, planned, before, intended=aim)
                 make()
                 try:
                     self.assertEqual(sy_in_hand.written_in_hand(in_hand, 0), ())
@@ -286,7 +289,8 @@ class CliTest(sy_cases.IsolatedCase):
         lrc = self.audio.with_suffix(".lrc")
         timed = Planned(self.audio, Action.TIME, lines=LINES)
         skipped = Planned(self.audio, Action.SKIP_NO_TEXT)
-        fresh = sy_in_hand.InHand(0, timed, None)
+        aim = [digest(b"[00:01.00]la la\n")]
+        fresh = sy_in_hand.InHand(0, timed, None, intended=aim)
         lrc.write_bytes(b"[00:01.00]la la\n")
         named = TrackResult(self.audio, Outcome.TIMED)
         self.assertEqual(sy_in_hand.written_in_hand(fresh, 0), (named,))
@@ -294,7 +298,8 @@ class CliTest(sy_cases.IsolatedCase):
         self.assertEqual(sy_in_hand.written_in_hand(None, 0), ())
         unplanned = sy_in_hand.InHand(0, skipped, None)
         self.assertEqual(sy_in_hand.written_in_hand(unplanned, 0), ())
-        same = sy_in_hand.InHand(0, timed, sy_in_hand.lrc_identity(lrc))
+        old = sy_in_hand.lrc_identity(lrc)
+        same = sy_in_hand.InHand(0, timed, old, intended=aim)
         self.assertEqual(sy_in_hand.written_in_hand(same, 0), ())
 
     def test_lrc_or_txt_extensions_are_refused(self) -> None:

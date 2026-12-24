@@ -25,17 +25,17 @@ import ak_files  # noqa: E402 - import follows the sys.path bootstrap above
 import ak_layout  # noqa: E402 - import follows the sys.path bootstrap above
 import ak_sweep_ledger  # noqa: E402 - import follows the sys.path bootstrap above
 
-#: Sample tool layout matching lyricsmith's tool name for path-compatibility checks.
-_LYRICSMITH_LAYOUT = ak_layout.ToolLayout(
-    tool_name="lyricsmith",
-    run_folder_name=".lyricsmith",
+#: Sample tool layout for ledger path-compatibility checks.
+_SAMPLE_LAYOUT = ak_layout.ToolLayout(
+    tool_name="sample_tool",
+    run_folder_name=".sample_tool",
     is_track_name=lambda name: name.lower().endswith(".mp3"),
 )
 
 #: Sample tool layout for a second consumer tool.
 _OTHER_LAYOUT = ak_layout.ToolLayout(
-    tool_name="tagsmith",
-    run_folder_name=".tagsmith",
+    tool_name="other_tool",
+    run_folder_name=".other_tool",
     is_track_name=lambda name: name.lower().endswith(".flac"),
 )
 
@@ -50,7 +50,7 @@ class _SampleStatus(StrEnum):
 class TestLedgerPath(unittest.TestCase):
     """Behavior of `ak_sweep_ledger.ledger_path`."""
 
-    def test_matches_lyricsmith_sha256_path_format(self) -> None:
+    def test_matches_sha256_path_format(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             library = Path(tmp) / "music"
             library.mkdir()
@@ -58,13 +58,13 @@ class TestLedgerPath(unittest.TestCase):
             environ = {"XDG_STATE_HOME": str(state)}
 
             expected_digest = hashlib.sha256(
-                str(library.resolve()).encode("utf-8")
+                os.fsencode(os.path.realpath(library))
             ).hexdigest()[:16]
             expected = (
-                state / "lyricsmith" / "sweep" / f"ledger-{expected_digest}.jsonl"
+                state / "sample_tool" / "sweep" / f"ledger-{expected_digest}.jsonl"
             )
             self.assertEqual(
-                ak_sweep_ledger.ledger_path(library, _LYRICSMITH_LAYOUT, environ),
+                ak_sweep_ledger.ledger_path(library, _SAMPLE_LAYOUT, environ),
                 expected,
             )
 
@@ -81,8 +81,15 @@ class TestLedgerPath(unittest.TestCase):
             self.assertEqual(by_real, by_link)
             self.assertEqual(
                 by_real.parent,
-                Path(tmp) / ".local" / "state" / "tagsmith" / "sweep",
+                Path(tmp) / ".local" / "state" / "other_tool" / "sweep",
             )
+
+    def test_ledger_path_handles_symlink_loop_without_runtime_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            loop = Path(tmp) / "loop"
+            os.symlink(loop, loop)
+            path = ak_sweep_ledger.ledger_path(loop, _SAMPLE_LAYOUT, {"HOME": tmp})
+            self.assertEqual(path.parent.name, "sweep")
 
 
 class TestReadUnlinkedAndLedgerBytes(unittest.TestCase):
@@ -254,6 +261,38 @@ class TestFieldReaders(unittest.TestCase):
             ak_sweep_ledger.count(doc, "neg")
         with self.assertRaisesRegex(ak_sweep_ledger.LedgerLineError, "flag is not int"):
             ak_sweep_ledger.count(doc, "flag")
+
+    def test_append_line_unless_last_checks_line_boundary_and_rejects_newline(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger.jsonl"
+            ak_sweep_ledger.append_line(ledger, "prefix-tail")
+            with mock.patch.object(
+                ak_sweep_ledger, "ledger_bytes", wraps=ak_sweep_ledger.ledger_bytes
+            ) as spy:
+                ak_sweep_ledger.append_line_unless_last(ledger, "tail")
+            self.assertEqual(spy.call_count, 1)
+            self.assertEqual(ledger.read_bytes(), b"prefix-tail\ntail\n")
+            ak_sweep_ledger.append_line_unless_last(ledger, "tail")
+            self.assertEqual(ledger.read_bytes(), b"prefix-tail\ntail\n")
+            with self.assertRaises(ValueError):
+                ak_sweep_ledger.append_line(ledger, "a\nb")
+            with self.assertRaises(ValueError):
+                ak_sweep_ledger.append_line_unless_last(ledger, "a\nb")
+
+    def test_field_float_rejects_non_finite_values(self) -> None:
+        doc: dict[str, object] = {
+            "ok": 1.5,
+            "nan": float("nan"),
+            "inf": float("inf"),
+            "ninf": float("-inf"),
+        }
+        self.assertEqual(ak_sweep_ledger.field(doc, "ok", float), 1.5)
+        for key in ("nan", "inf", "ninf"):
+            with self.subTest(key=key):
+                with self.assertRaises(ak_sweep_ledger.LedgerLineError):
+                    ak_sweep_ledger.field(doc, key, float)
 
 
 if __name__ == "__main__":  # pragma: no cover - direct unittest invocation

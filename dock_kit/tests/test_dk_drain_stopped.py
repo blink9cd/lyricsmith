@@ -63,6 +63,7 @@ class StrandedJobTest(StrandedCase):
 
     def test_its_item_need_not_exist_any_more(self) -> None:
         (job,) = self.strand("Gone")
+        assert job.item is not None
         job.item.rmdir()
         (record,) = self.drain()
         self.assertEqual(record.summary, STOPPED_SUMMARY)

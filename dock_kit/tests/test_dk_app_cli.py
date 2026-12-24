@@ -371,7 +371,10 @@ class AppOptionsTest(AppCliCase):
 
     def test_signing_config_beside_another_mode_is_a_usage_error(self) -> None:
         message = self.usage_error("--mode", "drain", "--signing-config", "/x.toml")
-        self.assertIn("--signing-config goes with --mode install-app only", message)
+        self.assertIn(
+            "--signing-config goes with --mode build-portable or install-app only",
+            message,
+        )
 
     def test_help_lists_the_app_modes_and_options(self) -> None:
         out = io.StringIO()

@@ -92,12 +92,15 @@ public struct Strip: Equatable, Sendable {
     guard let status else { return Strip(running: nil, waiting: []) }
     let running = status.running.map {
       Running(
-        id: $0.jobID, title: Rows.title(ofItem: $0.item), line: line(of: $0, in: status.actions),
+        id: $0.jobID,
+        title: Rows.title(ofItem: $0.item, action: $0.action, in: status.actions),
+        line: line(of: $0, in: status.actions),
         progress: Progress.read($0.progressValues))
     }
     let waiting = status.waiting.map {
       Waiting(
-        id: $0.jobID, title: Rows.title(ofItem: $0.item),
+        id: $0.jobID,
+        title: Rows.title(ofItem: $0.item, action: $0.action, in: status.actions),
         label: RunDetails.label(ofAction: $0.action, in: status.actions))
     }
     return Strip(running: running, waiting: waiting)

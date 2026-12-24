@@ -442,6 +442,7 @@ class ParseJobFuzzTests(unittest.TestCase):
             )
         except dk_spool.JobError:
             return
+        assert job.item is not None
         self.assertTrue(job.item.is_absolute())
         self.assertRegex(job.job_id, dk_spool.JOB_ID_PATTERN.pattern)
 

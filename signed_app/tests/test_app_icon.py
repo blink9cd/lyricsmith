@@ -8,6 +8,7 @@ two-line SVG with the real tools, into a temporary folder only, when all three a
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -322,23 +323,61 @@ class PrebuiltIcnsTest(IconCase):
         self.assertNotEqual(out.read_bytes(), b"icns-stale-bytes")
         self.assertTrue(any(_INKSCAPE in call for call in self.fake.calls))
 
+    def test_prebuilt_icns_without_magic_header_raises_build_failed(self) -> None:
+        prebuilt = self.svg.with_name(app_icon.ICNS_NAME)
+        prebuilt.write_bytes(b"not-an-icns-file")
+        with self.assertRaisesRegex(app_bundle.BuildFailed, "icns"):
+            app_icon.build_icns(self.svg, self.out, run=_no_other_tool)
+
     @unittest.skipIf(sys.platform == "win32", "symlinks require elevated rights")
     def test_symlink_prebuilt_icns_raises_build_failed(self) -> None:
         target = self.svg.with_name("elsewhere.icns")
         target.write_bytes(b"icns-elsewhere")
         prebuilt = self.svg.with_name(app_icon.ICNS_NAME)
         prebuilt.symlink_to(target)
-        with self.assertRaisesRegex(app_bundle.BuildFailed, "symlink"):
+        with self.assertRaisesRegex(app_bundle.BuildFailed, "symbolic link|symlink"):
             app_icon.build_icns(self.svg, self.out, run=_no_other_tool)
 
     def test_prebuilt_copy_oserror_raises_build_failed(self) -> None:
         prebuilt = self.svg.with_name(app_icon.ICNS_NAME)
         prebuilt.write_bytes(b"icns-prebuilt-bytes")
         with (
-            mock.patch.object(shutil, "copyfile", side_effect=PermissionError("nope")),
+            mock.patch.object(
+                app_icon.atomic_write,
+                "replace_bytes",
+                side_effect=PermissionError("nope"),
+            ),
             self.assertRaisesRegex(app_bundle.BuildFailed, "copy AppIcon.icns failed"),
         ):
             app_icon.build_icns(self.svg, self.out, run=_no_other_tool)
+
+    def test_app_icon_imports_without_inkscape_locate(self) -> None:
+        probe = "_app_icon_no_inkscape_probe"
+        src = Path(__file__).resolve().parent.parent / "src" / "app_icon.py"
+        mod_spec = importlib.util.spec_from_file_location(probe, src)
+        assert mod_spec is not None and mod_spec.loader is not None
+        module = importlib.util.module_from_spec(mod_spec)
+        sys.modules[probe] = module
+        try:
+            with mock.patch.dict(sys.modules, {"inkscape_locate": None}):
+                mod_spec.loader.exec_module(module)
+        finally:
+            sys.modules.pop(probe, None)
+        self.assertTrue(hasattr(module, "build_icns"))
+
+    def test_prebuilt_icns_does_not_import_inkscape_locate(self) -> None:
+        prebuilt = self.svg.with_name(app_icon.ICNS_NAME)
+        prebuilt.write_bytes(b"icns-prebuilt-bytes")
+        with mock.patch.dict(sys.modules, {"inkscape_locate": None}):
+            out = app_icon.build_icns(self.svg, self.out, run=_no_other_tool)
+        self.assertEqual(out.read_bytes(), b"icns-prebuilt-bytes")
+
+    def test_svg_fallback_imports_inkscape_locate(self) -> None:
+        with (
+            mock.patch.dict(sys.modules, {"inkscape_locate": None}),
+            self.assertRaises(ModuleNotFoundError),
+        ):
+            app_icon.build_icns(self.svg, self.out, run=self.fake.run)
 
 
 if __name__ == "__main__":

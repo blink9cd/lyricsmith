@@ -11,7 +11,8 @@ import SwiftUI
 /// The selected run's title and subtitle (beside its cover while it runs), a waiting job's
 /// line under them, its progress bar, a finished row's picture strip (each pictured action's
 /// button under its picture), its track table (read through its action's own guide when it
-/// has one) or why it has none, and its fixed row of buttons: Show in Finder, each
+/// has one) or why it has none, under what the run left to review and its notes, and
+/// its fixed row of buttons: Show in Finder, run again where the manifest names it, each
 /// follow-up action no picture shows, Stop, and Remove, those that do not apply grayed.
 struct RunPane: View {
   /// The cover's side, in points.
@@ -20,18 +21,21 @@ struct RunPane: View {
   let model: StatusModel
 
   var body: some View {
-    if let detail = model.detail {
+    if let shown = model.shown {
+      let detail = shown.detail
       VStack(alignment: .leading, spacing: 12) {
-        header(detail)
-        progress(detail)
-        if let strip = model.pictureStrip {
+        header(shown)
+        progress(shown.progress)
+        if let strip = shown.strip {
           PictureStrip(content: strip, detail: detail) { press($0, on: detail) }
         }
-        if let text = model.noTrackListText {
+        CalloutBlock(callouts: shown.callouts)
+        RunNotes(notes: shown.notes)
+        if let text = shown.noTrackListText {
           Text(text).foregroundStyle(.secondary)
           Spacer()
         } else {
-          TrackTable(pane: model.tracks, columns: detail.tracks?.detailFields ?? [])
+          TrackTable(pane: shown.tracks, columns: detail.tracks?.detailFields ?? [])
         }
         buttons(detail)
       }
@@ -50,9 +54,10 @@ struct RunPane: View {
   }
 
   /// The title and summary, with the cover beside them when there is one.
-  private func header(_ detail: RunDetail) -> some View {
-    HStack(spacing: 12) {
-      if let cover = model.cover {
+  private func header(_ shown: ShownPane) -> some View {
+    let detail = shown.detail
+    return HStack(spacing: 12) {
+      if let cover = shown.cover {
         Image(nsImage: cover.image)
           .resizable()
           .scaledToFit()
@@ -68,12 +73,14 @@ struct RunPane: View {
     }
   }
 
-  /// The running run's determinate progress bar, once its own record lists its tracks.
+  /// The running run's progress bar, once its own record lists its tracks: filled as far as
+  /// DockCore's ``PaneProgress`` says, or moving during a stage that counts nothing.
   @ViewBuilder
-  private func progress(_ detail: RunDetail) -> some View {
-    if model.selectionIsRunning, case .rows(let rows) = model.tracks, !rows.isEmpty {
-      let done = TrackProgress.of(rows)
-      ProgressView(value: Double(done.done), total: Double(done.total))
+  private func progress(_ progress: PaneProgress?) -> some View {
+    switch progress {
+    case .share(let share)?: ProgressView(value: share)
+    case .working?: ProgressView().progressViewStyle(.linear)
+    case nil: EmptyView()
     }
   }
 
@@ -87,8 +94,10 @@ struct RunPane: View {
     }
   }
 
-  /// What pressing a button with *intent* does: reveal the item, or ask the model to run it.
+  /// What pressing a button with *intent* does: reveal the item, or ask the model to run it;
+  /// nothing while the pane still shows the run selected before (``StatusModel/takesPress(on:)``).
   private func press(_ intent: PaneIntent, on detail: RunDetail) {
+    guard model.takesPress(on: detail) else { return }
     switch intent {
     case .reveal: model.reveal(detail)
     case .perform(let action): model.request(action, on: detail)
@@ -96,8 +105,59 @@ struct RunPane: View {
   }
 }
 
+/// What the run left to review: a line each, one to review with an orange mark, a hint in
+/// gray. Nothing, not even a gap, when there is none.
+struct CalloutBlock: View {
+  let callouts: [ShownCallout]
+
+  var body: some View {
+    if !callouts.isEmpty {
+      VStack(alignment: .leading, spacing: 4) {
+        ForEach(Array(callouts.enumerated()), id: \.offset) { line($0.element) }
+      }
+    }
+  }
+
+  /// One callout, its tone in its symbol, its color, and what VoiceOver reads first.
+  private func line(_ callout: ShownCallout) -> some View {
+    let review = callout.tone == .review
+    return HStack(alignment: .firstTextBaseline, spacing: 6) {
+      Image(systemName: review ? "exclamationmark.circle.fill" : "info.circle")
+        .foregroundStyle(review ? Color.orange : Color.secondary)
+      Text(callout.text)
+        .foregroundStyle(review ? Color.primary : Color.secondary)
+        .lineLimit(RunNotes.maxTextLines)
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("\(review ? "To review" : "Hint"): \(callout.text)")
+  }
+}
+
+/// The run's notes about the whole item, a line each, directly above its tracks: at most
+/// ``TrackReasons/maxLines`` of them, the last then counting the rest.
+struct RunNotes: View {
+  /// The most lines one note or callout may wrap to, so a long one, whose words come from
+  /// the run's record, cannot push the tracks out of view.
+  static let maxTextLines = 3
+
+  let notes: [String]
+
+  var body: some View {
+    if !notes.isEmpty {
+      VStack(alignment: .leading, spacing: 1) {
+        ForEach(Array(notes.enumerated()), id: \.offset) {
+          Text($0.element).lineLimit(Self.maxTextLines)
+        }
+      }
+      .font(.callout)
+      .foregroundStyle(.secondary)
+    }
+  }
+}
+
 /// The track table: a name, an outcome drawn in its tone, and one column per detail, with
-/// each row's reason lines under it in gray, across every column.
+/// each row's reason lines, or what the run changed in it, under it in gray, across every
+/// column.
 struct TrackTable: View {
   let pane: TrackPane
   let columns: [DetailField]
@@ -124,9 +184,11 @@ struct TrackTable: View {
               Text(row.outcome).foregroundStyle(Self.color(row.tone))
               ForEach(Array(row.details.enumerated()), id: \.offset) { Text($0.element) }
             }
-            if !row.reasons.isEmpty {
+            // A row has one or the other: reasons on a look, changes when done.
+            let lines = row.reasons + row.changes
+            if !lines.isEmpty {
               GridRow {
-                reasons(row.reasons)
+                reasons(lines)
                   .gridCellColumns(2 + columns.count)
               }
             }
@@ -137,7 +199,7 @@ struct TrackTable: View {
     }
   }
 
-  /// A row's reason lines, in the caption font and gray.
+  /// A row's reason or change lines, in the caption font and gray.
   private func reasons(_ lines: [String]) -> some View {
     VStack(alignment: .leading, spacing: 1) {
       ForEach(Array(lines.enumerated()), id: \.offset) { Text($0.element) }

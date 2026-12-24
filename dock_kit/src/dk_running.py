@@ -297,7 +297,7 @@ class RunWatch:
         running = Running(
             job_id=self._job.job_id,
             action=self._job.action,
-            item=str(self._job.item),
+            item=self._job.item_text,
             started=self._started,
             pgid=pid,
             drainer_pid=os.getpid(),

@@ -1,7 +1,8 @@
 import Foundation
 
 /// The gray lines under a row worth a look: why it was flagged, why it failed, or what its
-/// outcome means, each worded by the manifest's `reasons` and `notes`, never in code.
+/// outcome means, each worded by the manifest's `reasons` and `notes`, never in code. And
+/// the lines the record itself words: what a run changed in a track, and its own notes.
 public enum TrackReasons {
   /// The most lines a row shows; past it the last line counts the rest.
   public static let maxLines = 5
@@ -13,6 +14,24 @@ public enum TrackReasons {
       objects(at: track.value(at: source.path)).map { fill(source.text, from: $0) }
     }
     if let note = spec.notes[outcome] { lines.append(note) }
+    return capped(lines)
+  }
+
+  /// What the run changed in *track*, as the list at *path* words it, capped as
+  /// ``lines(track:outcome:spec:)`` is; none without a path.
+  static func changes(track: JSONValue, path: String?) -> [String] {
+    capped(path.map { recorded(track.value(at: $0)) } ?? [])
+  }
+
+  /// Each entry of the list *value* as a line, by ``shown(_:)``, so an entry that is no
+  /// text is never hidden; none for anything but a list.
+  static func recorded(_ value: JSONValue?) -> [String] {
+    guard case .array(let entries)? = value else { return [] }
+    return entries.map { shown($0) }
+  }
+
+  /// *lines*, or past ``maxLines`` the first of them and `and <n> more`.
+  static func capped(_ lines: [String]) -> [String] {
     guard lines.count > maxLines else { return lines }
     let shown = maxLines - 1
     return Array(lines.prefix(shown)) + ["and \(lines.count - shown) more"]

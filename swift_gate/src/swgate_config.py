@@ -56,12 +56,15 @@ def read_config(
         )
         if found is None:
             return Config()
+        # Nested Swift packages legitimately exclude shared local package sources
+        # reached via parent-relative paths, so allow_outside_base is enabled here.
         excludes = pyproject_config.read_path_lists(
             start,
             table=_TABLE,
             keys=(_EXCLUDE_KEY,),
             is_file=is_file,
             read_text=read_text,
+            allow_outside_base=True,
         )[_EXCLUDE_KEY]
     except pyproject_config.ConfigError as exc:
         # One exit-2 class for the whole tool: callers catch swgate_model's ConfigError.

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sy_cases  # noqa: E402 - puts the tool, src/ and album's fixtures on the path
 import sy_request as rq  # noqa: E402 - import follows the sys.path bootstrap above
 from lyrics_heard import Heard  # noqa: E402 - import follows the sys.path bootstrap above
+from lyrics_model import SyncedLyrics, parse_lrc  # noqa: E402 - follows the bootstrap
 from sy_lines import Span  # noqa: E402 - import follows the sys.path bootstrap above
 from sy_text import NO_LINE  # noqa: E402 - import follows the sys.path bootstrap above
 from lyrics_heard_store import (  # noqa: E402 - import follows the sys.path bootstrap above
@@ -53,6 +54,11 @@ MALFORMED: tuple[dict[str, object], ...] = (
     {"frame_seconds": 0},
     {"frame_seconds": True},
     {"frame_seconds": float("nan")},
+    {"frame_seconds": 10**400},
+    # Longer than any track is decoded, or too large to multiply.
+    {"frames": 10**9},
+    {"frames": 10**400},
+    {"frames": 10**300, "frame_seconds": 1e300},
     {"spans": {"a": 1}},
     {"spans": [[0, 2, 0.5]]},
     {"spans": [[0, 2, 0.5], [1, 4, 1.0]]},
@@ -91,6 +97,27 @@ BAD_REQUESTS = (
     '{"audio": "a", "model_dir": "m", "whisper_model_dir": "d", "ids": [], "line_of": []}',
     "{" + FIELDS.replace('"w"', "7") + ', "ids": [], "line_of": []}',
 )
+#: `REQUEST` with every line's known start; line 2, after the last letter, has one too.
+HELD_REQUEST = dataclasses.replace(REQUEST, starts_ms=(0, 1500, 1500))
+#: Each value that is no list of line starts for `REQUEST`, whose letters reach line 1.
+BAD_STARTS: tuple[object, ...] = (
+    "0",
+    7,
+    False,
+    {"a": 0},
+    [0, True],
+    [0, 1.5],
+    [0, None],
+    [-1, 5],
+    [5, 4],
+    [0, rq.MAX_START_MS + 1],
+    [0, 10**400],
+    [0],
+    [],
+)
+#: A reply aligned near known line times, and one no path fitted.
+HELD = dataclasses.replace(GOOD, lost=-0.01)
+NO_FIT = rq.Reply(rq.STATUS_NO_FIT, 10, 0.02, (), SUNG)
 #: Any token sequence's line map: a line index, or a separator's `NO_LINE`.
 LINE_OF = hs.lists(hs.integers(NO_LINE, 50), max_size=20)
 
@@ -114,12 +141,43 @@ class RequestTest(sy_cases.IsolatedCase):
         request = dataclasses.replace(REQUEST, ids=ids, line_of=tuple(line_of))
         self.assertEqual(rq.load_request(rq.dump_request(request)), request)
 
+    def test_a_request_always_says_whether_it_has_line_starts(self) -> None:
+        self.assertIsNone(json.loads(rq.dump_request(REQUEST))["starts_ms"])
+        dumped = rq.dump_request(HELD_REQUEST)
+        self.assertEqual(json.loads(dumped)["starts_ms"], [0, 1500, 1500])
+        self.assertEqual(rq.load_request(dumped), HELD_REQUEST)
+
+    def test_line_starts_that_are_not_every_lines_in_order_are_refused(self) -> None:
+        good = json.loads(rq.dump_request(REQUEST))
+        for starts in BAD_STARTS:
+            with self.subTest(starts=starts):
+                with self.assertRaisesRegex(rq.ReplyError, "start"):
+                    rq.load_request(json.dumps(good | {"starts_ms": starts}))
+
+    def test_the_latest_stamp_a_lrc_can_hold_is_a_start(self) -> None:
+        lyrics = parse_lrc("[999999999:59.999]last")
+        assert isinstance(lyrics, SyncedLyrics)
+        latest = lyrics.lines[0].ms
+        self.assertEqual(latest, rq.MAX_START_MS)
+        request = dataclasses.replace(REQUEST, starts_ms=(0, latest))
+        self.assertEqual(rq.load_request(rq.dump_request(request)), request)
+
     def test_a_reply_round_trips(self) -> None:
         self.assertEqual(rq.load_reply(rq.dump_reply(GOOD), 2), GOOD)
 
     def test_too_long_carries_no_spans(self) -> None:
         reply = rq.Reply(rq.STATUS_TOO_LONG, 3, 0.02, (), SUNG)
         self.assertEqual(rq.load_reply(rq.dump_reply(reply), 9), reply)
+
+    def test_a_reply_may_be_as_long_as_the_longest_track(self) -> None:
+        for frames, taken in ((3600, True), (3601, True), (3602, False)):
+            reply = rq.Reply(rq.STATUS_TOO_LONG, frames, 1.0, (), SUNG)
+            with self.subTest(frames=frames):
+                if taken:
+                    self.assertEqual(rq.load_reply(rq.dump_reply(reply), 9), reply)
+                    continue
+                with self.assertRaisesRegex(rq.ReplyError, "longest track"):
+                    rq.load_reply(rq.dump_reply(reply), 9)
 
     def test_a_reply_of_no_frames_is_not_negative(self) -> None:
         reply = rq.Reply(rq.STATUS_TOO_LONG, 0, 0.02, (), SUNG)
@@ -195,11 +253,56 @@ class RequestTest(sy_cases.IsolatedCase):
     @given(hs.text())
     def test_fuzz_load_reply(self, text: str) -> None:
         # The request's loader is held to the same bar: refused, never a crash.
-        for load in (lambda: rq.load_reply(text, 2), lambda: rq.load_request(text)):
+        for load in (
+            lambda: rq.load_reply(text, 2),
+            lambda: rq.load_reply(text, 2, held=True),
+            lambda: rq.load_request(text),
+        ):
             try:
                 load()
             except rq.ReplyError:
                 pass
+
+    def test_a_held_reply_round_trips_with_the_clarity_it_lost(self) -> None:
+        for reply in (HELD, dataclasses.replace(HELD, lost=0.5), NO_FIT):
+            with self.subTest(status=reply.status, lost=reply.lost):
+                loaded = rq.load_reply(rq.dump_reply(reply), 2, held=True)
+                self.assertEqual(loaded, reply)
+
+    def test_a_held_request_still_takes_too_long_and_not_sung(self) -> None:
+        too_long = rq.Reply(rq.STATUS_TOO_LONG, 3, 0.02, (), SUNG)
+        for reply in (too_long, rq.NotSung(UNSUNG, HEARD_TEXT)):
+            with self.subTest(reply=reply):
+                loaded = rq.load_reply(rq.dump_reply(reply), 9, held=True)
+                self.assertEqual(loaded, reply)
+
+    def test_a_held_ok_reply_needs_a_finite_number_lost(self) -> None:
+        good = json.loads(rq.dump_reply(HELD))
+        for lost in (None, True, "0.1", float("nan"), float("-inf"), 10**400):
+            with self.subTest(lost=str(lost)[:10]):
+                with self.assertRaisesRegex(rq.ReplyError, "lost"):
+                    rq.load_reply(json.dumps(good | {"lost": lost}), 2, held=True)
+        del good["lost"]
+        with self.assertRaisesRegex(rq.ReplyError, "lost"):
+            rq.load_reply(json.dumps(good), 2, held=True)
+
+    def test_a_no_fit_reply_carries_no_spans_and_no_lost(self) -> None:
+        good = json.loads(rq.dump_reply(NO_FIT))
+        for change in ({"lost": 0.0}, {"spans": [[0, 2, 0.5], [3, 4, 1.0]]}):
+            with self.subTest(change=change):
+                with self.assertRaises(rq.ReplyError):
+                    rq.load_reply(json.dumps(good | change), 2, held=True)
+
+    def test_a_reply_to_a_request_with_no_line_starts_is_never_a_held_one(
+        self,
+    ) -> None:
+        for reply in (HELD, dataclasses.replace(HELD, lost=0.0), NO_FIT):
+            with self.subTest(status=reply.status, lost=reply.lost):
+                with self.assertRaises(rq.ReplyError):
+                    rq.load_reply(rq.dump_reply(reply), 2)
+        absent = json.loads(rq.dump_reply(GOOD))
+        del absent["lost"]
+        self.assertEqual(rq.load_reply(json.dumps(absent), 2), GOOD)
 
     def test_deep_nesting_is_refused_not_a_crash(self) -> None:
         with self.assertRaises(rq.ReplyError):

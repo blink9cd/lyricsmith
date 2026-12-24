@@ -4,6 +4,8 @@ import Foundation
 public enum Intent: Equatable, Sendable {
   /// Run *action* on *item*, an absolute path, through the queue.
   case action(ActionInfo, item: String)
+  /// Run a global *action* (no item) through the queue.
+  case globalAction(ActionInfo)
   /// Stop the running job, whose action waits *graceSeconds* after its signal before it
   /// kills; nil when the status does not say.
   case stop(jobID: String, graceSeconds: Double?)
@@ -15,6 +17,8 @@ public enum Intent: Equatable, Sendable {
     switch self {
     case .action(let info, let item):
       return Commands.enqueue(settings, action: info.name, items: [URL(filePath: item)])
+    case .globalAction(let info):
+      return Commands.enqueueGlobal(settings, action: info.name)
     case .stop(let jobID, _):
       return Commands.stop(settings, jobID: jobID)
     case .remove(let jobID):
@@ -25,17 +29,20 @@ public enum Intent: Equatable, Sendable {
   /// Its button's title, which also names it in the status line.
   public var title: String {
     switch self {
-    case .action(let info, _): return info.label
+    case .action(let info, _), .globalAction(let info): return info.label
     case .stop: return "Stop"
     case .remove: return "Remove"
     }
   }
 
-  /// The item an action queues a job for, or nil for a stop or a remove, which queue
-  /// nothing. The window selects that job once it shows up, as a drop selects its own.
+  /// The item an action queues a job for (`""` for a global action), or nil for a stop or
+  /// a remove, which queue nothing. The window selects that job once it shows up.
   public var queuedItem: String? {
-    guard case .action(_, let item) = self else { return nil }
-    return item
+    switch self {
+    case .action(_, let item): return item
+    case .globalAction: return ""
+    case .stop, .remove: return nil
+    }
   }
 
   /// Its bound in seconds: none for an action, whose drainer each action's own timeout
@@ -43,7 +50,7 @@ public enum Intent: Equatable, Sendable {
   /// kills; 30 s for a remove.
   public var timeoutSeconds: Double? {
     switch self {
-    case .action: return nil
+    case .action, .globalAction: return nil
     case .stop(_, let grace): return Commands.stopBound(graceSeconds: grace)
     case .remove: return Commands.boundSeconds
     }
@@ -74,6 +81,9 @@ public struct RunDetail: Sendable {
   public let waitNote: String?
   /// How the job's record is read: its action's own guide, else the manifest's.
   public let tracks: TracksSpec?
+  /// Where its record names its before and after: its action's own `media`, else the
+  /// manifest's.
+  public let media: MediaSpec?
   /// The manifest's actions, `run` first, in button order: the pane's fixed row.
   public let actions: [ActionInfo]
   /// Whether a newer running, waiting, or finished job names the same item, a clear aside.
@@ -83,6 +93,22 @@ public struct RunDetail: Sendable {
 
   /// What a waiting job's pane says while another job runs.
   public static let startsAfterText = "Starts after the run in progress."
+
+  /// The folder the record's file sits in, which its media paths are relative to and must
+  /// stay inside; nil with no record.
+  public var recordDir: String? {
+    recordPath.map { ($0 as NSString).deletingLastPathComponent }
+  }
+
+  /// What this finished run left to review: its action's callouts, filled from the row's
+  /// values and *loaded*, its record as read (nil when it could not be). None once a newer
+  /// job names the item or its newest run was cleared, since the item may have changed.
+  public func callouts(loaded: JSONValue?) -> [ShownCallout] {
+    guard row.isNewestForItem, let record,
+      let declaring = actions.first(where: { $0.name == row.action })
+    else { return [] }
+    return Callouts.evaluate(specs: declaring.callouts, values: record.values, record: loaded)
+  }
 
   /// What this run can do now: each offered action, then Stop or Remove where the row
   /// allows. The pane draws ``buttons``, whose enabled slots are exactly these.
@@ -98,6 +124,8 @@ public struct RunDetail: Sendable {
     switch intent {
     case .action(let info, _):
       return Confirmations.action(info, itemName: row.title)
+    case .globalAction(let info):
+      return Confirmations.action(info, itemName: "")
     case .stop:
       return Confirmations.stop(itemName: row.title, label: label)
     case .remove:
@@ -134,8 +162,9 @@ public enum RunDetails {
       graceSeconds: running?.graceSeconds,
       waitNote: waitNote(jobID: jobID, in: status),
       // An action keeping a record of its own (Sync timing) reads it through its own guide.
-      tracks: action?.tracks ?? status.tracks, actions: status.actions,
-      hasNewerJob: !Rows.newestJobs(status, honoringClears: false).contains(jobID),
+      tracks: action?.tracks ?? status.tracks, media: action?.media ?? status.media,
+      actions: status.actions,
+      hasNewerJob: !item.isEmpty && !Rows.newestJobs(status, honoringClears: false).contains(jobID),
       itemCleared: status.clearedItems.contains(item))
   }
 
@@ -158,8 +187,11 @@ public enum RunDetails {
   public static func newJob(
     forItem item: String, in status: StatusDocument, excluding: Set<String>
   ) -> String? {
-    let newest = Rows.newestJobs(status)
     let pairs = zip(Rows.rows(status), items(status))
+    if item.isEmpty {
+      return pairs.first { $0.1.isEmpty && !excluding.contains($0.0.id) }?.0.id
+    }
+    let newest = Rows.newestJobs(status)
     return pairs.first {
       $0.1 == item && newest.contains($0.0.id) && !excluding.contains($0.0.id)
     }?.0.id
@@ -184,7 +216,7 @@ public enum RecordPath {
     let parts = record.split(separator: "/", omittingEmptySubsequences: false)
     guard !parts.contains(where: { $0.isEmpty || $0 == ".." }) else { return nil }
     let folder = base ?? item
-    guard !folder.unicodeScalars.contains("\0") else { return nil }
+    guard !folder.isEmpty, !folder.unicodeScalars.contains("\0") else { return nil }
     // The kit writes only an absolute, non-root base; any other would be read against the
     // app's own working folder or treat the whole filesystem as the containment base.
     if let base {

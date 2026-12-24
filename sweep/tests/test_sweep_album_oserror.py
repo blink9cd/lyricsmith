@@ -228,12 +228,12 @@ class LaunchFailedChangedListTest(AlbumErrorCase):
         listed = self.tmp / "changed.txt"
         result = self.main("--changed-list", str(listed))
         notice = (
-            "Artist A/First: every MP3 of the album is listed in --changed-list, as "
+            "Artist A/First: every track of the album is listed in --changed-list, as "
             "the album tool could not start"
         )
         self.assertIn(notice, result.stderr)
         self.assertNotIn(
-            "Artist A/First: every MP3 of the album is listed in "
+            "Artist A/First: every track of the album is listed in "
             "--changed-list, as the album tool left",
             result.stderr,
         )

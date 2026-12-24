@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from os import lstat  # named here, so a test can hand the guards a Windows-shaped look
 from pathlib import Path
 from types import MappingProxyType
@@ -31,7 +32,7 @@ from typing import Final
 
 from ak_errors import AlbumUnusableError, NoRunError
 from ak_files import is_link_entry
-from ak_layout import ToolLayout
+from ak_layout import ToolLayout, _require_segment
 
 #: The index a run folder's undo reads.
 MANIFEST_NAME: Final = "manifest.json"
@@ -44,8 +45,8 @@ _SUFFIX_JOIN: Final = "-"
 #: A new folder's mode unless a caller asks for less: ``mkdir``'s own, before the umask.
 _NEW_FOLDER_MODE: Final = 0o777
 #: The suffixes `make_exclusive_dir` writes, from ``NO_SUFFIX + 1``: a number with no
-#: leading zero, in ASCII digits, as an ``int`` formats one.
-_SUFFIX: Final = "([2-9]|[1-9][0-9]+)"
+#: leading zero, in ASCII digits, capped at 10 digits so `int()` never hits the digit limit.
+_SUFFIX: Final = "([2-9]|[1-9][0-9]{1,9})"
 #: How many digits each strftime directive a run id may use always writes. ``%Y``
 #: writes four for any year from 1000; a run starts long after that.
 _DIRECTIVE_DIGITS: Final = MappingProxyType(
@@ -148,7 +149,11 @@ def refuse_linked_run_folder(album: Path, layout: ToolLayout) -> None:
 def run_parent(album: Path, layout: ToolLayout) -> Path | None:
     """*album*'s run folder when it exists and is no link or junction, else None."""
     folder = album / layout.run_folder_name
-    return folder if folder.is_dir() and not is_link_or_junction(folder) else None
+    try:
+        found = lstat(folder)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return folder if not is_link_entry(found) and stat.S_ISDIR(found.st_mode) else None
 
 
 def manifest_present(run_dir: Path) -> bool:
@@ -180,7 +185,11 @@ def _is_run(entry: Path) -> bool:
     run: its reader then fails on it and says why, where passing over it would let a
     plain undo land on an older run.
     """
-    if is_link_or_junction(entry) or not entry.is_dir():
+    try:
+        found = lstat(entry)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    if is_link_entry(found) or not stat.S_ISDIR(found.st_mode):
         return False
     try:
         return manifest_present(entry)
@@ -189,7 +198,12 @@ def _is_run(entry: Path) -> bool:
 
 
 def run_folder(album: Path, run_id: str, layout: ToolLayout) -> Path:
-    """Where run *run_id* lives, or would be created: its name in the run folder."""
+    """Where run *run_id* lives, or would be created: its name in the run folder.
+
+    Raises `ValueError` unless *run_id* matches `RUN_ID_PATTERN`.
+    """
+    if run_order(run_id) is None:
+        raise ValueError(f"invalid run id: {run_id!r}")
     return album / layout.run_folder_name / run_id
 
 
@@ -216,6 +230,7 @@ def make_exclusive_dir(
     try is one exclusive ``mkdir``; *parent* must exist. The folder is made with
     *mode*, narrowed by the umask, so it never exists with a wider one.
     """
+    _require_segment("base", base)
     suffix = NO_SUFFIX
     while True:
         named = base if suffix == NO_SUFFIX else f"{base}{_SUFFIX_JOIN}{suffix}"

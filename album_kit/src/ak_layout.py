@@ -9,11 +9,20 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import PureWindowsPath
 
 
 def _require_segment(field: str, value: str) -> None:
     """Raise `ValueError` unless *value* is a non-empty single path segment."""
-    if not value or value in (".", "..") or "/" in value or "\\" in value:
+    has_control = any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+    if (
+        not value
+        or value in (".", "..")
+        or "/" in value
+        or "\\" in value
+        or has_control
+        or bool(PureWindowsPath(value).drive)
+    ):
         raise ValueError(f"{field} must be a non-empty single path segment: {value!r}")
 
 

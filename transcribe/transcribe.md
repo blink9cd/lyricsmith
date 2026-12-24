@@ -90,7 +90,8 @@ whatever its extension, and followed when it is a link, because naming it is the
 choice. It must be a regular file: a FIFO, socket, or device is a setup error, since
 `whisper-cli` would block on it for its whole bound or read it without end. A `.lrc` or `.txt`
 (in any case) is a setup error too: its outputs would be the file itself. `--extensions` filters only a folder walk,
-and refuses `lrc` and `txt` (in any case, with or without the dot) for the same reason. The
+and refuses `lrc` and `txt` (in any case, with or without the dot) for the same reason, and
+`ttml`, which holds `sync`'s word times. The
 walk skips every file and folder whose name starts with `.`, and does not follow a symlinked
 folder. A linked file it finds is a `skipped (linked)` row and is never transcribed, as
 `lyricsmith album` skips a linked audio track; name it with `--path` to transcribe it. A matching name
@@ -139,9 +140,18 @@ then the `.txt`: a failure between the two leaves an ours `.lrc` that `--overwri
 never a `.txt` alone. The temporary folder is removed whether the file succeeds or fails, and
 a failed file also removes any destination folder it created, an `--output-dir` mirror folder
 among them, while that folder is empty.
-Neither rename leaves a half-written file, so an interrupted run leaves no partial output; an
-interrupt between the two renames is the same as that failure: an ours `.lrc` with no `.txt`,
-which `--overwrite` repairs.
+Neither rename leaves a half-written file, so an interrupted run leaves no partial output. A
+Ctrl-C from the first rename on waits until both are made and the file's row has printed, then
+stops the run, so a `.ttml` removed for the file (below) is always named. A run killed outright
+between the renames leaves an ours `.lrc` with no `.txt`, and maybe a stale `.ttml` beside it;
+`--overwrite` repairs both.
+
+A `.ttml` that `sync --word-times` made from an earlier `.lrc` is removed as soon as the new
+`.lrc` is in place, and the track's row says so (`../sync/sync.md`, *Word times*). One `sync`
+did not write is left alone. A `.ttml` that could not be removed, or could not be checked
+because the `.lrc` could not be read, stays with a `warning:` line on the row, and the track
+still counts as transcribed or overwritten. If the `.txt` rename then fails, the `failed` row
+gives the write error first, then the same line about the `.ttml`.
 
 A file whose output location cannot be checked (a folder above it that cannot be searched)
 is that file's `failed` row, and the run goes on.
@@ -288,7 +298,7 @@ bound (as its platform table says), so there the call is bounded in time only.
 | --- | --- |
 | `0` | every file transcribed, overwritten, skipped (a linked one among them), refused, or left `under the floor` (and `--embed`, if given, succeeded); under `fetch-models`, every model present or downloaded |
 | `1` | any file failed (an output pair another file already claims, or a name that is not a regular file, among them), a folder under `--path` could not be read, or `--embed` failed; under `fetch-models`, any model failed |
-| `2` | a setup error found before any file is touched: no working `whisper-cli` (missing, unreadable, not executable, or printing no version), a missing or unreadable model, a `--path` that does not exist, cannot be read, is not a folder or a regular file, or names a `.lrc` or `.txt`, or an unusable option value (`--extensions lrc` or `txt` among them) |
+| `2` | a setup error found before any file is touched: no working `whisper-cli` (missing, unreadable, not executable, or printing no version), a missing or unreadable model, a `--path` that does not exist, cannot be read, is not a folder or a regular file, or names a `.lrc` or `.txt`, or an unusable option value (`--extensions lrc`, `txt`, or `ttml` among them) |
 
 A shared library or a sibling tool's module that cannot be located, or that a same-named
 module would shadow, also exits `2`, before anything runs: see *Exit codes* in

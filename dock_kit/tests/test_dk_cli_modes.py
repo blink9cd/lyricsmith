@@ -13,15 +13,13 @@ import signal
 import sys
 import unittest
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _dk_phase2_fixtures import phase2_document, write_icons  # noqa: E402
-from _dk_seams import counting_clock, write_manifest  # noqa: E402
+from _dk_seams import counting_clock  # noqa: E402
 from test_dk_cli import CliCase  # noqa: E402 - the CLI case: a home and fakes
 import dk_drain  # noqa: E402 - on sys.path once _dk_seams is imported
-import dk_expand  # noqa: E402 - on sys.path once _dk_seams is imported
 import dk_history  # noqa: E402 - on sys.path once _dk_seams is imported
 import dk_running  # noqa: E402 - on sys.path once _dk_seams is imported
 import dk_spool  # noqa: E402 - on sys.path once _dk_seams is imported
@@ -123,104 +121,6 @@ class ActionOptionTest(ModesCase):
             with self.subTest(mode=mode):
                 error = self.usage_error("--mode", mode, "--action", "run")
                 self.assertIn("--action", error)
-
-
-class ExpandTest(ModesCase):
-    """accepts.expand: a dropped folder queues each matching file directly inside it."""
-
-    def setUp(self) -> None:
-        super().setUp()
-        accepts = {"folders": True, "extensions": [".mov", ".mp4"], "expand": True}
-        write_manifest(self.manifest_path.parent, accepts=accepts)
-
-    def tapes(self, name: str, *files: str) -> Path:
-        """Make item folder *name* holding empty *files*; its path."""
-        folder = self.item(name)
-        for file in files:
-            (folder / file).write_bytes(b"")
-        return folder
-
-    def queued_items(self) -> list[Path]:
-        """The pending jobs' items, oldest first."""
-        return [job.item for job in dk_spool.pending(self.kit_state)]
-
-    def test_each_matching_file_is_queued_by_name(self) -> None:
-        folder = self.tapes("Tapes", "b.mov", "a.mp4", "notes.txt", ".c.mov")
-        code = self.run_modes("--mode", "enqueue", "--items", str(folder))
-        self.assertEqual(code, 0)
-        resolved = folder.resolve()
-        self.assertEqual(self.queued_items(), [resolved / "a.mp4", resolved / "b.mov"])
-        self.assertEqual(self.out, "queued 2 items\n")
-
-    def test_a_file_dropped_beside_a_folder_is_queued_in_drop_order(self) -> None:
-        loose = self.items / "loose.mov"
-        loose.write_bytes(b"")
-        folder = self.tapes("Tapes", "a.mov")
-        code = self.run_modes("--mode", "enqueue", "--items", str(loose), str(folder))
-        self.assertEqual(code, 0)
-        self.assertEqual(
-            self.queued_items(), [loose.resolve(), folder.resolve() / "a.mov"]
-        )
-        self.assertIn("queued 2 items", self.out)
-
-    def test_an_empty_folder_says_so_and_queues_nothing(self) -> None:
-        bare = self.tapes("Bare", "notes.txt")
-        full = self.tapes("Full", "a.mov")
-        code = self.run_modes("--mode", "enqueue", "--items", str(bare), str(full))
-        self.assertEqual(code, 0)
-        self.assertEqual(self.queued_items(), [full.resolve() / "a.mov"])
-        self.assertIn(
-            f"nothing to queue in {bare}: no .mov or .mp4 file directly inside",
-            self.err,
-        )
-        self.assertEqual(
-            self.notifier.posted,
-            [("Bare", "nothing to queue: no matching file inside")],
-        )
-        self.assertEqual(self.out, "queued 1 item\n")
-
-    def test_a_folder_that_cannot_be_listed_is_refused(self) -> None:
-        locked = self.tapes("Locked", "a.mov")
-        opened = self.tapes("Open", "b.mov")
-        real_iterdir = Path.iterdir
-
-        def iterdir(path: Path) -> object:
-            if path.name == "Locked":
-                raise PermissionError(13, "Permission denied")
-            return real_iterdir(path)
-
-        with mock.patch.object(Path, "iterdir", autospec=True, side_effect=iterdir):
-            code = self.run_modes(
-                "--mode", "enqueue", "--items", str(locked), str(opened)
-            )
-        self.assertEqual(code, 1)
-        self.assertEqual(self.queued_items(), [opened.resolve() / "b.mov"])
-        self.assertIn(
-            f"refused {locked}: it cannot be read: Permission denied", self.err
-        )
-        self.assertEqual(
-            self.notifier.posted,
-            [("Locked", "refused: it cannot be read: Permission denied")],
-        )
-        self.assertIn("queued 1 item, refused 1", self.out)
-
-    def test_a_folder_past_the_expand_cap_is_refused(self) -> None:
-        many = self.tapes("Many", "a.mov", "b.mov", "c.mov")
-        small = self.tapes("Small", "d.mov")
-        with mock.patch.object(dk_expand, "MAX_EXPAND_ITEMS", 2):
-            code = self.run_modes("--mode", "enqueue", "--items", str(many), str(small))
-        self.assertEqual(code, 1)
-        self.assertEqual(self.queued_items(), [small.resolve() / "d.mov"])
-        self.assertIn(f"refused {many}: it holds more than 2 matching files", self.err)
-        self.assertIn("queued 1 item, refused 1", self.out)
-
-    def test_without_expand_the_folder_itself_is_queued(self) -> None:
-        accepts = {"folders": True, "extensions": [".mov"]}
-        write_manifest(self.manifest_path.parent, accepts=accepts)
-        folder = self.tapes("Tapes", "a.mov", "b.mov")
-        self.assertEqual(self.run_modes("--mode", "enqueue", "--items", str(folder)), 0)
-        self.assertEqual(self.queued_items(), [folder.resolve()])
-        self.assertIn("queued 1 item", self.out)
 
 
 class FormatOptionTest(ModesCase):

@@ -2,6 +2,58 @@
 
 Notable changes to lyricsmith, newest first.
 
+## 0.8.0 - 2026-12-23
+
+### Added
+
+- `sync --word-times` also writes each timed track's word times, a start and an end for every
+  word, to a `.ttml` beside its `.lrc`, for players that read word timing. A track timed before
+  can get one too, whether `sync`, a provider, or a person timed it, its `.lrc` left alone. The
+  words of a track someone else timed follow its `.lrc`'s line times. Some tracks get none, such
+  as one `sync` timed whose median line confidence is under 0.30 or whose new line starts do not
+  match its `.lrc`, one someone else timed whose line times do not fit the singing, or one whose
+  `.lrc` has word times already; the track's row says why. Each file names the `.lrc` it was
+  made from. When `album`, `transcribe`, or `sync` changes that `.lrc`, it removes the stale
+  `.ttml` and says so, or warns when it cannot. `sync` also removes one whose `.lrc` a person
+  edited or deleted, with or without the option. A `.ttml` that `sync` did not write, or that
+  was edited since, is never touched.
+- The Dock app's **Word times** button, beside Sync timing, runs `sync --word-times` on the
+  album, one timed before included, whoever timed it. It is offered on finished Find lyrics,
+  Sync timing, and Word times rows. A Word times run stopped after it began timing can be
+  started again from its own row.
+- The Dock app's toolbar now offers four global actions without dropping a folder: **Doctor**
+  (preflight checks for Python, core packages, `config.toml` secrets and permissions,
+  `ffmpeg`, `whisper-cli`, pinned models, the library folder, and optional `tag_refresh`),
+  **Setup models** (downloads transcribe and sync models), **Sweep library** (`sweep --mode
+  run` after confirmation), and **Triage low-confidence** (scans the library for
+  low-confidence timings, flagged lyrics, and errors).
+- The Dock app's Settings window (`Cmd+,`) now configures the music library folder, optional
+  automatic `tag_refresh` after **Find lyrics**, **Undo**, **Sync timing**, **Word times**,
+  and **Sweep library**, and stores the Genius API token and MusicBrainz contact atomically
+  in `~/.config/lyricsmith/config.toml` (`0600`). Dropping an artist or library folder onto
+  the Dock app or Quick Action now splits it into per-album jobs.
+- `sync --changed-list <file>` (with `--embed`) appends every embedded track's path to the
+  given file, matching `album` and `transcribe`.
+
+### Fixed
+
+- `sync` no longer writes over a `.lrc` that was added, changed, or removed after the run planned
+  its track: the file is left as it is, the row reads `skip: .lrc changed during the run`, and
+  the next run plans the track afresh.
+- A track listed `not sung` whose timed `.lrc` was then given another text is tried again, as an
+  untimed one always was. A run used to drop what it had heard of the track first, and then
+  skipped it from then on, though its dry run said otherwise.
+- `sync` stopped by Ctrl-C no longer counts the track in hand as timed when another program wrote
+  its `.lrc` meanwhile, and keeps its `--by-hand-list` row and its `--heard-dir` record.
+- A text whose stamps repeat its lines past the lyrics cap, each line and its line break counted
+  once for each of its stamps, is refused as one over the cap is, in every tool. A small file
+  could stand for gigabytes. A `.lrc` is its track's error (`ERROR sidecar` in `album`, `ERROR
+  text` in `sync`), a provider's answer gives way to the next provider's, a paste is not
+  written, and a FLAC, M4A, OGG, or OPUS tag is treated as an oversized frame.
+  `strip` and `undo` still work on such a track, and `undo` now restores such a tag word for word.
+- The Dock app's **Sync timing** action now passes `--extensions mp3,flac,m4a,ogg,opus` so
+  non-MP3 tracks in dropped album folders are no longer skipped.
+
 ## 0.7.0 - 2026-12-17
 
 ### Added

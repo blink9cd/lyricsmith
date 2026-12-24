@@ -3,17 +3,16 @@
 A manifest names its actions in an `actions` object (`run`, always, and any others such
 as `undo` or `sync`), each with a button label, a command, a time limit, a summary rule,
 and optionally a progress rule, a stop rule, a confirmation, an offer rule (with the
-`reason` a grayed button gives when it fails), the SF Symbol its window button shows, and
-its own `record` and `tracks` rules (`dk_view_spec`'s shapes) for an action whose run keeps
-a record of its own; the manifest's top-level ones stay every other action's. Three keys
-tie one action to others, and `dk_action_offers` checks them once every action is parsed:
-`offered_on` (the actions on whose rows its button is offered, `run` alone when left
-out), `offer_when.because` (a grayed button's reason per cause), and `pictures`
+`reason` a grayed button gives when it fails), the SF Symbol its window button shows and,
+on `run`, its run-again button's label (both `dk_action_button`'s), and
+its own `record`, `tracks` (`dk_view_spec`'s shapes) and `media` (`dk_media_callouts`') for
+an action whose run keeps a record of its own; the manifest's stay every other action's.
+Four keys tie one action to others, checked by `dk_action_offers` once all are parsed:
+`offered_on` (whose rows offer its button, `run`'s when left out), `offer_when.because`
+(a grayed button's reason per cause), `callouts` (what to review), and `pictures`
 (`dk_view_spec`'s images, each with another action's button under it). A legacy single-command
-manifest instead holds the top-level `command`,
-`timeout_seconds`, `summary` and `undo`; `parse_actions` reads those as a `run` action
-and an `undo` action, so both shapes yield the same mapping and a caller never asks
-which one it read.
+manifest instead holds the top-level `command`, `timeout_seconds`, `summary` and `undo`;
+`parse_actions` reads those as `run` and `undo` actions, so both read alike.
 
 Command templates hold their placeholders each as a whole argv part: `{item}` exactly
 once (the dropped file or folder), and at most one interpreter part, `{python}` (the
@@ -37,11 +36,11 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Final
 
+from dk_action_button import parse_again_label, parse_symbol
 from dk_action_offers import (
     RUN as RUN,
     OfferBecause,
     check_links,
-    offer_threshold,
     parse_because,
     parse_offered_on,
 )
@@ -51,6 +50,7 @@ from dk_manifest_fields import (
     check_keys,
     check_template,
     compile_pattern,
+    count_threshold,
     json_object,
     nonempty_string,
     one_line,
@@ -59,6 +59,7 @@ from dk_manifest_fields import (
     string_list,
     template_fields,
 )
+from dk_media_callouts import CalloutSpec, MediaSpec, parse_callouts, parse_media
 from dk_settings_spec import check_settings_part
 from dk_view_spec import (
     PictureSpec,
@@ -86,8 +87,6 @@ PHASE_ONE_UNDO_LABEL: Final = "Undo"
 DEFAULT_GRACE_SECONDS: Final = 30.0
 #: The one field a confirmation may name: the item's own name, never its path.
 CONFIRM_FIELD: Final = "item_name"
-#: The longest SF Symbol name an action's `symbol` may give.
-MAX_SYMBOL: Final = 64
 
 #: The rule for an action's name and an interpreter role: short, lowercase, URL-safe.
 _NAME_RULE: Final = "[a-z][a-z0-9-]{0,31}"
@@ -95,10 +94,6 @@ _NAME_RULE: Final = "[a-z][a-z0-9-]{0,31}"
 ACTION_NAME_PATTERN: Final = re.compile(rf"\A{_NAME_RULE}\Z")
 #: Any mention of an interpreter placeholder inside a part.
 _PYTHON_MENTION: Final = re.compile(r"\{python(?::[^{}]*)?\}")
-#: An SF Symbol name: lowercase letters, digits and dots, and no slash, so no path part.
-_SYMBOL_PATTERN: Final = re.compile(r"\A[a-z0-9.]+\Z")
-#: Its first character: a letter or digit, so `.`, `..` and any hidden name are refused.
-_SYMBOL_START: Final = re.compile(r"\A[a-z0-9]")
 #: A part that is one interpreter placeholder and nothing else.
 _PYTHON_PART: Final = re.compile(r"\{python(?::(?P<role>[^{}]*))?\}")
 _PHASE_ONE_REQUIRED: Final = frozenset({"command", "timeout_seconds", "summary"})
@@ -106,20 +101,6 @@ _PHASE_ONE_REQUIRED: Final = frozenset({"command", "timeout_seconds", "summary"}
 _PHASE_ONE_OPTIONAL: Final = frozenset({"undo"})
 _PHASE_ONE_KEYS: Final = _PHASE_ONE_REQUIRED | _PHASE_ONE_OPTIONAL
 _ACTION_REQUIRED: Final = frozenset({"label", "command", "timeout_seconds", "summary"})
-_ACTION_OPTIONAL: Final = frozenset(
-    {
-        "progress",
-        "stop",
-        "confirm",
-        "offer_when",
-        "record",
-        "tracks",
-        "symbol",
-        "offered_on",
-        "pictures",
-    }
-)
-#: The optional keys `_action` reads directly, in the order it unpacks them.
 _OPTIONAL_PARTS: Final = (
     "progress",
     "confirm",
@@ -127,12 +108,23 @@ _OPTIONAL_PARTS: Final = (
     "record",
     "tracks",
     "symbol",
-    "pictures",
+)
+#: The optional keys a global action may not hold: each serves an item's rows.
+_ITEM_ONLY: Final = ("offered_on", "offer_when", "pictures", "media", "callouts")
+_ACTION_OPTIONAL: Final = frozenset(
+    (*_OPTIONAL_PARTS, *_ITEM_ONLY, "stop", "scope", "again_label")
 )
 _PROGRESS_KEYS: Final = frozenset({"pattern", "template"})
 _STOP_KEYS: Final = frozenset({"signal", "grace_seconds"})
 _OFFER_KEYS: Final = frozenset({"field", "above"})
 _OFFER_OPTIONAL: Final = frozenset({"reason", "because"})
+
+
+class ActionScope(StrEnum):
+    """Whether an action runs on a dropped item or globally with no item."""
+
+    ITEM = "item"
+    GLOBAL = "global"
 
 
 class StopSignal(StrEnum):
@@ -185,15 +177,13 @@ class Action:
     stop: StopSpec
     confirm: str | None
     offer_when: tuple[str, int] | None
-    #: Where this action's own run record is, when it keeps one the top-level `record`
-    #: does not find; None takes the manifest's (`Manifest.record_for`).
+    #: Where this action's own run record is; None takes the manifest's.
     record: RecordSpec | None = None
     #: How this action's own record is read; None takes the manifest's `tracks`.
     tracks: TracksSpec | None = None
-    #: The SF Symbol on the action's button in the window; None takes the app's default.
+    #: The SF Symbol on the action's button; None takes the app's default.
     symbol: str | None = None
-    #: What the window's grayed button says on hover when `offer_when` fails; None takes
-    #: the app's default.
+    #: Hover reason when `offer_when` fails; None takes the app's default.
     offer_reason: str | None = None
     #: The actions on whose finished rows this action's button is offered.
     offered_on: tuple[str, ...] = (RUN,)
@@ -201,6 +191,19 @@ class Action:
     offer_because: tuple[OfferBecause, ...] = ()
     #: The images shown beside the item's cover on this action's rows.
     pictures: tuple[PictureSpec, ...] = ()
+    #: Whether this action runs on a dropped item (`item`) or globally (`global`).
+    scope: ActionScope = ActionScope.ITEM
+    #: Where this action's record names its images; None takes the manifest's `media`.
+    media: MediaSpec | None = None
+    #: The lines naming what to review on this action's rows.
+    callouts: tuple[CalloutSpec, ...] = ()
+    #: `run`'s alone: the button that runs a finished item again; None for no button.
+    again_label: str | None = None
+
+    @property
+    def is_global(self) -> bool:
+        """Whether this action runs globally without a dropped item."""
+        return self.scope == ActionScope.GLOBAL
 
 
 #: A summary rule that never matches, so a run renders as `finished` or `failed`.
@@ -288,55 +291,84 @@ def _action(name: str, value: object, declared: Collection[str]) -> Action:
     label = f"actions.{name}"
     fields = json_object(value, label)
     check_keys(fields, _ACTION_REQUIRED, _ACTION_OPTIONAL, label)
+    scope = _scope(fields.get("scope"), name, f"{label}.scope")
+    if scope == ActionScope.GLOBAL:
+        for key in _ITEM_ONLY:
+            if fields.get(key) is not None:
+                raise ManifestError(f"{label}.{key} is not for a global action")
     timeout = positive_seconds(fields["timeout_seconds"], f"{label}.timeout_seconds")
     summary = parse_summary(fields["summary"], f"{label}.summary")
-    progress, confirm, offer, record, tracks, symbol, pictures = (
+    progress, confirm, offer, record, tracks, symbol = (
         fields.get(key) for key in _OPTIONAL_PARTS
     )
+    is_item = scope == ActionScope.ITEM
     return Action(
         name=name,
         label=nonempty_string(fields["label"], f"{label}.label"),
-        command=parse_command(fields["command"], f"{label}.command"),
+        command=parse_command(
+            fields["command"], f"{label}.command", require_item=is_item
+        ),
         timeout_seconds=timeout,
         summary=summary,
         progress=None if progress is None else _progress(progress, f"{label}.progress"),
         stop=_stop(fields.get("stop"), timeout, f"{label}.stop"),
-        confirm=None if confirm is None else _confirm(confirm, f"{label}.confirm"),
-        offer_when=(
-            None if offer is None else _offer_when(offer, f"{label}.offer_when")
-        ),
+        confirm=None
+        if confirm is None
+        else _confirm(confirm, f"{label}.confirm", allow_item_field=is_item),
+        offer_when=None if offer is None else _offer_when(offer, f"{label}.offer_when"),
         record=None if record is None else parse_record(record, f"{label}.record"),
         tracks=None if tracks is None else parse_tracks(tracks, f"{label}.tracks"),
-        symbol=None if symbol is None else _symbol(symbol, f"{label}.symbol"),
-        offer_reason=(
-            None
-            if offer is None
-            else _offer_reason(offer, f"{label}.offer_when.reason")
-        ),
+        symbol=parse_symbol(symbol, f"{label}.symbol"),
+        offer_reason=None
+        if offer is None
+        else _offer_reason(offer, f"{label}.offer_when.reason"),
         offered_on=parse_offered_on(
             fields.get("offered_on"), declared, f"{label}.offered_on"
-        ),
-        offer_because=(
-            ()
-            if offer is None
-            else _offer_because(offer, f"{label}.offer_when.because")
-        ),
-        pictures=(
-            () if pictures is None else parse_pictures(pictures, f"{label}.pictures")
+        )
+        if is_item
+        else (),
+        offer_because=()
+        if offer is None
+        else _offer_because(offer, f"{label}.offer_when.because"),
+        pictures=parse_pictures(fields.get("pictures"), f"{label}.pictures"),
+        scope=scope,
+        media=parse_media(fields.get("media"), f"{label}.media"),
+        callouts=parse_callouts(fields.get("callouts"), f"{label}.callouts"),
+        again_label=parse_again_label(
+            fields.get("again_label"), name, f"{label}.again_label"
         ),
     )
 
 
-def parse_command(value: object, label: str) -> tuple[str, ...]:
+def _scope(value: object, name: str, label: str) -> ActionScope:
+    """*value* as an ActionScope; null or absent is `item`; `run` may not be `global`."""
+    if value is None:
+        return ActionScope.ITEM
+    names = [scope.value for scope in ActionScope]
+    if not isinstance(value, str) or value not in names:
+        raise ManifestError(f"{label} must be one of {', '.join(names)}")
+    scope = ActionScope(value)
+    if name == RUN and scope == ActionScope.GLOBAL:
+        raise ManifestError(f"{label} must be {ActionScope.ITEM.value}")
+    return scope
+
+
+def parse_command(
+    value: object, label: str, *, require_item: bool = True
+) -> tuple[str, ...]:
     """*value* as an argv template holding its placeholders as whole parts."""
     parts = string_list(value, label)
-    for part in parts:
-        if ITEM_PLACEHOLDER in part and part != ITEM_PLACEHOLDER:
-            raise ManifestError(
-                f"{label}: {ITEM_PLACEHOLDER} must be a whole argv part, not {part!r}"
-            )
-    if parts.count(ITEM_PLACEHOLDER) != 1:
-        raise ManifestError(f"{label} must hold {ITEM_PLACEHOLDER} exactly once")
+    if require_item:
+        for part in parts:
+            if ITEM_PLACEHOLDER in part and part != ITEM_PLACEHOLDER:
+                raise ManifestError(
+                    f"{label}: {ITEM_PLACEHOLDER} must be a whole argv part,"
+                    f" not {part!r}"
+                )
+        if parts.count(ITEM_PLACEHOLDER) != 1:
+            raise ManifestError(f"{label} must hold {ITEM_PLACEHOLDER} exactly once")
+    elif any(ITEM_PLACEHOLDER in part for part in parts):
+        raise ManifestError(f"{label}: global action may not hold {ITEM_PLACEHOLDER}")
     if sum(_is_python_part(part, label) for part in parts) > 1:
         raise ManifestError(f"{label} must hold {PYTHON_PLACEHOLDER} at most once")
     check_settings_part(parts, label)
@@ -406,10 +438,15 @@ def _signal(value: object, label: str) -> StopSignal:
     return StopSignal(value)
 
 
-def _confirm(value: object, label: str) -> str:
-    """*value* as a confirmation whose only field is the item's name."""
+def _confirm(value: object, label: str, *, allow_item_field: bool = True) -> str:
+    """*value* as a confirmation; item actions allow only `{item_name}`, global none."""
     text = nonempty_string(value, label)
     for field, spec, conversion in template_fields(text, label):
+        if not allow_item_field:
+            raise ManifestError(
+                f"{label} may not name fields on a global action;"
+                " write a literal brace doubled"
+            )
         if field != CONFIRM_FIELD or spec or conversion:
             raise ManifestError(
                 f"{label} names only {{{CONFIRM_FIELD}}}; write a literal brace doubled"
@@ -426,7 +463,7 @@ def _offer_when(value: object, label: str) -> tuple[str, int]:
     fields = json_object(value, label)
     check_keys(fields, _OFFER_KEYS, _OFFER_OPTIONAL, label)
     field = nonempty_string(fields["field"], f"{label}.field")
-    return field, offer_threshold(fields["above"], f"{label}.above")
+    return field, count_threshold(fields["above"], f"{label}.above")
 
 
 def _offer_reason(offer: object, label: str) -> str | None:
@@ -441,18 +478,6 @@ def _offer_reason(offer: object, label: str) -> str | None:
 def _offer_because(offer: object, label: str) -> tuple[OfferBecause, ...]:
     """The `because` causes of *offer*, an offer rule `_offer_when` has already accepted."""
     return parse_because(json_object(offer, label).get("because"), label)
-
-
-def _symbol(value: object, label: str) -> str:
-    """*value* as an SF Symbol name: at most MAX_SYMBOL of `[a-z0-9.]`, not led by a dot."""
-    text = nonempty_string(value, label)
-    if len(text) > MAX_SYMBOL:
-        raise ManifestError(f"{label} is over {MAX_SYMBOL} characters")
-    if _SYMBOL_PATTERN.match(text) is None:
-        raise ManifestError(f"{label} may hold only lowercase letters, digits and dots")
-    if _SYMBOL_START.match(text) is None:
-        raise ManifestError(f"{label} must start with a letter or digit")
-    return text
 
 
 def python_roles(actions: Mapping[str, Action]) -> frozenset[str]:

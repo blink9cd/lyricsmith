@@ -3,23 +3,25 @@
 The store itself, its files and its bounds, is album's `lyrics_heard_store`; this module
 is when a run reads, cleans and writes it. A run reads the whole store before any track
 is planned (`read_store`), so a track with a record that is not skipped (its text
-changed, or its row was removed) is judged against what was heard of it instead of
-being heard again (`sy_plan`). At the
-start of a run, never a dry run, `clean` removes each record whose track, under the
-run's --path, is gone, or now holds a timed ``.lrc`` that releases it: one this tool
-timed, or one whose words are not the record's (`_is_released`). Such a record can
-serve nothing. A provider's timed text heard not sung keeps its record until it is
-fixed, so a timing run between the hearing and the fix never erases it. A path with a
-``..`` part is never under --path, so no sidecar outside it is read.
+changed, or its row was removed) is judged against what was heard of it instead of being
+heard again (`sy_plan`). At the start of a run, never a dry run, `clean` removes each
+record whose track, under the run's --path, is gone, or now holds a timed ``.lrc`` that
+releases it: one this tool timed, or one whose words are not the record's
+(`_is_released`). Such a record can serve nothing, unless the track is still listed
+``not sung``: then the record is what shows that its text changed, and it stays until
+the track is timed or gets its words. A provider's timed text heard not sung keeps its
+record until it is fixed, so a timing run between the hearing and the fix never erases
+it. A path with a ``..`` part is never under --path, so no sidecar outside it is read.
 Records outside --path are left alone, so a run over one folder never empties the store
-of a library that is not there to look at. A file in the store that is not a record
-this tool can read is reported, never removed.
+of a library that is not there to look at. A file in the store that is not a record this
+tool can read is reported, never removed.
 
 As each track ends, `Keeper.keep` writes a not-sung track's record, under the path the
 walk named it by and the fingerprint of the text it was judged against, and removes the
-record of a track timed, re-timed or left low-confidence, whose text was heard sung. A
-track whose text is longer than the track keeps its record, so its next text is judged
-against it. A transcript longer than the store keeps is said beneath the row, unkept.
+record of a track timed, re-timed, given its words or left low-confidence, whose text
+was heard sung. A track whose text is longer than the track keeps its record, so its
+next text is judged against it. A transcript longer than the store keeps is said beneath
+the row, unkept.
 Its caller holds Ctrl-C around it and the track's ``--by-hand-list`` row together, so a
 row and its record are kept or lost as one. A failed write or removal is said beneath
 the track's row, and the run then exits 1.
@@ -30,7 +32,7 @@ from __future__ import annotations
 
 import errno
 import os
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
@@ -52,7 +54,14 @@ from lyrics_heard_store import (
     write_record,
 )
 from lyrics_sidecar import UNREADABLE
-from sy_types import WRITTEN, Action, Outcome, Planned, TrackResult
+from sy_types import (
+    WRITTEN,
+    Action,
+    Outcome,
+    Planned,
+    TrackResult,
+    wrote_lrc,
+)
 
 #: The option's name, as each line it adds to the output starts.
 OPTION: Final = "--heard-dir"
@@ -62,7 +71,7 @@ _GONE: Final = frozenset({errno.ENOENT, errno.ENOTDIR})
 _PARENT: Final = ".."
 #: The outcomes that end a track's record: it was timed, or heard and aligned, so its
 #: text is sung. A text longer than the track keeps its record, for the next text.
-_ENDS_RECORD: Final = WRITTEN | {Outcome.LOW_CONFIDENCE}
+_ENDS_RECORD: Final = WRITTEN | {Outcome.LOW_CONFIDENCE, Outcome.WORDS_ADDED}
 #: The note beneath a not-sung row whose transcript is longer than the store keeps.
 UNKEPT: Final = (
     f"{OPTION}: what was heard is over {MAX_TRANSCRIPT_BYTES // 1024} KB"
@@ -157,13 +166,19 @@ def _is_released(track: Path, fingerprint: str) -> bool:
     return text_fingerprint(found.lines) != fingerprint
 
 
-def _is_spent(record: HeardRecord, scope: Path) -> bool:
-    """True when *record*'s track, under *scope*, is gone, or timed and released."""
+def _is_spent(record: HeardRecord, scope: Path, unsung: Collection[str]) -> bool:
+    """True when *record*'s track, under *scope*, is gone, or timed and released.
+
+    One in *unsung*, still listed ``not sung``, keeps its record while it is there: with
+    none, the next plan could not tell that its text changed, and would skip it.
+    """
     track = record.path
     if not _is_under(track, scope):
         return False
     if _is_gone(track):
         return True
+    if str(track) in unsung:
+        return False
     return _is_timed(track) and _is_released(track, record.fingerprint)
 
 
@@ -172,15 +187,18 @@ def _removal_failure(track: Path, error: Exception) -> str:
     return f"{OPTION}: could not remove the record of {track}: {error}"
 
 
-def clean(folder: Path, listing: Listing, scope: Path) -> Cleaned:
+def clean(
+    folder: Path, listing: Listing, scope: Path, unsung: Collection[str] = ()
+) -> Cleaned:
     """Remove each record whose track under *scope* is gone or timed; what is left.
 
-    A record that cannot be removed stays listed, its failure a line.
+    *unsung* names each track still listed ``not sung`` (`_is_spent`). A record that
+    cannot be removed stays listed, its failure a line.
     """
     kept: list[HeardRecord] = []
     failures: list[str] = []
     for record in listing.records:
-        if not _is_spent(record, scope):
+        if not _is_spent(record, scope, unsung):
             kept.append(record)
             continue
         try:
@@ -224,7 +242,8 @@ class Keeper:
                 result.audio, text_fingerprint(planned.lines), transcript
             )
             return self._write(self.folder, record, result)
-        if result.outcome in _ENDS_RECORD and str(result.audio) in self.held:
+        ended = wrote_lrc(result) or result.outcome in _ENDS_RECORD
+        if ended and str(result.audio) in self.held:
             return self._remove(self.folder, result)
         return result
 
@@ -255,18 +274,24 @@ class Keeper:
 
 
 def open_store(
-    folder: Path | None, store: Listing, scope: Path, *, dry_run: bool
+    folder: Path | None,
+    store: Listing,
+    scope: Path,
+    unsung: Collection[str],
+    *,
+    dry_run: bool,
 ) -> tuple[Keeper, Listing, list[str]]:
     """The run's keeper, the store as it plans with, and the lines to print first.
 
     The store's unreadable files are said either way. Its spent records (under *scope*,
     the run's --path, of tracks gone or timed) are removed only by a run that times,
-    never a *dry_run*, which leaves the store as it found it.
+    never a *dry_run*, which leaves the store as it found it. *unsung* names the tracks
+    still listed ``not sung``, whose records stay for the plan to read.
     """
     lines = problem_lines(store)
     if folder is None or dry_run:
         return Keeper(folder, ()), store, lines
-    cleaned = clean(folder, store, scope)
+    cleaned = clean(folder, store, scope, unsung)
     keeper = Keeper(folder, by_path(cleaned.listing))
     keeper.failed = cleaned.failed
     return keeper, cleaned.listing, [*lines, *cleaned.lines]

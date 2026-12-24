@@ -14,7 +14,6 @@ either cannot send ends the run as a lost report.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,12 +23,7 @@ from ak_album import deferred_interrupt
 from ak_exit import report_not_written
 from ak_files import RECORD_ERRORS
 from ak_layout import ToolLayout
-
-# Resolve sibling stdio_utf8 library relative to this module.
-_STDIO_UTF8_DIR = str(Path(__file__).resolve().parents[2] / "stdio_utf8")
-if _STDIO_UTF8_DIR not in sys.path:  # pragma: no cover - import-time path bootstrap
-    sys.path.insert(0, _STDIO_UTF8_DIR)
-from stdio_utf8 import spell_unsafe  # noqa: E402 - follows sibling stdio_utf8 bootstrap
+from ak_summary import spell_unsafe
 
 _M = TypeVar("_M")
 _O = TypeVar("_O")
@@ -81,7 +75,7 @@ class RunRecorder(Generic[_M, _O]):
         if self.progress_out is None:
             return
         try:
-            self.progress_out(record_line(self.layout, self.run_id))
+            self.progress_out(spell_unsafe(record_line(self.layout, self.run_id)))
         except OSError as error:
             raise report_not_written(error) from error
 
@@ -158,4 +152,6 @@ class RunRecorder(Generic[_M, _O]):
 
     def _failed(self, error: Exception) -> None:
         """Keep why the manifest could not be written."""
-        self.record_error = f"could not record the run in {self.run_dir}: {error}"
+        self.record_error = spell_unsafe(
+            f"could not record the run in {self.run_dir}: {error}"
+        )

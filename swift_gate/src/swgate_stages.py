@@ -27,26 +27,31 @@ of the built products, made in a temp dir of their own.
 from __future__ import annotations
 
 import dataclasses
-import shutil
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from swgate_coverage import measure, parse_export
-from swgate_manifest import (
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "atomic_write"))
+
+import atomic_write  # noqa: E402 - import follows the sys.path bootstrap above
+
+from swgate_coverage import measure, parse_export  # noqa: E402 - same
+from swgate_manifest import (  # noqa: E402 - same
     check_manifest,
     is_safe_executable_name,
     parse_dump_package,
 )
-from swgate_markers import Marker, apply_markers, scan_markers
-from swgate_model import (
+from swgate_markers import Marker, apply_markers, scan_markers  # noqa: E402 - same
+from swgate_model import (  # noqa: E402 - same
     Configured,
     Finding,
     GateOptions,
     GateResult,
     NotConfigured,
+    ParseError,
     RunFn,
     Subject,
     os_reason,
@@ -54,23 +59,30 @@ from swgate_model import (
 
 # Re-exported: the scratch rules live in their own module, and every caller and suite
 # reaches them through this one.
-from swgate_prune import prune_dead_scratch as prune_dead_scratch
-from swgate_scratch import ScratchError as ScratchError
-from swgate_scratch import canonical_base as canonical_base
-from swgate_scratch import cleanup_unused_scratch as cleanup_unused_scratch
-from swgate_scratch import default_scratch_base as default_scratch_base
-from swgate_scratch import make_base_private as make_base_private
-from swgate_scratch import prepare_scratch as prepare_scratch
-from swgate_scratch import scratch_and_key as scratch_and_key
-from swgate_scratch import scratch_for as scratch_for
-from swgate_scratch import secure_given_base as secure_given_base
-from swgate_signing import home_or_default, redact, render_identity, render_path
-from swgate_subject import MANIFEST, package_sources
+from swgate_prune import prune_dead_scratch as prune_dead_scratch  # noqa: E402 - same
+from swgate_scratch import ScratchError as ScratchError  # noqa: E402 - same
+from swgate_scratch import canonical_base as canonical_base  # noqa: E402 - same
+from swgate_scratch import (  # noqa: E402 - same
+    cleanup_unused_scratch as cleanup_unused_scratch,
+)
+from swgate_scratch import clear_stale_reports as _clear_stale_reports  # noqa: E402 - same
+from swgate_scratch import copy_regular_nofollow as _copy_regular_nofollow  # noqa: E402 - same
+from swgate_scratch import default_scratch_base as default_scratch_base  # noqa: E402 - same
+from swgate_scratch import make_base_private as make_base_private  # noqa: E402 - same
+from swgate_scratch import prepare_scratch as prepare_scratch  # noqa: E402 - same
+from swgate_scratch import scratch_and_key as scratch_and_key  # noqa: E402 - same
+from swgate_scratch import scratch_for as scratch_for  # noqa: E402 - same
+from swgate_scratch import secure_given_base as secure_given_base  # noqa: E402 - same
+from swgate_signing import (  # noqa: E402 - same
+    home_or_default,
+    redact,
+    render_identity,
+    render_path,
+)
+from swgate_subject import MANIFEST, package_sources  # noqa: E402 - same
 
 _WARN_FLAGS = ("-Xswiftc", "-warnings-as-errors")
-_CODECOV_GLOB = "codecov/*.json"
-# Where SwiftPM puts dependencies under the scratch dir: their files are theirs.
-_DEPENDENCY_DIRS = frozenset({"checkouts", "repositories", "artifacts"})
+_MAX_EXPORT_BYTES = 128 * 1024 * 1024
 # LLVM's profile counters are plain, non-atomic increments, and swift-testing runs a
 # package's tests in parallel in one process unless told otherwise (SwiftPM's own
 # "default: --no-parallel" is XCTest's). Two tests bumping one function's entry counter
@@ -202,31 +214,6 @@ def build_stage(ctx: StageContext, progress: Progress) -> GateResult | None:
     )
 
 
-def _clear_stale_reports(scratch: Path) -> None:
-    """Delete every earlier coverage report under *scratch*; a failure is a ScratchError.
-
-    SwiftPM's dependency folders are skipped: a file a dependency commits under its own
-    ``codecov/`` folder is not a report of this run.
-    """
-    try:
-        for stale in _stale_reports(scratch):
-            stale.unlink()
-    except OSError as exc:
-        raise ScratchError("clear", exc) from exc
-
-
-def _stale_reports(scratch: Path) -> list[Path]:
-    """The coverage reports under *scratch*, outside SwiftPM's dependency folders."""
-    found = list(scratch.glob(_CODECOV_GLOB))
-    for child in sorted(scratch.iterdir()):
-        # A link is skipped as rglob skips one below: SwiftPM links `debug` to its
-        # triple's folder, and following it would find each report twice.
-        if child.is_dir() and not child.is_symlink():
-            if child.name not in _DEPENDENCY_DIRS:
-                found.extend(child.rglob(_CODECOV_GLOB))
-    return found
-
-
 def _report_path(stdout: str, scratch: Path) -> Path | None:
     """The last line of *stdout* that is an absolute ``.json`` path, if inside *scratch*.
 
@@ -299,7 +286,13 @@ def swift_test_stage(ctx: StageContext, progress: Progress) -> GateResult | None
 def coverage_stage(ctx: StageContext, progress: Progress) -> GateResult:
     """Measure region coverage after markers; SWG004 dead markers, SWG005 vacuous."""
     assert progress.report is not None  # swift_test_stage returns terminally otherwise
-    text = progress.report.read_text(encoding="utf-8")
+    try:
+        raw = atomic_write.read_bytes_nofollow(
+            progress.report, max_bytes=_MAX_EXPORT_BYTES
+        ).data
+        text = raw.decode("utf-8")
+    except (atomic_write.ReadRefused, UnicodeDecodeError) as exc:
+        raise ParseError(f"coverage export could not be read: {exc}") from exc
     functions = parse_export(text, ctx.subject.root, ctx.subject.excludes)
     excluded, dead = apply_markers(progress.markers, functions, ctx.subject.root)
     progress.findings.extend(dead)
@@ -314,7 +307,7 @@ def coverage_stage(ctx: StageContext, progress: Progress) -> GateResult:
                 "no code region measured: the result verifies nothing",
             )
         )
-    elif measured.percent < ctx.opts.min_percent:
+    elif not (measured.percent >= ctx.opts.min_percent):
         detail = f"region coverage {measured.percent:.2f}% < {ctx.opts.min_percent:g}%"
     findings = tuple(progress.findings)
     failed = bool(detail or findings)
@@ -351,12 +344,18 @@ def sign_stage(
 
 
 def _bin_path(ctx: StageContext) -> Path | None:
-    """Where SwiftPM put the built products, asked of SwiftPM; None when it would not say."""
+    """Where SwiftPM put the built products, if inside scratch; None otherwise."""
     where = ctx.swift(
         _SIGN_STAGE, "build", "--show-bin-path", "--scratch-path", str(ctx.scratch)
     )
     lines = where.stdout.strip().splitlines()
-    return Path(lines[-1].strip()) if where.returncode == 0 and lines else None
+    if where.returncode != 0 or not lines:
+        return None
+    try:
+        resolved = Path(lines[-1].strip()).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    return resolved if resolved.is_relative_to(ctx.scratch.resolve()) else None
 
 
 def _sign_products(
@@ -377,7 +376,11 @@ def _sign_products(
             if not is_safe_executable_name(name):
                 return _noted(verdict, f"signing: unsafe executable name {name!r}", 1)
             built = bin_dir / name
-            if not built.is_file() or not built.resolve().is_relative_to(bin_root):
+            if (
+                built.is_symlink()
+                or not built.is_file()
+                or not built.resolve().is_relative_to(bin_root)
+            ):
                 return _noted(
                     verdict, f"signing: no built product {name} in the bin path", 1
                 )
@@ -386,7 +389,7 @@ def _sign_products(
                 return _noted(
                     verdict, f"signing: unsafe copy destination for {name!r}", 1
                 )
-            copy = Path(shutil.copy2(built, dest))
+            copy = _copy_regular_nofollow(built, dest)
             failure = _sign_one(ctx, copy, setting.identity)
             if failure is not None:
                 return _noted(verdict, failure[1], failure[0])

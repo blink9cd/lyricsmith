@@ -7,7 +7,8 @@ network: every model is read from its folder, and nothing of the track leaves th
 machine. Once the vocals are separated, and before wav2vec2 loads, whisper-cli hears
 them, written as a WAV in a private folder inside the parent's work folder, and a text
 `sy_heard` finds not sung is replied as such, never aligned; a request not to align
-replies what was heard, whatever it found. Each function that needs
+replies what was heard, whatever it found. A request carrying known line starts has its
+text aligned again near them (`sy_held`), and those spans replied. Each function that needs
 PyTorch is left out of the unit suites' coverage, which run without it and test `main`
 with those functions stood in. The live smoke test (tests/test_sy_live.py) runs each of
 them but the break mask, which its clip has no break to need;
@@ -47,10 +48,12 @@ from sy_breaks import (  # noqa: E402 - follows the sys.path insert above
     combined_level,
     second_line_frame,
 )
+from sy_held import hold  # noqa: E402 - follows the sys.path insert above
 from lyrics_heard import Heard, not_sung  # noqa: E402 - follows the sys.path insert above
 from lyrics_heard_store import transcript_fits  # noqa: E402 - follows the insert above
 from sy_lines import Span, frames_needed  # noqa: E402 - follows the sys.path insert above
 from sy_request import (  # noqa: E402 - follows the sys.path insert above
+    STATUS_NO_FIT,
     STATUS_OK,
     STATUS_TOO_LONG,
     HeardOnly,
@@ -228,37 +231,55 @@ def reply_spans(
     frame_seconds: float,
     align: Aligner,
     mask: Masker,
-) -> list[Span]:
-    """The spans the reply carries: aligned once, and again with any break masked.
+) -> tuple[Any, list[Span]]:
+    """The free alignment's spans: aligned once, and again with any break masked.
 
     CTC spreads lines across a long instrumental break. A break is looked for only after
     the second line's start in the first alignment, and masked only when the frames
     left still hold the text; otherwise, as on a track with no break, the first
-    alignment stands.
+    alignment stands. With the spans come the emissions they were aligned over, masked
+    or not, for the alignment near known line starts to read the same ones.
     """
     first = align(emissions, request.ids)
     after = second_line_frame(request.line_of, first)
     if after is None:
-        return first
+        return emissions, first
     ranges = break_ranges(levels.vocal, levels.rest, frame_seconds, after)
     masked = sum(end - start for start, end in ranges)
     left = int(emissions.shape[0]) - masked
     if not ranges or left < frames_needed(request.ids):
-        return first
-    return align(mask(emissions, ranges), request.ids)
+        return emissions, first
+    without = mask(emissions, ranges)
+    return without, align(without, request.ids)
 
 
 def _scored(
     vocals: Any, others: Sequence[Any], request: Request, heard: Heard
 ) -> Reply:
-    """The reply for a text heard sung, or too little heard to judge: scored, aligned."""
+    """The reply for a text heard sung, or too little heard to judge: scored, aligned.
+
+    With known line starts the text is aligned again near them, and that is the reply.
+    """
     emissions, seconds, levels = _emissions(vocals, others, request.model_dir)
     frames = int(emissions.shape[0])
     frame_seconds = seconds / frames
     if frames_needed(request.ids) > frames:
         return Reply(STATUS_TOO_LONG, frames, frame_seconds, (), heard)
-    spans = reply_spans(emissions, request, levels, frame_seconds, _align, _mask)
-    return Reply(STATUS_OK, frames, frame_seconds, tuple(spans), heard)
+    over, free = reply_spans(emissions, request, levels, frame_seconds, _align, _mask)
+    if request.starts_ms is None:
+        return Reply(STATUS_OK, frames, frame_seconds, tuple(free), heard)
+    held = hold(
+        over.tolist(),
+        request.ids,
+        request.line_of,
+        request.starts_ms,
+        levels.vocal,
+        free,
+        frame_seconds,
+    )
+    if held is None:
+        return Reply(STATUS_NO_FIT, frames, frame_seconds, (), heard)
+    return Reply(STATUS_OK, frames, frame_seconds, held.spans, heard, held.lost)
 
 
 def main(

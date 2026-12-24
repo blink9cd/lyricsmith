@@ -82,7 +82,21 @@ class UndoConstantsAndRefusalTest(unittest.TestCase):
         folder.mkdir()
         self.assertEqual(
             ak_undo.track_refusal(self.album, folder, "dir.flac"),
-            "dir.flac is missing from the album",
+            "dir.flac is not a regular file; left as it is",
+        )
+
+        hardlinked = self.album / "hard.flac"
+        hardlinked.write_bytes(b"audio")
+        os.link(hardlinked, self.tmp / "other_hard.flac")
+        self.assertEqual(
+            ak_undo.track_refusal(self.album, hardlinked, "hard.flac"),
+            "hard.flac has multiple hard links; left as it is",
+        )
+
+        # Control characters in relpath are escaped in refusal messages.
+        self.assertEqual(
+            ak_undo.track_refusal(self.album, self.album / "x\x1b[31m", "x\x1b[31m"),
+            r"x\x1b[31m is missing from the album",
         )
 
         outside_file = self.tmp / "outside.flac"
@@ -119,6 +133,46 @@ class UndoConstantsAndRefusalTest(unittest.TestCase):
             ak_errors.TrackNotInRunError, "99.flac is not a track of run r1"
         ):
             ak_undo.select_tracks(tracks, lambda t: t.path, "99.flac", "r1")
+
+    def test_undo_loop_pins_target_identity_during_restore(self) -> None:
+        track = self.album / "01.flac"
+        track.write_bytes(b"original")
+        stand_in = self.tmp / "stand_in.flac"
+        stand_in.write_bytes(b"swapped")
+        run_dir = self.tmp / "run"
+        run_dir.mkdir()
+        manifest = _FakeManifest("r1", (_FakeTrack("01.flac"),))
+
+        import ak_files
+
+        def _restore_after_swap(
+            album: Path, _run_dir: Path, entry: _FakeTrack
+        ) -> _FakeResult:
+            os.replace(stand_in, album / entry.path)
+            with ak_files.open_regular(album / entry.path, "rb"):
+                pass  # pragma: no cover - pinned open must refuse before returning
+            return _FakeResult(entry.path, "undone")  # pragma: no cover - unreachable
+
+        hooks: ak_undo.UndoHooks[_FakeManifest, _FakeTrack, _FakeResult] = (
+            ak_undo.UndoHooks(
+                tracks=lambda m: m.tracks,
+                track_path=lambda t: t.path,
+                is_track_undone=lambda t: t.undone,
+                restore_track=_restore_after_swap,
+                already_undone_result=lambda t: _FakeResult(t.path, "already"),
+                error_result=lambda t, err: _FakeResult(t.path, "error", str(err)),
+                is_error_result=lambda r: r.error is not None,
+                record_result=lambda m, i, _r: m,
+                mark_run_undone=lambda m: m,
+                write_manifest=lambda _d, _m: None,
+            )
+        )
+        report = ak_undo.run_undo_loop(
+            self.album, run_dir, manifest, run_id="r1", hooks=hooks
+        )
+        self.assertTrue(report.has_errors)
+        self.assertEqual(len(report.results), 1)
+        self.assertIn("changed before undo", report.results[0].error or "")
 
 
 class RunUndoLoopTest(unittest.TestCase):

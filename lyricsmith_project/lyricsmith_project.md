@@ -30,15 +30,18 @@ import lyricsmith_project
 lyricsmith_project.add_shared_libraries(exit_on_failure=__name__ == "__main__")
 ```
 
-This folder holds the manifest reader (`lyricsmith_project.py`), two shared helper modules
-under `src/` used across `sync` and `transcribe` (`src/lyricsmith_stems.py` and
-`src/lyricsmith_embed.py`), and its test suite (`test_lyricsmith_project.py` plus
-`tests/`). The manifest reader itself imports nothing outside the standard library.
+This folder holds the manifest reader (`lyricsmith_project.py`), the helper modules under
+`src/` that the tools share (`src/lyricsmith_stems.py` and `src/lyricsmith_embed.py` for
+`sync` and `transcribe`, `src/lyricsmith_word_times.py` for `album`, `transcribe`, and
+`sync`), and its test suite (`test_lyricsmith_project.py` plus `tests/`). The manifest reader
+itself imports nothing outside the standard library.
 `src/lyricsmith_stems.py` holds the shared `ffmpeg` decode, htdemucs vocal separation
 (lazily importing PyTorch, torchaudio, demucs, numpy, and PyYAML), network refusal, WAV
 writing, and child resource-bound helpers. `src/lyricsmith_embed.py` holds the shared
 `album --offline` embedding step, unit grouping, changed-list union wiring, and
-embed-line formatting.
+embed-line formatting. `src/lyricsmith_word_times.py` tells whose a track's `.ttml` of
+word times is and whether it still matches the `.lrc` beside it, and removes a stale one
+of this project's, never a person's.
 `sweep.py` and `sync.py` also put their sibling tools' folders on the path, at the end,
 and call `confirm_from()` for each tool's entry module before importing it, so a planted
 `album.py` earlier on the path is refused rather than run.

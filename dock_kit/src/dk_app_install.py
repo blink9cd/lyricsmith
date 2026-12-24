@@ -45,7 +45,12 @@ import atomic_write
 import signed_app  # noqa: F401 - puts signed_app's src/ and its libraries on sys.path
 
 import app_bundle
-import app_icon
+from dk_app_portable import (
+    PortableBuildResult,
+    build_portable_app,
+    run_build_portable,
+    stage_bundle,
+)
 import app_location
 import dk_app_scratch
 import dk_handoff
@@ -56,11 +61,9 @@ from app_host import Host, real_host
 from app_install import make_private, refuse_linked_worktree, swap_in, sweep_stale_work
 from dk_actions import ACTION_NAME_PATTERN, PYTHON_ROLE_DEFAULT, python_roles
 from dk_app_layout import (
-    SETTINGS_RESOURCE,
     AppLayout,
     NoAppSection,
     layout_for,
-    plist_extra,
     scheme_for,
     settings_bytes,
 )
@@ -89,11 +92,14 @@ NOTIFICATION_HINT: Final = (
 __all__ = [
     "APP_PACKAGE",
     "BuildFailed",
+    "PortableBuildResult",
     "Refused",
     "app_path",
+    "build_portable_app",
     "install_app",
     "parse_pythons",
     "real_host_for",
+    "run_build_portable",
     "run_install",
     "run_uninstall",
     "uninstall_app",
@@ -191,31 +197,8 @@ def _stage(
     settings_data: bytes,
     identity: str,
 ) -> Path:
-    """Build in *scratch*, draw, assemble, sign and verify in *staging*; the bundle."""
-    layout = layout_for(manifest)
-    built = app_bundle.swift_build(host, APP_PACKAGE, scratch, layout.executable)
-    resources = staging / RESOURCES_DIRNAME
-    resources.mkdir()
-    app = manifest.app
-    assert app is not None  # layout_for has refused a manifest without one
-    icns = app_icon.build_icns(
-        app.icon, resources, run=host.run, small_svg=app.small_icon
-    )
-    settings = resources / SETTINGS_RESOURCE
-    settings.write_bytes(settings_data)
-    plist = app_bundle.info_plist(layout, ui_element=False, extra=plist_extra(manifest))
-    bundle = app_bundle.assemble(
-        layout,
-        staging,
-        built,
-        plist,
-        resources={app_icon.ICNS_NAME: icns, SETTINGS_RESOURCE: settings},
-    )
-    # The hardened runtime: the loader ignores DYLD_ variables and a debugger cannot
-    # attach, so nothing can inject code into the app that runs the tool. It needs no
-    # entitlement, since the app loads no plug-in, uses no JIT, and only starts children.
-    app_bundle.sign_bundle(host, bundle, identity, hardened_runtime=True)
-    return bundle
+    """Build in *scratch*, draw, assemble, sign, and verify in *staging*; the bundle."""
+    return stage_bundle(host, manifest, staging, scratch, settings_data, identity)
 
 
 def _place(host: Host, staged: Path, final: Path) -> None:

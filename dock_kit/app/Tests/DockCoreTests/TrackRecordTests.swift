@@ -144,3 +144,108 @@ private func fixtureRows() throws -> [TrackRow] {
   let rows = try TrackRecord.rows(record, spec: tracksFixture()).get()
   #expect(rows.map(\.tone) == [.done, .done])
 }
+
+// What a run changed: each done track's own lines, and the notes about the run as a whole.
+
+/// The history fixture's tracks section, reading `after.changes` and `notes` too.
+private func changesFixture() throws -> TracksSpec {
+  let text = try fixtureText("status-history.json").replacingOccurrences(
+    of: #""tracks": {"#,
+    with: #""tracks": {"changes": "after.changes", "run_notes": "notes", "#)
+  return try #require(try StatusDecode.decode(json(text)).get().tracks)
+}
+
+/// The only row of a record whose track has *changes*, a JSON text, and *status*.
+private func changedRow(
+  _ changes: String, status: String = "written", flags: String = "[]", spec: TracksSpec? = nil
+) throws -> TrackRow {
+  let record = json(
+    #"{"schema": 1, "tracks": [{"path": "a.mp3", "after": {"status": "\#(status)", "#
+      + #""check": {"flags": \#(flags)}, "changes": \#(changes)}}]}"#)
+  let rows = try TrackRecord.rows(record, spec: spec ?? changesFixture()).get()
+  return try #require(rows.first)
+}
+
+@Test func theChangesAndNotesPathsAreOptional() throws {
+  let spec = try changesFixture()
+  #expect(spec.changesField == "after.changes")
+  #expect(spec.runNotesField == "notes")
+  let plain = try tracksFixture()
+  #expect(plain.changesField == nil)
+  #expect(plain.runNotesField == nil)
+  #expect(try changedRow(#"["Title"]"#, spec: plain).changes.isEmpty)
+}
+
+@Test func aDoneTrackListsItsChanges() throws {
+  let row = try changedRow(#"["Title: A to B", "cover metadata stripped"]"#)
+  #expect(row.tone == .done)
+  #expect(row.changes == ["Title: A to B", "cover metadata stripped"])
+  #expect(row.reasons.isEmpty)
+}
+
+@Test func onlyADoneTrackListsItsChanges() throws {
+  #expect(try changedRow(#"["Title"]"#, status: "kept existing").changes.isEmpty)
+  let flagged = try changedRow(#"["Title"]"#, flags: #"["short"]"#)
+  #expect(flagged.tone == .look)
+  #expect(flagged.changes.isEmpty)
+}
+
+@Test func anOverrideToDoneListsItsChangesToo() throws {
+  let text = try fixtureText("status-running.json")
+    .replacingOccurrences(of: #""tone": "quiet"}"#, with: #""tone": "done"}"#)
+    .replacingOccurrences(of: #""tracks": {"#, with: #""tracks": {"changes": "changes", "#)
+  let spec = try #require(try StatusDecode.decode(json(text)).get().tracks)
+  let record = json(
+    #"{"schema": 1, "tracks": [{"path": "a.mp3", "changes": ["Title"], "#
+      + #""after": {"error": {"exc_type": "KeyboardInterrupt"}}}]}"#)
+  let row = try #require(try TrackRecord.rows(record, spec: spec).get().first)
+  #expect(row.tone == .done)
+  #expect(row.changes == ["Title"])
+}
+
+@Test func changesPastFiveEndWithACount() throws {
+  let list = { (count: Int) in
+    "[" + (1...count).map { "\"c\($0)\"" }.joined(separator: ", ") + "]"
+  }
+  #expect(try changedRow(list(5)).changes == ["c1", "c2", "c3", "c4", "c5"])
+  #expect(try changedRow(list(7)).changes == ["c1", "c2", "c3", "c4", "and 3 more"])
+}
+
+@Test func changesOfAnotherShapeNeverHideTheRow() throws {
+  for text in ["null", "7", #""Title""#, "{}", "[]"] {
+    let row = try changedRow(text)
+    #expect(row.outcome == "written", "\(text)")
+    #expect(row.changes.isEmpty, "\(text)")
+  }
+  #expect(
+    try changedRow(#"["Title", 1e300, null, ["x"]]"#).changes
+      == ["Title", "1e+300", "unavailable", "unavailable"])
+}
+
+/// The run notes of a record holding *notes*, a JSON text, read as format *schema*.
+private func notes(_ text: String, schema: Int = 1) throws -> [String] {
+  let record = try TrackRecord.document(
+    json(#"{"schema": \#(schema), "notes": \#(text), "tracks": []}"#)
+  ).get()
+  return TrackRecord.runNotes(record, spec: try changesFixture())
+}
+
+@Test func theRunsNotesAreReadFromTheRecordsTop() throws {
+  #expect(try notes(#"["wrote folder.jpg", 3]"#) == ["wrote folder.jpg", "3"])
+  #expect(try notes("[]").isEmpty)
+  #expect(try notes(#""wrote folder.jpg""#).isEmpty)
+}
+
+@Test func aLongListOfNotesIsCappedAsARowsChangesAre() throws {
+  let five = #"["a", "b", "c", "d", "e"]"#
+  #expect(try notes(five) == ["a", "b", "c", "d", "e"])
+  let nine = #"["a", "b", "c", "d", "e", "f", "g", "h", "i"]"#
+  #expect(try notes(nine) == ["a", "b", "c", "d", "and 5 more"])
+}
+
+@Test func noNotesAreReadWithoutAPathOrFromAnotherFormat() throws {
+  let record = try TrackRecord.document(json(#"{"schema": 1, "notes": ["a"]}"#)).get()
+  #expect(TrackRecord.runNotes(record, spec: try tracksFixture()).isEmpty)
+  #expect(TrackRecord.runNotes(record, spec: try changesFixture()) == ["a"])
+  #expect(try notes(#"["a"]"#, schema: 2).isEmpty)
+}

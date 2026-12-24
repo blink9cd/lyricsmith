@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import contextlib
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 #: A file's identity: its device and its file number, the same for every spelling of
 #: its path.
@@ -30,14 +31,20 @@ class PinnedFileError(OSError):
 class _Pin:
     """One name held to one file, and why another file under it is refused."""
 
-    path: Path
     identity: FileIdentity
     why: str
 
 
-#: The pin the running step holds, if any. A context variable rather than a module
+#: Active pins keyed by normalized path. A context variable rather than a module
 #: global, so a thread the step starts sees none and a pin ends with its block alone.
-_PIN: ContextVar[_Pin | None] = ContextVar("album_kit_pin", default=None)
+_PIN: ContextVar[Mapping[str, _Pin]] = ContextVar(
+    "album_kit_pins", default=MappingProxyType({})
+)
+
+
+def _pin_key(path: Path) -> str:
+    """Return a canonical lexical key for *path* so alternate spellings match."""
+    return os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(path))))
 
 
 @contextlib.contextmanager
@@ -45,9 +52,12 @@ def pinned(path: Path, identity: FileIdentity, why: str) -> Iterator[None]:
     """Hold every checked open of *path* in the block to the file *identity* names.
 
     An open that finds another file under *path* closes its descriptor and raises
-    `PinnedFileError` saying *why*. The pin is matched by *path* as given.
+    `PinnedFileError` saying *why*. Nested pins remain active together, and alternate
+    spellings of *path* match the same pin.
     """
-    token = _PIN.set(_Pin(path, identity, why))
+    updated = dict(_PIN.get())
+    updated[_pin_key(path)] = _Pin(identity, why)
+    token = _PIN.set(MappingProxyType(updated))
     try:
         yield
     finally:
@@ -60,8 +70,8 @@ def refuse_unless_pinned(descriptor: int, path: Path) -> None:
     Raises what `os.fstat` raises, too. Any error raised here closes *descriptor*
     first, so a refused open never leaks it.
     """
-    pin = _PIN.get()
-    if pin is None or pin.path != path:
+    pin = _PIN.get().get(_pin_key(path))
+    if pin is None:
         return
     try:
         opened = os.fstat(descriptor)

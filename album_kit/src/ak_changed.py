@@ -14,8 +14,8 @@ discovery. Nothing here prints.
 
 from __future__ import annotations
 
+import errno
 import os
-import shutil
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -24,9 +24,12 @@ from pathlib import Path
 from typing import TypeVar
 
 import ak_album
+import ak_delete
 import ak_files
 from ak_errors import AlbumKitError
 from ak_layout import ToolLayout
+from ak_run_folders import is_link_or_junction
+from ak_summary import spell_unsafe
 
 #: The option naming the list of saved tracks, as album tools and sweeps take it.
 CHANGED_FLAG = "--changed-list"
@@ -38,21 +41,13 @@ REASON_NUL = "holds a NUL"
 REASON_NOT_UTF8 = "is not UTF-8"
 REASON_RELATIVE = "is not an absolute path"
 
-#: The one line terminator, as text and as a byte, plus rejected characters and encoding.
-_LINEFEED = "\n"
-_LINEFEED_BYTE = b"\n"
-_CR = "\r"
-_NUL = "\x00"
-_NUL_BYTE = b"\x00"
-_ENCODING = "utf-8"
+_LINEFEED, _LINEFEED_BYTE = "\n", b"\n"
+_CR, _NUL, _NUL_BYTE, _ENCODING = "\r", "\x00", b"\x00", "utf-8"
 
 #: The largest existing list read: a bound on what a swapped-in file can hold in memory.
 MAX_CHANGED_LIST_BYTES = 64 * 1024 * 1024
-#: Each child's list's suffix in the scratch folder.
 _CHILD_SUFFIX = ".list"
-#: Why an album's every track is listed: its child ran but left no readable list.
 _NO_LIST = "the album tool left no readable list of what it changed"
-#: Why an album's every track is listed: its album tool could not start at all.
 _NOT_STARTED = "the album tool could not start"
 
 
@@ -178,7 +173,7 @@ def save_changed_list(
         try:
             ak_files.replace_atomically(target, data)
         except OSError as error:
-            failure = f"could not write {flag} {target}: {error}"
+            failure = spell_unsafe(f"could not write {flag} {target}: {error}")
     return failure
 
 
@@ -280,6 +275,9 @@ class ChangedUnion:
 
     def child_list(self, album: Path, name: str) -> Path:
         """A fresh list file for *album*'s child, named *name* in notices; now pending."""
+        if is_link_or_junction(self.folder):
+            msg = "scratch folder is a link or junction"
+            raise OSError(errno.ELOOP, msg, str(self.folder))
         self.folder.mkdir(parents=True, exist_ok=True)
         self._handed += 1
         path = self.folder / f"{self._handed}{_CHILD_SUFFIX}"
@@ -316,10 +314,8 @@ class ChangedUnion:
         try:
             pending.path.unlink(missing_ok=True)
         except OSError as error:
-            self.notice(
-                f"{pending.name}: could not remove the album tool's list "
-                f"{pending.path}: {error}"
-            )
+            msg = f"{pending.name}: could not remove the album tool's list {pending.path}: {error}"
+            self.notice(spell_unsafe(msg))
 
     def write(self) -> None:
         """Replace the list file with the union so far; keep why, when it fails."""
@@ -327,7 +323,8 @@ class ChangedUnion:
         try:
             ak_files.replace_atomically(self.target, data)
         except OSError as error:
-            self.error = f"could not write {self.kind.flag} {self.target}: {error}"
+            msg = f"could not write {self.kind.flag} {self.target}: {error}"
+            self.error = spell_unsafe(msg)
         else:
             self.error = None
 
@@ -339,12 +336,25 @@ class ChangedUnion:
             with ak_album.deferred_interrupt():
                 self.write()
         finally:
-            # The sweep's own scratch folder, holding nothing but the child lists.
-            shutil.rmtree(self.folder, ignore_errors=True)
+            try:
+                ak_delete.chosen_delete()(self.folder)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                msg = f"could not remove scratch folder {self.folder}: {error}"
+                self.notice(spell_unsafe(msg))
 
     def _discover_tracks(self, album: Path) -> ak_album.Discovery:
         """Discover tracks in *album* under `self.layout`."""
         return ak_album.discover_tracks(album, self.layout)
+
+    def _read_child_list(self, path: Path) -> tuple[str, ...] | None:
+        """Read and parse one child list without following links or exceeding the cap."""
+        try:
+            raw = ak_files.read_regular(path, MAX_CHANGED_LIST_BYTES + 1, follow=False)
+        except OSError:
+            return None
+        return None if len(raw) > MAX_CHANGED_LIST_BYTES else parse_changed_list(raw)
 
     def _read_child(
         self,
@@ -355,28 +365,25 @@ class ChangedUnion:
         made_nothing: Callable[[], bool],
     ) -> Iterable[str]:
         """The paths *album*'s child listed, or the album's every track when unknown."""
-        try:
-            listed = parse_changed_list(pending.path.read_bytes())
-        except OSError:
-            listed = None
+        listed = self._read_child_list(pending.path)
         if listed is not None:
             return listed
         why = _NO_LIST if started else _NOT_STARTED
+        safe_name = spell_unsafe(pending.name)
         if not self.kind.every_mp3:
             if not (started and made_nothing()):
-                self.notice(self._none_added(pending.name, started=started))
+                self.notice(self._none_added(safe_name, started=started))
             return ()
         try:
+            if is_link_or_junction(album):
+                raise AlbumKitError(f"{album} is a symbolic link or junction")
             found = self._discover_tracks(ak_album.resolve_album(album))
         except (AlbumKitError, OSError) as error:
-            self.notice(
-                f"{pending.name}: {why}, and the album's MP3s could not be listed: "
-                f"{error}"
-            )
+            msg = f"{safe_name}: {why}, and the album's tracks could not be listed: {error}"
+            self.notice(spell_unsafe(msg))
             return ()
         self.notice(
-            f"{pending.name}: every MP3 of the album is listed in {self.kind.flag}, "
-            f"as {why}"
+            f"{safe_name}: every track of the album is listed in {self.kind.flag}, as {why}"
         )
         return (str(track) for track in found.tracks)
 
@@ -386,7 +393,9 @@ class ChangedUnion:
         why = (
             f"the album tool left no readable {flag} list" if started else _NOT_STARTED
         )
-        return f"{name}: {why}, so none of the album's tracks is added to {flag}"
+        return spell_unsafe(
+            f"{name}: {why}, so none of the album's tracks is added to {flag}"
+        )
 
     def _add(self, paths: Iterable[str]) -> None:
         """Add each path the list can hold, normalized; say each it cannot."""
@@ -408,7 +417,7 @@ def existing_paths(target: Path, kind: ListKind = CHANGED) -> tuple[str, ...]:
     """
     flag = kind.flag
     try:
-        data = ak_files.read_regular(target, MAX_CHANGED_LIST_BYTES + 1)
+        data = ak_files.read_regular(target, MAX_CHANGED_LIST_BYTES + 1, follow=False)
     except (FileNotFoundError, NotADirectoryError):
         return ()
     except OSError as error:
@@ -488,6 +497,4 @@ def changed_union(
 
 def list_errors(*unions: ChangedUnion | None) -> list[str]:
     """Why each of *unions* asked for failed its last write, in their order."""
-    return [
-        union.error for union in unions if union is not None and union.error is not None
-    ]
+    return [u.error for u in unions if u is not None and u.error is not None]

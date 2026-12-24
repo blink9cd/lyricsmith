@@ -25,6 +25,7 @@ struct SettingsView: View {
 
   var body: some View {
     let current = model.preferences ?? AppPreferences()
+    let needsWide = !model.toolSpecs.isEmpty || !model.secretSpecs.isEmpty
     Form {
       Toggle("Remove checked runs automatically", isOn: autoRemove)
         .disabled(model.preferences == nil)
@@ -52,9 +53,12 @@ struct SettingsView: View {
           model: model, title: group.title, specs: group.specs,
           startsExpanded: open.contains(group.title))
       }
+      if !model.secretSpecs.isEmpty {
+        SecretsSettingsGroup(model: model)
+      }
     }
     .padding(20)
-    .frame(width: model.toolSpecs.isEmpty ? Self.width : Self.toolsWidth)
+    .frame(width: needsWide ? Self.toolsWidth : Self.width)
     .onAppear { daysText = String(current.days) }
     .onChange(of: current.days) { _, newDays in daysText = String(newDays) }
     .onChange(of: daysFocused) { _, isFocused in

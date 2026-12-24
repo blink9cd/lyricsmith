@@ -33,6 +33,7 @@ from lyrics_check import (
     word_similarity,
 )
 from lyrics_model import (
+    ExpandedTooLargeError,
     Lyrics,
     LyricsKind,
     PlainLyrics,
@@ -123,6 +124,7 @@ def normalize_answer(text: str | None, key: ProviderKey) -> tuple[Lyrics | None,
     (`is_placeholder_lyrics`) are not found.
     Text over `MAX_LYRICS_CHARS` is refused first, untouched: the cleanup, the parse
     and the later check all grow faster than the text, and none runs under a deadline.
+    Text whose stamps repeat its lines past it is refused the same, by the parse.
     """
     if text is not None and len(text) > MAX_LYRICS_CHARS:
         return None, DETAIL_TOO_LARGE
@@ -130,7 +132,10 @@ def normalize_answer(text: str | None, key: ProviderKey) -> tuple[Lyrics | None,
         text = clean_genius_text(text)
     if text is None or not text.strip():
         return None, DETAIL_NOTHING
-    parsed = parse_lrc(text)
+    try:
+        parsed = parse_lrc(text)
+    except ExpandedTooLargeError as error:
+        return None, str(error)
     if is_placeholder_lyrics(parsed):
         return None, DETAIL_PLACEHOLDER
     if key.kind is LyricsKind.SYNCED:

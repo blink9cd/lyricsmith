@@ -13,9 +13,11 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 # Resolve sibling stdio_utf8 library relative to this module.
-_STDIO_UTF8_DIR = str(Path(__file__).resolve().parents[2] / "stdio_utf8")
-if _STDIO_UTF8_DIR not in sys.path:  # pragma: no cover - import-time path bootstrap
-    sys.path.insert(0, _STDIO_UTF8_DIR)
+_STDIO_UTF8_DIR = Path(__file__).resolve().parents[2] / "stdio_utf8"
+if (
+    _STDIO_UTF8_DIR.is_dir() and str(_STDIO_UTF8_DIR) not in sys.path
+):  # pragma: no cover - import-time path bootstrap
+    sys.path.append(str(_STDIO_UTF8_DIR))
 from stdio_utf8 import spell_unsafe  # noqa: E402 - follows sibling stdio_utf8 bootstrap
 
 #: What fills a cell with nothing to say.

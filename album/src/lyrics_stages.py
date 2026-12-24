@@ -123,7 +123,8 @@ class RestoreFrames(Protocol):
     (FLAC, M4A, OGG, and OPUS) round-trip synced lyrics through `parse_lrc` on backup
     and `format_lrc` on restore, which normalizes formatting (dropping LRC headers
     such as ``[ar:]`` and ``[offset:]``, stripping enhanced inline word timestamps, and
-    expanding multi-timestamp lines).
+    expanding multi-timestamp lines). Text whose repeated lines pass the lyrics cap is
+    kept and restored as it was written.
     """
 
     def __call__(

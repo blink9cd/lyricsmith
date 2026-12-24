@@ -137,7 +137,7 @@ class UnionTest(ChangedCase):
 
 
 class UnknownChangesTest(ChangedCase):
-    """A child that left no readable list has every MP3 of its album listed."""
+    """A child that left no readable list has every track of its album listed."""
 
     def test_a_child_that_left_no_list_has_its_album_listed_whole(self) -> None:
         self.fake.scripts["A1"] = sf.Script(exit_code=None, pid=4321, changed=None)
@@ -147,7 +147,7 @@ class UnknownChangesTest(ChangedCase):
             self.changed(), [*(self.a1 / n for n in _NEEDY), self.a2 / "02 Plain.mp3"]
         )
         self.assertIn(
-            "Artist/A1: every MP3 of the album is listed in --changed-list, as "
+            "Artist/A1: every track of the album is listed in --changed-list, as "
             "the album tool left no readable list of what it changed",
             stderr,
         )
@@ -170,7 +170,7 @@ class UnknownChangesTest(ChangedCase):
         self.assertTrue(
             note.startswith(
                 "Artist/Gone: the album tool left no readable list of what it changed, "
-                "and the album's MP3s could not be listed: "
+                "and the album's tracks could not be listed: "
             )
         )
 

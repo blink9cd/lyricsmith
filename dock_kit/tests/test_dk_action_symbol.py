@@ -15,6 +15,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _dk_phase2_fixtures import ACTIONS, action_with  # noqa: E402 - puts the kit on the path
+import dk_action_button  # noqa: E402 - on sys.path once _dk_phase2_fixtures is imported
 import dk_actions  # noqa: E402 - on sys.path once _dk_phase2_fixtures is imported
 import dk_manifest  # noqa: E402 - on sys.path once _dk_phase2_fixtures is imported
 
@@ -61,7 +62,7 @@ class SymbolTests(unittest.TestCase):
         self.assertEqual(undo.symbol, "0.circle")
 
     def test_the_longest_symbol_is_kept(self) -> None:
-        longest = "a" * dk_actions.MAX_SYMBOL
+        longest = "a" * dk_action_button.MAX_SYMBOL
         self.assertEqual(
             _parsed(action_with("run", symbol=longest))["run"].symbol, longest
         )
@@ -70,7 +71,7 @@ class SymbolTests(unittest.TestCase):
         cases: list[tuple[object, str]] = [
             (3, "actions.undo.symbol must be a string"),
             ("", "actions.undo.symbol is empty"),
-            ("a" * (dk_actions.MAX_SYMBOL + 1), "actions.undo.symbol is over"),
+            ("a" * (dk_action_button.MAX_SYMBOL + 1), "actions.undo.symbol is over"),
             ("Arrow", "actions.undo.symbol may hold only"),
             ("arrow uturn", "actions.undo.symbol may hold only"),
             ("arrow-uturn", "actions.undo.symbol may hold only"),

@@ -3,9 +3,8 @@ import Testing
 
 @testable import DockCore
 
-// The Dock badge: jobs waiting and running while there are any; once the queue
-// empties, the finished runs that need a look and have not been opened. And the seen file
-// that remembers which runs were opened.
+// The Dock badge: finished runs that need a look and have not been opened, never waiting
+// or running jobs. And the seen file that remembers which runs were opened.
 
 /// The history fixture's job ids, newest first: 9 needs a look (`look` 2), 8 is an undo
 /// with no values, 7 needs none (`look` 0), and 6 has no values at all.
@@ -39,10 +38,21 @@ private func historyStatus(job6Exit exitCode: Int = 0) throws -> StatusDocument 
     with: #"Lantern Street", "exit_code": \#(exitCode)"#)
 }
 
-@Test func whileJobsWaitOrRunTheBadgeCountsThemAlone() throws {
-  // The running fixture's history holds a run that needs a look, unseen: the busy count wins.
-  #expect(Badge.label(try statusFixture("status-running.json"), seen: seen()) == "2")
-  #expect(Badge.label(try statusFixture("status-waiting.json"), seen: seen()) == "2")
+@Test func waitingAndRunningJobsAloneShowNoBadge() throws {
+  // status-running.json has a running job, a waiting job, and one clean finished run;
+  // status-waiting.json has two waiting jobs and no finished runs. Neither badges.
+  #expect(Badge.label(try statusFixture("status-running.json"), seen: seen()) == nil)
+  #expect(Badge.label(try statusFixture("status-waiting.json"), seen: seen()) == nil)
+}
+
+@Test func finishedUnseenRunsCountEvenWhileJobsWaitOrRun() throws {
+  let text = try fixtureText("status-running.json")
+  #expect(text.contains(#""look": "0""#))
+  let status = try StatusDecode.decode(
+    json(text.replacingOccurrences(of: #""look": "0""#, with: #""look": "2""#))
+  ).get()
+  #expect(Badge.label(status, seen: seen()) == "1")
+  #expect(Badge.label(status, seen: seen(["00000001765180000000-3fa2c91e"])) == nil)
 }
 
 @Test func withTheQueueEmptyTheBadgeCountsUnseenRunsThatNeedALook() throws {

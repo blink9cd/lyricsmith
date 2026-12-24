@@ -192,7 +192,8 @@ def align(
     if text is None:
         return Aligned(None, detail)
     try:
-        return Aligned(load_reply(text, len(request.ids)))
+        held = request.starts_ms is not None
+        return Aligned(load_reply(text, len(request.ids), held=held))
     except ReplyError as error:
         return Aligned(None, (f"unreadable reply: {error}",))
 

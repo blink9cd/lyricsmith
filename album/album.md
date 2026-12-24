@@ -361,7 +361,9 @@ fresh dry run does; every other track plans as without the option.
 **Oversized lyrics frames.** Under `--refetch-untimed` or `--refetch-implausible`, a
 track holding a lyrics frame over the lyrics cap (65,536 characters: a `USLT`'s text, or
 a `SYLT`'s entries counting a line break each) is judged implausible junk, as a `.txt`
-too large to read is, rather than ending as its `ERROR sidecar`. It is asked as though it
+too large to read is, rather than ending as its `ERROR sidecar`. A FLAC, M4A, OGG, or OPUS
+tag read as LRC is over the cap too when its lines are, each counted with its line break
+once for each of its stamps, and is reported as a `USLT` frame. It is asked as though it
 held nothing, whatever else it holds. A plausible answer replaces every old lyrics frame,
 and the check's `unlike backup` row is a `SKIP` naming why
 (`SKIP: unlike backup (backed-up a USLT frame is too large: over 65536 characters)`),
@@ -732,7 +734,10 @@ is read from, and the one the new `USLT` frame is written under, `eng` when omit
 character of the lyrics cap (*Oversized lyrics frames*): a file that cannot be read, or
 is not UTF-8, is exit `2`, and a larger one is too large. It is then cleaned as a run
 cleans Genius's own text: the `<n> Contributors ... Lyrics` header and the `<n>Embed`
-trailer go, and blank text, a placeholder and text over the cap are not lyrics to write.
+trailer go, and blank text, a placeholder and text over the cap are not lyrics to write;
+nor is text whose lines pass the cap once each, with its line break, is counted for every
+one of its stamps, as
+in a provider's answer.
 First, though, each whole line a browser copy of the page picks up and Genius's text never
 holds is dropped: `You might also like`, the heading of the panel Genius puts between the
 verses, matched as the page renders it, spaces around it aside (`BROWSER_CLUTTER` in
@@ -1117,6 +1122,16 @@ it too, for an untimed-only track alone, which it reads the sidecars only to rec
   the same way, so in a run, a fresh run, a run with `--refetch-untimed` or a strip it
   is that track's `ERROR backup` and the track is not written; a dry run without
   `--fresh` shows the `ERROR sidecar`.
+- A timed `.lrc` is measured again as its lines: each, with its line break, counts toward the
+  cap once for each of its stamps, since a small file can repeat a long line thousands of
+  times. One past the cap that way is the track's `ERROR sidecar` too (`<name> is too large:
+  over 65536 characters with each line and its line break counted once for each of its
+  stamps`), and a refetch never takes it for junk to remove. It can still be replaced: by an
+  answer under `--fresh`, or under a refetch of a track that also holds a lyrics frame over
+  the cap (*Oversized lyrics frames*). The backup copies the file as it is, so
+  `--mode strip` still removes it, and `--mode undo` restores it. A file with one stamp a
+  line is never refused this way while its text is within the cap, and a chorus written once
+  with several stamps is far under it.
 
 **Then the track's own lyrics frames, which count like a sidecar of the same kind.** A
 `SYLT` frame timed in milliseconds with at least one worded entry is synced lyrics; a
@@ -2044,6 +2059,20 @@ frames, except that a file with no ID3v2 header also gains its ID3v1 fields as v
   no sidecar written, renamed or removed, reports `unchanged`, and undo of it changes
   nothing.
 
+**A `.ttml` beside the track.** `sync --word-times` writes `<track>.ttml` from the `.lrc` beside
+it. Any mode here that writes, renames, restores or removes that `.lrc` also removes the
+`.ttml`, since it would go on showing the old words, and says so on stderr:
+`removed 01 Song.ttml: its word times were of an earlier .lrc`. It is not backed up, so undo
+brings back the `.lrc` alone, and `sync --word-times` makes the `.ttml` again. One that `sync`
+did not write, or that was edited since, is never touched. The `.ttml` goes, and is named, even
+when a later step of that track fails. One that cannot be removed, or whose `.lrc` cannot be
+read to tell whether it is stale, stays, and is a warning on stderr:
+`warning: could not remove the stale 01 Song.ttml: <why>` or
+`warning: could not check whether 01 Song.ttml is stale: <why>`. Neither changes an exit code.
+For a track in a folder under the album, each of these lines opens with that folder:
+`Disc 1: removed 01 Song.ttml: its word times were of an earlier .lrc`.
+These lines come last on stderr, after the run's own. No manifest records any of it.
+
 ## What goes to stdout and stderr
 
 The end summary goes to stdout, and with `--progress-lines` the record's line and one line
@@ -2533,6 +2562,9 @@ Every run keeps its backup in a hidden folder inside the album:
     manifest.json                             the index check and undo read
     frames/<track-rel>.sylt.<k>.lrc           each SYLT frame, as LRC with millisecond stamps
     frames/<track-rel>.uslt.<k>.txt           each USLT frame's text, as stored
+    frames/<track-rel>.uslt.<k>.lrc           a FLAC, M4A, OGG, or OPUS tag's LRC text, as
+                                              stored, when its stamps repeat its lines past
+                                              the lyrics cap
     frames/<track-rel>.<kind>.<k>.frames.json a frame whose LRC or text export cannot carry it
     sidecars/<track-rel>.lrc                  a copy of each sidecar file beside the MP3 before the run
     sidecars/<track-rel>.txt                  (a link is recorded in the manifest, not copied)
@@ -2697,7 +2729,11 @@ tell a sidecar the run wrote from one edited since.
   Vorbis `LYRICS` or MP4 `\xa9lyr` tags round-trip through `parse_lrc` at backup and
   `format_lrc` on restore, so undo normalizes them rather than restoring raw bytes: LRC
   header tags (such as `[ar:]` and `[offset:]`) are dropped, enhanced inline word
-  timestamps are stripped, and multi-timestamp lines are expanded.
+  timestamps are stripped, and multi-timestamp lines are expanded. A tag whose lines pass
+  the lyrics cap only because its stamps repeat them is not expanded: it is backed up and
+  restored word for word. A backup an older version made holds such a tag expanded; undo
+  leaves the track `unchanged` when its tag still reads as those lines, and otherwise
+  restores them expanded.
 - **A track that had no ID3v2 header** before the run keeps the v2.4 tag the run's write
   gave it: undo removes its lyrics frames and leaves the tag, with the ID3v1 artist and
   title the write carried into it and any frame another tool has added since. Returning

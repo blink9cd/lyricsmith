@@ -38,6 +38,16 @@ class EngineTest(sy_cases.IsolatedCase):
         )
         self.assertEqual((aligned.reply, aligned.detail), (good, ()))
 
+    def test_a_held_reply_is_taken_only_for_a_request_with_line_starts(self) -> None:
+        spans = (Span(0, 1, 0.5), Span(2, 3, 0.5))
+        reply = rq.Reply(rq.STATUS_OK, 9, 0.02, spans, HEARD, lost=0.01)
+        child = fake_child(rq.dump_reply(reply))
+        held = dataclasses.replace(REQUEST, starts_ms=(0,))
+        self.assertEqual(sy_engine.align(held, self.tmp, child, 10.0).reply, reply)
+        refused = sy_engine.align(REQUEST, self.tmp, child, 10.0)
+        self.assertIsNone(refused.reply)
+        self.assertTrue(refused.detail[0].startswith("unreadable reply"))
+
     def test_the_request_is_written_where_the_child_reads_it(self) -> None:
         sy_engine.align(REQUEST, self.tmp, fake_child(None, code=1), 10.0)
         written = (self.tmp / sy_engine.REQUEST_NAME).read_text(encoding="utf-8")

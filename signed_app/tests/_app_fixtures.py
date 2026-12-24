@@ -136,6 +136,8 @@ class FakeLaunchd:
     clock: FakeClock
     log: list[str]
     loaded: set[str] = field(default_factory=set)
+    #: Labels disabled in launchd's override record.
+    disabled: set[str] = field(default_factory=set)
     #: Labels whose print answers an unexpected exit.
     unknown: set[str] = field(default_factory=set)
     on_bootstrap: Callable[[], None] | None = None
@@ -143,7 +145,7 @@ class FakeLaunchd:
     def run(
         self, argv: Sequence[str], timeout: float
     ) -> subprocess.CompletedProcess[str]:
-        """Answer one launchctl call as launchd would, logging bootout and bootstrap."""
+        """Answer one launchctl call as launchd would, logging state transitions."""
         args = list(argv)
         verb = args[1]
         if verb == "bootstrap":
@@ -152,7 +154,18 @@ class FakeLaunchd:
             if self.on_bootstrap is not None:
                 self.on_bootstrap()
             return done(args, 0)
+        if verb == "print-disabled":
+            body = "".join(f'\t"{lbl}" => disabled\n' for lbl in sorted(self.disabled))
+            return done(args, 0, out=f"disabled services = {{\n{body}}}\n")
         label = args[2].rsplit("/", 1)[1]
+        if verb == "enable":
+            self.log.append("enable")
+            self.disabled.discard(label)
+            return done(args, 0)
+        if verb == "disable":
+            self.log.append("disable")
+            self.disabled.add(label)
+            return done(args, 0)
         if verb == "bootout":
             self.log.append("bootout")
             self.loaded.discard(label)

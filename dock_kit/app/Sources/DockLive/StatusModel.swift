@@ -66,7 +66,11 @@ final class StatusModel {
       cover = nil
       coverRequest = nil
       clearPictures()
+      // Pending until the new run's record says which it has (``loadCover()``).
+      picturesPending = true
       loadRecord()
+      showPane()
+      limitSwap()
       markSelectionSeen()
     }
   }
@@ -79,22 +83,41 @@ final class StatusModel {
   /// The selected run's tracks.
   private(set) var tracks: TrackPane = .none
   /// The running run's cover, when it is selected and the manifest names one.
-  private(set) var cover: CoverLoader.Cover?
+  var cover: CoverLoader.Cover?
   /// The selected finished row's picture strip, or nil when it shows none
   /// (``loadPictures()``).
   var pictureStrip: PictureStripContent?
 
+  /// What the pane draws: the selected run, or the last one until that is read
+  /// (``showPane(late:)``).
+  var shown: ShownPane?
+  /// Whether the selected run's strip, or its running cover, is still being read.
+  @ObservationIgnored var picturesPending = false
+  @ObservationIgnored var coverPending = false
+  /// The number of the wait for the run selected last (``limitSwap()``).
+  @ObservationIgnored var swapWait = 0
+  /// How long the pane waits for a selected run (``limitSwap()``).
+  @ObservationIgnored let swapLimit: Duration
+
+  /// The selected run's record, for what the pane shows of it beside its tracks; the last
+  /// run's until the selected one's is read, and nil for a run with none.
+  private(set) var recordRead: ReadRecord?
+  /// Each item's generation of Done list thumbnail, bumped as a job of it finishes, so the
+  /// rows on show ask for theirs again (``evictFinished(previous:current:)``).
+  var thumbnailEpochs = ItemGenerations()
+
   @ObservationIgnored let runner: Runner
   @ObservationIgnored let covers = CoverLoader()
   @ObservationIgnored let pictures = PictureLoader()
+  @ObservationIgnored let thumbnails = RowThumbnails()
   /// What the picture strip last loaded (``loadPictures()``), so an unchanged strip is not
   /// read again on each status read.
   @ObservationIgnored var loadedPictures: String?
-  /// The ``loadedRecord`` whose rows ``tracks`` holds, so the strip's `Current` takes its
-  /// first track only from the selected run's own rows.
+  /// The ``loadedRecord`` whose rows ``tracks`` holds, so the strip is read only once the
+  /// selected run's own rows are.
   @ObservationIgnored var tracksRecord: String?
   /// The cover lookup asked for last, or nil when no cover shows; only its answer is shown.
-  @ObservationIgnored private var coverRequest: CoverRequest?
+  @ObservationIgnored var coverRequest: CoverRequest?
   @ObservationIgnored let notifier = Notifier()
   /// Opens the window; set by the window when it first appears.
   @ObservationIgnored var openWindow: (() -> Void)?
@@ -114,9 +137,8 @@ final class StatusModel {
   @ObservationIgnored private var refreshAgain = false
   /// Whether the notifier was handed the notifications file.
   @ObservationIgnored private var notifierStarted = false
-  /// What the track pane last read: the record path, the running job's progress, and
-  /// whether it ran, so an unchanged record is not read again, and a running one is read
-  /// again on each progress line.
+  /// What the track pane last read (``recordKey(_:path:)``), so an unchanged record is not
+  /// read again.
   @ObservationIgnored private(set) var loadedRecord: String?
   /// The job a drop or a window action queued, to select once it shows up; dropped when
   /// its command ends without having queued it (``PendingJob/afterCommand(_:own:)``).
@@ -136,9 +158,12 @@ final class StatusModel {
   @ObservationIgnored var toolSettingsUnreadable = false
   /// The daily age-out while the app runs (``startDailyAgeOut()``), canceled in ``stop()``.
   @ObservationIgnored var ageOutTicker: Task<Void, Never>?
+  /// Configured/missing status for each manifest-declared secret id; never holds values.
+  var secretStatus: [String: Bool] = [:]
 
-  init(settings: AppSettings) {
+  init(settings: AppSettings, swapLimit: Duration = StatusModel.swapLimit) {
     self.settings = settings
+    self.swapLimit = swapLimit
     runner = Runner(
       environment: ChildEnvironment.make(
         inherited: ProcessInfo.processInfo.environment, settings: settings))
@@ -272,6 +297,7 @@ final class StatusModel {
     loadSeen(document)
     loadPreferences(document)
     loadToolSettings(document)
+    refreshSecretStatus()
     setBadge()
     if !notifierStarted {
       notifierStarted = true
@@ -284,6 +310,7 @@ final class StatusModel {
     settleSelection(previous: previous, document: document)
     loadRecord()
     loadPictures()
+    showPane()
     // A run selected while it ran is seen once this read lists it as finished, and, when
     // the pane followed it there, the drainer is idle (``QueueFollow/holdsMark(_:in:)``).
     markSelectionSeen()
@@ -318,62 +345,43 @@ final class StatusModel {
   /// Read the selected run's record into the track pane, off the main actor. A running
   /// run's record is read again on each progress line, so its table fills in as it goes.
   ///
-  /// The cover is looked for only once the rows it takes its first track from are this
-  /// run's: right away when the run has no record, else when its record is read. The
+  /// The cover is looked for only once the rows it takes its tracks from are this run's:
+  /// right away when the run has no record, else when its record is read. The
   /// record is read through its action's own guide when it has one (``RunDetail/tracks``),
   /// and once more when the run ends, so a pending track reads not reached.
   private func loadRecord() {
-    guard let detail, let path = detail.recordPath, let spec = detail.tracks else {
+    guard let detail, let path = detail.recordPath, detail.usesRecord else {
       loadedRecord = nil
       tracksRecord = nil
       tracks = .none
+      recordRead = nil
       loadCover()
       return
     }
     let running = selectionIsRunning
-    let progress = running ? status?.running?.progress ?? "" : ""
-    let key = [path, progress, String(running)].joined(separator: "\u{0}")
+    let key = recordKey(detail, path: path)
     guard key != loadedRecord else { return }
     loadedRecord = key
     hold { [weak self] in
       // Read under the row's record base when it has one, else under its item.
-      let data = await Task.detached {
-        RecordFile.read(detail, maxBytes: TrackRecord.maxBytes)
+      let read = await Task.detached {
+        // A missing record, or one whose links lead out of its folder, reads as empty,
+        // which DockCore reports as unavailable.
+        TrackRecord.document(RecordFile.read(detail, maxBytes: TrackRecord.maxBytes) ?? Data())
       }.value
       guard let self, loadedRecord == key else { return }
-      // A missing record, or one whose links lead out of its folder, reads as empty, which
-      // DockCore reports as unavailable.
-      switch TrackRecord.rows(data ?? Data(), spec: spec, running: running) {
+      let rows = detail.tracks.map { spec in
+        read.flatMap { TrackRecord.rows($0, spec: spec, running: running) }
+      }
+      switch rows {
       case .success(let rows): tracks = .rows(rows)
       case .failure(let reason): tracks = .unavailable(reason.message)
+      case nil: tracks = .none
       }
+      recordRead = ReadRecord(jobID: detail.row.id, document: try? read.get())
       tracksRecord = key
       loadCover()
-    }
-  }
-
-  /// Find the running run's cover when it is selected and the manifest names one; any
-  /// other selection shows none. Call it only once ``tracks`` holds the selected run's
-  /// rows, as the picture strip, loaded here too, needs. A lookup that ends after a newer
-  /// one was asked for is dropped.
-  private func loadCover() {
-    loadPictures()
-    var rows: [TrackRow] = []
-    if case .rows(let shown) = tracks { rows = shown }
-    let request = CoverRequest.make(
-      selection: selection, runningJobID: status?.running?.jobID,
-      item: detail.map { CoverFile.folder(for: $0.item) },
-      spec: status?.cover, rows: rows)
-    coverRequest = request
-    guard let request else {
-      cover = nil
-      return
-    }
-    hold { [weak self] in
-      guard let self else { return }
-      let found = await covers.cover(
-        item: request.item, spec: request.spec, firstTrack: request.firstTrack)
-      if request.isAnswered(current: coverRequest) { cover = found }
+      showPane()
     }
   }
 }

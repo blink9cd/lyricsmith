@@ -18,7 +18,7 @@ from pathlib import Path
 from dk_manifest import Manifest, accepts_item
 
 
-def stderr_reason(stderr: str, item: Path) -> str | None:
+def stderr_reason(stderr: str, item: Path | None) -> str | None:
     """The last non-blank line of *stderr*, with *item*'s path cut to its name; or None.
 
     Cut because a full path names the home folder, and the line becomes a notification.
@@ -26,7 +26,7 @@ def stderr_reason(stderr: str, item: Path) -> str | None:
     lines = [line.strip() for line in stderr.splitlines() if line.strip()]
     if not lines:
         return None
-    return lines[-1].replace(str(item), item.name)
+    return lines[-1] if item is None else lines[-1].replace(str(item), item.name)
 
 
 def refusal_reason(manifest: Manifest, item: Path) -> str | None:

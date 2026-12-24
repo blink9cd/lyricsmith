@@ -184,11 +184,13 @@ def reply_for(
     score: float = 0.9,
     widths: Sequence[int] = (),
     heard: Heard = HEARD,
+    lost: float | None = None,
 ) -> str:
     """A good reply for *lines*: one span per token, back to back, each at *score*.
 
     A letter of line ``i`` spans ``widths[i]`` frames, one frame when *widths* is short;
     a separator spans one frame. Whisper-cli heard *heard*, by default the text sung.
+    *lost* is given for a request that carried line starts.
     """
     tokens = tokenize(lines)
     spans: list[Span] = []
@@ -197,8 +199,16 @@ def reply_for(
         width = widths[line] if line != NO_LINE and line < len(widths) else 1
         spans.append(Span(frame, frame + width, score))
         frame += width
-    reply = rq.Reply(rq.STATUS_OK, frame + 1, FRAME_SECONDS, tuple(spans), heard)
+    reply = rq.Reply(rq.STATUS_OK, frame + 1, FRAME_SECONDS, tuple(spans), heard, lost)
     return rq.dump_reply(reply)
+
+
+def repeating_lrc(line: str, stamps: int = 800, header: str = "") -> str:
+    """A small .lrc whose one *line* has so many *stamps* that its lines pass the cap."""
+    leading = "".join(
+        f"[{at // 60:02d}:{at % 60:02d}.000]" for at in range(1, stamps + 1)
+    )
+    return f"{header}{leading}{line}\n"
 
 
 def not_sung_reply(heard: Heard = UNSUNG, transcript: str | None = OTHER_SONG) -> str:

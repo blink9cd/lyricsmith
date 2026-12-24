@@ -1,8 +1,9 @@
-"""The manifest's sync action: its own record and tracks rules, against sync's own record.
+"""The manifest's sync actions: their own record and tracks rules, against sync's record.
 
 Sync timing keeps its own per-track record (`src/sy_record.py`), so the Dock manifest's
 sync action names its own `record` and `tracks` rules, while `run` and `undo` keep the
-top-level ones that read album's run. Nothing here runs sync: the dock kit's own
+top-level ones that read album's run. The words action, sync with `--word-times`, holds a
+copy of those rules, held equal here. Nothing here runs sync: the dock kit's own
 `dk_manifest` reads the rules against the line and the entries sync's own code builds;
 `test_sy_dock_lines.py` reads them against a real (faked) run.
 """
@@ -32,8 +33,8 @@ DOCK_MANIFEST = (
 _RECORD_LINE = "record: .lyricsmith/sync/20261209T120000Z/"
 #: The outcomes that are neither timed nor a failure but still need a look.
 _LOOK_UNFAILED = frozenset({Outcome.LOW_CONFIDENCE})
-#: The outcomes that wrote a .lrc.
-_DONE = frozenset({Outcome.TIMED, Outcome.RETIMED})
+#: The outcomes that wrote a .lrc or a .ttml.
+_DONE = frozenset({Outcome.TIMED, Outcome.RETIMED, Outcome.WORDS_ADDED})
 
 
 class SyncRulesTest(sy_cases.IsolatedCase):
@@ -71,6 +72,18 @@ class SyncRulesTest(sy_cases.IsolatedCase):
 
     def test_the_album_rule_never_takes_the_sync_line(self) -> None:
         self.assertIsNone(dk_stream.record_path(self.manifest.record, _RECORD_LINE))
+
+
+class WordsRulesTest(sy_cases.IsolatedCase):
+    """Word times reads its run as Sync timing does: a manifest cannot share the block."""
+
+    def test_words_and_sync_share_every_rule_that_reads_a_run(self) -> None:
+        actions = dk_manifest.load_manifest(DOCK_MANIFEST).actions
+        for rule in ("record", "tracks", "progress", "stop", "timeout_seconds"):
+            with self.subTest(rule=rule):
+                copied = getattr(actions["words"], rule)
+                self.assertIsNotNone(copied)
+                self.assertEqual(copied, getattr(actions["sync"], rule))
 
 
 class SyncTonesTest(sy_cases.IsolatedCase):

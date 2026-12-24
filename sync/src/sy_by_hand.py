@@ -2,14 +2,16 @@
 
 **The format.** UTF-8, one row per line, each line ended by a linefeed, three
 tab-separated fields: the track's absolute path as the walk names it, the reason, and
-the detail. Four reasons: ``low confidence``, the track got no ``.lrc`` and its detail
+the detail. The reasons: ``low confidence``, the track got no ``.lrc`` and its detail
 is the median line confidence as its summary row prints it (`UNMEASURED` for a result
 that carries none, so the track is never left off unsaid); ``not sung``, the track got
 no ``.lrc`` because whisper-cli did not hear its text in the vocals, and its detail is
 the share of what was heard that is the text's (`UNMEASURED` likewise); ``first line``,
 the track's ``.lrc`` was written but its first line's stamp, the detail, wants checking
-by ear; and ``little heard``, the track's ``.lrc`` was written but too few word pairs
-were heard to check its text, the detail their count. A path the format cannot hold (a
+by ear; ``little heard``, the track's ``.lrc`` was written but too few word pairs were
+heard to check its text, the detail their count; and ``no word times``, a timed track got
+no ``.ttml`` under ``--word-times`` and would get none next time, the detail why, which
+skips only adding them. A path the format cannot hold (a
 tab, a linefeed, a carriage return or a NUL in it, not strict UTF-8, or not absolute) is
 left out, and the track's row says so (`path_refusal`, the album tool's changed-list
 rules with the tab and any carriage return added). Blank lines are skipped, so a person
@@ -21,8 +23,10 @@ never past `MAX_LIST_BYTES` (the sweep's `read_unlinked`). A missing file is an 
 list. It is a file a person edits, so it is a parser of untrusted input: any line it
 does not expect raises `ByHandListError` naming the line, and nothing else
 (`parse_by_hand_list`). A ``low confidence`` or ``not sung`` row skips its track
-(`sy_plan.listed_by_hand`); removing the row is how the track is timed again, and so,
-for a ``not sung`` row whose transcript `--heard-dir` kept, is changing its text.
+(`sy_plan.listed_by_hand`), but a ``low confidence`` one never stops ``--word-times``
+adding words to a ``.lrc`` someone else has timed since. Removing the row is how the
+track is timed again, and so, for a ``not sung`` row whose transcript `--heard-dir`
+kept, is changing its text.
 
 **The write.** `Recorder` keeps every row it read, rows for tracks outside this walk
 included, and saves the whole file again each time a finished track changes it: a
@@ -30,8 +34,8 @@ low-confidence or not-sung track adds its row, and a track that wrote its ``.lrc
 replaces its earlier ``first line`` and ``little heard`` rows, if any, with its new
 ones, or drops each that no longer holds, since it was about the replaced file; its
 earlier ``not sung`` or ``low confidence`` row, from before it was timed, goes too. A
-track left low-confidence, or with a text longer than the track, was heard sung, so its
-earlier ``not sung`` row goes as well. Each
+track left low-confidence, given its words, or with a text longer than the track, was
+heard sung, so its earlier ``not sung`` row goes as well. Each
 save is an atomic replace made with Ctrl-C held (the album tool's `deferred_interrupt`),
 not an append: a reader, or the next run, sees the old file or the new one whole, never
 a torn last line, and an interrupted run keeps every row it reached. It stays cheap,
@@ -40,7 +44,8 @@ library's rows is a few hundred kilobytes. The file is written as the state file
 (`lyrics_state.write_state_file`): 0o600, each missing folder above it made 0o700, and
 confirmed by a read-back. A link, FIFO or anything but a regular file at its name is
 refused rather than replaced. A failed save is said in the track's row, and the run then
-exits 1. Nothing here prints.
+exits 1; one whose row a Ctrl-C kept from printing is kept for the footer
+(`Recorder.unsaid`). Nothing here prints.
 """
 
 from __future__ import annotations
@@ -59,7 +64,7 @@ from lyrics_album import deferred_interrupt
 from lyrics_changed import refusal
 from lyrics_state import write_state_file
 from sweep_ledger import read_unlinked
-from sy_types import WRITTEN, Action, Outcome, TrackResult
+from sy_types import Action, Outcome, TrackResult, wrote_lrc
 
 #: The reason of a track that got no .lrc and is left to be timed by hand.
 REASON_LOW: Final = "low confidence"
@@ -69,7 +74,16 @@ REASON_FIRST: Final = "first line"
 REASON_NOT_SUNG: Final = "not sung"
 #: The reason of a written track whose text too few heard pairs could check.
 REASON_LITTLE: Final = "little heard"
-REASONS: Final = (REASON_LOW, REASON_FIRST, REASON_NOT_SUNG, REASON_LITTLE)
+#: The reason of a timed track that got no .ttml under --word-times, and would get none
+#: on the next run either. It skips only adding the words, never a timing.
+REASON_NO_WORDS: Final = "no word times"
+REASONS: Final = (
+    REASON_LOW,
+    REASON_FIRST,
+    REASON_NOT_SUNG,
+    REASON_LITTLE,
+    REASON_NO_WORDS,
+)
 #: The reasons whose track a run skips, and the skip each plans as: the track got no
 #: .lrc, and timing it again would give the same answer.
 SKIPPED_REASONS: Final[Mapping[str, Action]] = MappingProxyType(
@@ -90,14 +104,14 @@ OPTION: Final = "--by-hand-list"
 #: Each outcome, and the reasons its track's earlier rows stop being true with it.
 _STALE: Final = MappingProxyType(
     {
-        # A written .lrc ends every row about the track's earlier state: the old
-        # file's notes, and a not-sung or low-confidence row from before it was timed.
-        **{outcome: frozenset(REASONS) for outcome in WRITTEN},
         # A track heard and aligned, however poorly, was sung: its not-sung row, from
         # an earlier text, no longer holds.
         Outcome.LOW_CONFIDENCE: frozenset({REASON_LOW, REASON_NOT_SUNG}),
         Outcome.TOO_LONG: frozenset({REASON_NOT_SUNG}),
         Outcome.NOT_SUNG: frozenset({REASON_NOT_SUNG}),
+        # Heard sung too, before its words were written.
+        Outcome.WORDS_ADDED: frozenset({REASON_NO_WORDS, REASON_NOT_SUNG}),
+        Outcome.NO_WORDS: frozenset({REASON_NO_WORDS}),
     }
 )
 _SEP = "\t"
@@ -218,6 +232,27 @@ def skipped_paths(rows: Iterable[Row]) -> dict[str, Action]:
     }
 
 
+def not_sung_paths(rows: Iterable[Row]) -> frozenset[str]:
+    """Each track with a ``not sung`` row, whose record a run keeps for its next text."""
+    return frozenset(row.path for row in rows if row.reason == REASON_NOT_SUNG)
+
+
+def unfilled_paths(rows: Iterable[Row]) -> frozenset[str]:
+    """Each track not aligned again for its words alone: its ``no word times`` row says so."""
+    return frozenset(row.path for row in rows if row.reason == REASON_NO_WORDS)
+
+
+def _stale_reasons(result: TrackResult) -> frozenset[str]:
+    """The reasons whose earlier rows for *result*'s track no longer hold.
+
+    A written .lrc ends every row about the track's earlier state: the old file's
+    notes, and a not-sung or low-confidence row from before it was timed.
+    """
+    if wrote_lrc(result):
+        return frozenset(REASONS)
+    return _STALE.get(result.outcome, frozenset())
+
+
 def _new_rows(result: TrackResult) -> tuple[Row, ...]:
     """The rows *result* adds to the list: none, its one skip, or a written track's notes."""
     path = str(result.audio)
@@ -225,8 +260,13 @@ def _new_rows(result: TrackResult) -> tuple[Row, ...]:
         return (Row(path, REASON_LOW, result.confidence or UNMEASURED),)
     if result.outcome is Outcome.NOT_SUNG:
         return (Row(path, REASON_NOT_SUNG, result.share or UNMEASURED),)
-    if result.outcome not in WRITTEN:
-        return ()
+    words = (
+        ()
+        if result.no_words is None
+        else (Row(path, REASON_NO_WORDS, result.no_words),)
+    )
+    if not wrote_lrc(result):
+        return words
     first = (
         ()
         if result.first_line is None
@@ -234,7 +274,7 @@ def _new_rows(result: TrackResult) -> tuple[Row, ...]:
     )
     little = result.little_heard
     heard = () if little is None else (Row(path, REASON_LITTLE, f"{little} pairs"),)
-    return (*first, *heard)
+    return (*first, *heard, *words)
 
 
 def _noted(result: TrackResult, note: str) -> TrackResult:
@@ -266,7 +306,16 @@ class Recorder:
         self.rows = tuple(rows)
         #: How many rows this run added, and whether any save failed.
         self.added = 0
+        #: How many of those are ``no word times`` rows, which nobody has to time.
+        self.added_no_words = 0
         self.failed = False
+        #: A failed save's line, until it has printed: a Ctrl-C can cost it its row.
+        self.unsaid: str | None = None
+
+    def said(self, line: str) -> None:
+        """*line* has printed; a failed save it told of is not told again."""
+        if self.unsaid is not None and self.unsaid in line:
+            self.unsaid = None
 
     def record(self, result: TrackResult) -> TrackResult:
         """Save the list as *result* changes it; *result*, any note for its row added.
@@ -277,7 +326,7 @@ class Recorder:
         if self.target is None:
             return result
         new = _new_rows(result)
-        stale = _STALE.get(result.outcome, frozenset())
+        stale = _stale_reasons(result)
         path = str(result.audio)
         kept = tuple(r for r in self.rows if not (r.path == path and r.reason in stale))
         if not new and kept == self.rows:
@@ -285,11 +334,13 @@ class Recorder:
         refused = path_refusal(path) if new else None
         if refused is not None:
             return _noted(result, f"{OPTION}: left out, the path {refused}")
-        failure = self._commit(self.target, (*kept, *new), len(new))
+        failure = self._commit(self.target, (*kept, *new), new)
         return result if failure is None else _noted(result, failure)
 
-    def _commit(self, target: Path, rows: tuple[Row, ...], new: int) -> str | None:
-        """Save *rows* to *target*, *new* of them added, with Ctrl-C held; why it failed.
+    def _commit(
+        self, target: Path, rows: tuple[Row, ...], new: tuple[Row, ...]
+    ) -> str | None:
+        """Save *rows* to *target*, *new* the ones added, with Ctrl-C held; why it failed.
 
         The kept rows and the count change only once the save has landed, inside the
         hold, so a Ctrl-C raised as the hold ends never parts them from the file.
@@ -299,7 +350,9 @@ class Recorder:
                 _save(target, rows)
             except lyrics_files.RECORD_ERRORS as error:
                 self.failed = True
-                return f"{OPTION}: could not write {target}: {error}"
+                self.unsaid = f"{OPTION}: could not write {target}: {error}"
+                return self.unsaid
             self.rows = rows
-            self.added += new
+            self.added += len(new)
+            self.added_no_words += sum(row.reason == REASON_NO_WORDS for row in new)
         return None

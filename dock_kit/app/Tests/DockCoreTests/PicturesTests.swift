@@ -89,6 +89,43 @@ private func detail(_ jobID: String, in status: StatusDocument? = nil) throws ->
   #expect(Pictures.caption(width: 10, height: 10, bytes: nil) == "unreadable")
 }
 
+// How far from square a picture is, as a whole percent of its shorter side.
+
+@Test(
+  arguments: [
+    ([1000, 1000], "square"), ([7200, 7278], "1% off square"), ([7278, 7200], "1% off square"),
+    ([1000, 1002], "<1% off square"), ([100_000, 100_499], "<1% off square"),
+    // Halves round away from zero, never to even: 0.5, 1.5 and 2.5 percent.
+    ([1000, 1005], "1% off square"), ([1000, 1015], "2% off square"),
+    ([1000, 1025], "3% off square"),
+    ([1000, 1024], "2% off square"), ([1, 3], "200% off square"),
+  ] as [([Int], String)])
+func squarenessIsAWholePercentOfTheShorterSide(sides: [Int], expected: String) {
+  #expect(Pictures.squareness(width: sides[0], height: sides[1]) == expected)
+}
+
+@Test func squarenessOfAnySizeNeverTraps() {
+  for (width, height) in [(0, 0), (0, 10), (10, 0), (-5, -5), (Int.min, Int.max)] {
+    #expect(Pictures.squareness(width: width, height: height) == "unreadable")
+  }
+  #expect(Pictures.squareness(width: 1, height: Int.max).hasSuffix("% off square"))
+  #expect(Pictures.squareness(width: Int.max, height: Int.max) == "square")
+}
+
+@Test func theCaptionEndsWithTheSquarenessOnlyWhenAsked() {
+  #expect(
+    Pictures.caption(width: 7200, height: 7278, bytes: 1_300_000, showSquareness: true)
+      == "7200 × 7278 · 1.3 MB · 1% off square")
+  #expect(
+    Pictures.caption(width: 600, height: 600, bytes: 412_000, showSquareness: true)
+      == "600 × 600 · 412 KB · square")
+  #expect(
+    Pictures.caption(width: 7200, height: 7278, bytes: 1_300_000, showSquareness: false)
+      == "7200 × 7278 · 1.3 MB")
+  #expect(
+    Pictures.caption(width: nil, height: 7278, bytes: 1, showSquareness: true) == "unreadable")
+}
+
 // What the live strip reads from the core: each item's newest finished job, the items a
 // status read finished a job of, the button under a picture, and the `Current` lookup.
 
@@ -142,7 +179,7 @@ private func detail(_ jobID: String, in status: StatusDocument? = nil) throws ->
     CoverRequest.current(detail: undone, spec: spec, rows: [row])
       == CoverRequest(
         jobID: undoneJob, item: "/music/Album A", spec: spec,
-        firstTrack: "/music/Album A/01 A.flac"))
+        embeddedTracks: ["/music/Album A/01 A.flac"]))
 }
 
 @Test func anItemWithAnOlderFinishedJobKeepsItsNewestAsItsNewest() throws {

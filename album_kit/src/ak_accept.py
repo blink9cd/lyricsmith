@@ -20,8 +20,10 @@ isolates per-album failures, and accumulates counts.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
+import stat
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -32,9 +34,15 @@ from typing import Final
 
 import ak_summary
 from ak_album import LockHeldError
-from ak_delete import DeleteFolder, StatLike, chosen_delete, same_folder
+from ak_delete import (
+    DeleteFolder,
+    StatLike,
+    TreeChangedError,
+    chosen_delete,
+    same_folder,
+)
 from ak_errors import AlbumKitError, ReadBackError
-from ak_files import read_regular, sync_folder
+from ak_files import is_link_entry, read_regular, sync_folder
 from ak_layout import ToolLayout
 from ak_run_folders import (
     RUN_ID_FORMAT,
@@ -44,6 +52,7 @@ from ak_run_folders import (
     run_order,
 )
 from ak_state import STATE_FOLDER_MODE, make_state_folder, state_root, write_state_file
+from ak_summary import spell_unsafe
 
 #: How one record file is written; a test passes one that fails or writes wrong bytes.
 Write = Callable[[Path, bytes], None]
@@ -63,6 +72,8 @@ _HASH_DIGITS: Final = 16
 _ENCODING: Final = "utf-8"
 #: Whether this host renames a folder while a file inside it is open.
 RENAMES_HELD_FOLDERS: Final = sys.platform != "win32"
+#: Whether `drop_lock_folder` keeps a shared lock on POSIX so a sharer cannot race unlink.
+_KEEP_SHARED_LOCK = os.name == "posix"
 #: Why `drop_lock_folder` kept the run folder: it reads as another folder now.
 KEPT_ANOTHER: Final = "it is another folder than the one accept held"
 #: Why `drop_lock_folder` kept the run folder: it holds more than its lock.
@@ -111,7 +122,7 @@ def make_records_folder(
     through *sync* before returning.
     """
     make_state_folder(root)
-    digest = hashlib.sha256(str(album.resolve()).encode(_ENCODING)).hexdigest()
+    digest = hashlib.sha256(os.fsencode(os.path.realpath(album))).hexdigest()
     stamp = now.astimezone(UTC).strftime(RUN_ID_FORMAT)
     folder = make_exclusive_dir(
         root, f"{stamp}-{digest[:_HASH_DIGITS]}", mode=STATE_FOLDER_MODE
@@ -129,18 +140,25 @@ def write_records(
 ) -> None:
     """Write ``album.txt`` and each run's manifest into *folder*, then confirm all.
 
+    Validates each `RunRecord.run_id` with `run_order` and rejects duplicate run ids.
     Every file is written via *write* and then read back without following links.
     Raises `RecordsReadBackError` if any file's bytes differ from its source.
     """
     sources: dict[Path, bytes] = {
-        folder / ALBUM_FILE: os.fsencode(album.resolve()) + b"\n"
+        folder / ALBUM_FILE: os.fsencode(os.path.realpath(album)) + b"\n"
     }
+    seen_ids: set[str] = set()
     for run in runs:
+        if run_order(run.run_id) is None:
+            raise ValueError(f"invalid run id: {run.run_id!r}")
+        if run.run_id in seen_ids:
+            raise ValueError(f"duplicate run id: {run.run_id!r}")
+        seen_ids.add(run.run_id)
         sources[folder / f"{run.run_id}{RECORD_SUFFIX}"] = run.manifest_bytes
     for target, data in sources.items():
         write(target, data)
     for target, data in sources.items():
-        if read_regular(target, follow=False) != data:
+        if read_regular(target, len(data) + 1, follow=False) != data:
             raise RecordsReadBackError(f"{target} did not read back as copied")
 
 
@@ -154,7 +172,11 @@ def _accepting_name(layout: ToolLayout) -> str:
 
 def refuse_unsafe_accepting(path: Path) -> None:
     """Raise `UnsafeAcceptingError` when *path* is a link, junction, or non-folder."""
-    if is_link_or_junction(path) or (os.path.lexists(path) and not path.is_dir()):
+    try:
+        status = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    if is_link_entry(status) or not stat.S_ISDIR(status.st_mode):
         raise UnsafeAcceptingError(
             f"{path.name} in {path.parent} is a symbolic link or junction, or not a "
             "folder; it is not deleted"
@@ -193,20 +215,31 @@ def remove_run_folder(
         if rename_whole:
             folder.rename(renamed)
         else:
-            _move_entries(
-                folder, renamed, keep=None if layout.shares_lock else layout.lock_name
-            )
+            decided = os.lstat(folder)
+            keep = None if layout.shares_lock else layout.lock_name
+            _move_entries(folder, renamed, decided=decided, keep=keep)
         delete(renamed)
     except OSError as error:
         return str(error)
     return None
 
 
-def _move_entries(folder: Path, renamed: Path, *, keep: str | None) -> None:
+def _confirm_folder(folder: Path, decided: StatLike) -> None:
+    """Raise `TreeChangedError` unless *folder* still matches *decided*."""
+    if not same_folder(os.lstat(folder), decided):
+        msg = "is a link, not a folder, or another folder than the one checked"
+        raise TreeChangedError(errno.ENOTDIR, msg, str(folder))
+
+
+def _move_entries(
+    folder: Path, renamed: Path, *, decided: StatLike, keep: str | None
+) -> None:
     """Create *renamed* exclusively and move every entry of *folder* except *keep*."""
     os.mkdir(renamed)
+    _confirm_folder(folder, decided)
     names = sorted((n for n in os.listdir(folder) if n != keep), key=_move_order)
     for name in names:
+        _confirm_folder(folder, decided)
         os.rename(folder / name, renamed / name)
 
 
@@ -232,6 +265,8 @@ def drop_lock_folder(album: Path, layout: ToolLayout, decided: StatLike) -> str 
     # A sharing layout's lock lives in another folder, which is never touched here, so
     # its run folder is removed once it is empty.
     expected = [] if layout.shares_lock else [layout.lock_name]
+    if layout.lock_sharers and _KEEP_SHARED_LOCK:
+        return None
     if any(os.path.lexists(album / sharer) for sharer in layout.lock_sharers):
         return None
     try:
@@ -453,7 +488,7 @@ def accept_library(
             tally.albums += 1
             tally.skipped += 1
             if notice is not None:
-                label = _album_label(album, library)
+                label = spell_unsafe(_album_label(album, library))
                 notice(
                     f"skipped album {label}: reached through a link or outside "
                     "the library; not run"

@@ -2,10 +2,10 @@
 
 An album is found by the shared library walk (`library_walk.album_dirs`) and its tracks
 by the album tool's own discovery (`lyrics_album.discover_tracks`), so the sweep sees
-exactly the albums and tracks the album tool would. The walk follows links, so the sweep
-drops every album whose Artist or Album folder is a link, or that resolves outside the
-library (`contained_albums`): the album tool writes into each album it runs on, and a link
-would take those writes out of the library. The album tool does not refuse a link itself:
+exactly the albums and tracks the album tool would. The walk skips symlinked artist and
+album folders, and `contained_albums` reports every album reached through one so the
+operator sees what was dropped: the album tool writes into each album it runs on, and a
+link would take those writes out of the library. The album tool does not refuse a link itself:
 it resolves the album folder it is given, so a linked album runs wherever the link
 leads. These checks are the only guard, for a linked album folder and a linked artist
 folder alike, so they must stay. Each album dropped is named. A run makes the same check
@@ -326,6 +326,29 @@ def linked_now(library: Path, album: Path, progress: Callable[[str], None]) -> b
     return True
 
 
+def _dir_entries(folder: Path) -> list[Path]:
+    """Sorted children of *folder*, or empty when *folder* cannot be listed."""
+    try:
+        return sorted(folder.iterdir())
+    except OSError:
+        return []
+
+
+def _linked_albums(library: Path) -> list[str]:
+    """``Artist/Album`` names under *library* reached through a symlinked folder."""
+    dropped: list[str] = []
+    for artist in sorted(library.iterdir()):
+        if artist.name.startswith(".") or not artist.is_dir():
+            continue
+        artist_linked = artist.is_symlink()
+        for album in _dir_entries(artist):
+            if album.name.startswith(".") or not album.is_dir():
+                continue
+            if artist_linked or album.is_symlink():
+                dropped.append(f"{artist.name}/{album.name}")
+    return dropped
+
+
 def contained_albums(
     library: Path,
     *,
@@ -339,17 +362,12 @@ def contained_albums(
     that cannot be listed raises `LibraryUnlistableError`: the walk passes over an
     artist folder it cannot list, so its only `PermissionError` is the root's own.
     """
-    root = library.resolve()
     try:
-        found = album_dirs(library, on_skip)
+        albums = album_dirs(library, on_skip)
     except PermissionError as error:
         raise LibraryUnlistableError(library) from error
-    albums: list[Path] = []
-    for album in found:
-        if _linked(album, root):
-            on_linked(album.relative_to(library).as_posix())
-        else:
-            albums.append(album)
+    for name in _linked_albums(library):
+        on_linked(name)
     return albums
 
 

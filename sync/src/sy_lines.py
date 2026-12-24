@@ -96,6 +96,16 @@ def line_starts(
     return tuple(frame * frame_seconds for frame in frames)
 
 
+def line_scores(line_of: Sequence[int], spans: Sequence[Span]) -> dict[int, float]:
+    """Each line that has a letter, and the mean score of its letters."""
+    letters = _letters(line_of, spans, max(line_of, default=NO_LINE) + 1)
+    return {
+        line: statistics.fmean(span.score for span in own)
+        for line, own in enumerate(letters)
+        if own
+    }
+
+
 def measure(
     line_of: Sequence[int],
     spans: Sequence[Span],
@@ -110,7 +120,7 @@ def measure(
     letter either, but are not counted as lines with nothing to align.
     """
     aligned = [line for line in _letters(line_of, spans, line_count) if line]
-    scores = [statistics.fmean(span.score for span in line) for line in aligned]
+    scores = line_scores(line_of, spans).values()
     widths = [(line[-1].end - line[0].start) * frame_seconds for line in aligned]
     return Timing(
         starts=line_starts(line_of, spans, line_count, frame_seconds),

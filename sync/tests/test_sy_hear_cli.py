@@ -7,6 +7,7 @@ Each hearing is logged; one not sung is also kept in --heard-dir and listed on t
 from __future__ import annotations
 
 import shlex
+import signal
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -268,6 +269,43 @@ class HearCliTest(sy_hear_cases.HearCliCase):
         self.assertIn("heard: sung 1", out)
         self.assertIsNotNone(self.record())
         self.assertIsNone(hl.read_hearing(self.log, str(second), TURBO))
+
+    def hear_unsaved(self, *, ctrl_c: bool) -> tuple[int, str]:
+        """A text not sung whose list row cannot be saved, a Ctrl-C landing as it is."""
+
+        def fail(*_args: object) -> None:
+            if ctrl_c:
+                signal.raise_signal(signal.SIGINT)
+            raise PermissionError(13, "Permission denied")
+
+        with mock.patch.object(bh, "write_state_file", side_effect=fail):
+            code, out, _ = self.hear(*self.kept(), child=RequestingChild(UNSUNG))
+        said = f"--by-hand-list: could not write {self.listed}: "
+        self.assertEqual(out.count(said), 1, out)
+        return code, out
+
+    def test_a_list_not_saved_as_a_ctrl_c_lands_is_said_in_the_footer(self) -> None:
+        code, out = self.hear_unsaved(ctrl_c=True)
+        self.assertEqual(code, 130)
+        _rows, _line, footer = out.partition("interrupted: hearing stopped")
+        self.assertIn("\n--by-hand-list: could not write", footer)
+
+    def test_a_list_not_saved_is_said_beneath_the_row_alone(self) -> None:
+        code, out = self.hear_unsaved(ctrl_c=False)
+        self.assertEqual(code, 1)
+        self.assertIn("\n    --by-hand-list: could not write", out)
+
+    def test_a_ctrl_c_as_the_list_is_saved_says_no_failure(self) -> None:
+        real = bh.write_state_file
+
+        def save(target: Path, data: bytes) -> None:
+            signal.raise_signal(signal.SIGINT)
+            real(target, data)
+
+        with mock.patch.object(bh, "write_state_file", save):
+            code, out, _ = self.hear(*self.kept(), child=RequestingChild(UNSUNG))
+        self.assertEqual((code, len(bh.read_by_hand_list(self.listed))), (130, 1))
+        self.assertNotIn("could not write", out)
 
     def test_the_record_option_is_ignored_by_a_hearing(self) -> None:
         # --record is read only in run mode, as --progress-lines is: a hearing given it

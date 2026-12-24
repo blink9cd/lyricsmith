@@ -16,21 +16,33 @@ land outside the album.
 
 from __future__ import annotations
 
+import errno
 import os
 import signal
+import stat
+import sys
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Final, Protocol
 
 from ak_errors import AlbumKitError
 from ak_errors import AlbumUnusableError as AlbumUnusableError
+from ak_files import is_link_entry
 from ak_layout import ToolLayout
 from ak_run_folders import RunFolderLinkError as RunFolderLinkError
 from ak_run_folders import is_link_or_junction
 from ak_run_folders import refuse_linked_run_folder as refuse_linked_run_folder
+
+if sys.platform == "win32":
+    pass  # pragma: only-on win32
+else:  # pragma: only-on posix
+    import fcntl
+
+#: Lock file creation mode for `acquire_album_lock`: readable by the running user alone.
+_ALBUM_LOCK_MODE: Final = 0o600
 
 
 class HeldLock(Protocol):
@@ -53,17 +65,18 @@ class LockHeldError(AlbumKitError):
 
 def resolve_album(album: Path) -> Path:
     """*album* resolved once, so a symlinked album works; raise unless it is a folder."""
-    resolved = album.resolve()
-    if not resolved.is_dir():
+    resolved = Path(os.path.realpath(album))
+    if not resolved.is_dir() or is_link_or_junction(resolved):
         raise AlbumUnusableError(f"{album} is not a directory")
     return resolved
 
 
 def _is_skipped(name: str, layout: ToolLayout) -> bool:
-    """True for a hidden name, the tool's run folder, or an ignored entry."""
+    """True for a hidden name, the tool's run/lock folder, or an ignored entry."""
     return (
         name.startswith(".")
         or name == layout.run_folder_name
+        or name == layout.lock_folder
         or name in layout.ignored_entries
     )
 
@@ -105,23 +118,35 @@ def walk_album(
     links: list[Path] = []
     for folder, dirs, files in os.walk(album, onerror=onerror, followlinks=False):
         here = Path(folder)
+        if here != album:
+            try:
+                here_stat = os.lstat(here)
+            except OSError:
+                dirs.clear()
+                continue
+            if is_link_entry(here_stat) or not stat.S_ISDIR(here_stat.st_mode):
+                dirs.clear()
+                continue
+        dir_set = set(dirs)
+        file_set = set(files)
+        keep_dirs: list[str] = []
         for path in _visible(here, [*dirs, *files], layout):
-            if is_link_or_junction(path) and (
-                path.name in dirs or layout.is_track_name(path.name)
-            ):
-                links.append(path)
+            try:
+                entry_stat = os.lstat(path)
+            except OSError:
+                continue
+            if is_link_entry(entry_stat):
+                if path.name in dir_set or layout.is_track_name(path.name):
+                    links.append(path)
+            elif path.name in dir_set and stat.S_ISDIR(entry_stat.st_mode):
+                keep_dirs.append(path.name)
             elif (
-                path.name in files
+                path.name in file_set
                 and layout.is_track_name(path.name)
-                and path.is_file()
+                and stat.S_ISREG(entry_stat.st_mode)
             ):
                 tracks.append(path)
-        # Pruned after the listing, so a linked folder is still reported above.
-        dirs[:] = [
-            name
-            for name in dirs
-            if not _is_skipped(name, layout) and not is_link_or_junction(here / name)
-        ]
+        dirs[:] = keep_dirs
     return Discovery(_album_order(album, tracks), _album_order(album, links))
 
 
@@ -136,9 +161,12 @@ def discover_tracks(album: Path, layout: ToolLayout) -> Discovery:
 
 
 def album_relative(album: Path, path: Path) -> str:
-    """*path*'s album-relative POSIX path, as a manifest names it; refuse one outside."""
-    resolved = path.resolve()
-    if not resolved.is_relative_to(album):
+    """*path*'s album-relative POSIX path, as a manifest names it; refuse one outside.
+
+    Precondition: *album* is already resolved (as returned by `resolve_album`).
+    """
+    resolved = Path(os.path.realpath(path))
+    if is_link_or_junction(resolved) or not resolved.is_relative_to(album):
         raise AlbumUnusableError(f"{path} is not under {album}")
     return resolved.relative_to(album).as_posix()
 
@@ -159,17 +187,72 @@ def track_selection(
 # --- The album lock ------------------------------------------------------------------
 
 
+class _PosixAlbumLock:
+    """POSIX ``flock`` handle returned by `acquire_album_lock`."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+
+    def release(self) -> None:
+        """Drop the ``flock`` and close the descriptor."""
+        if sys.platform == "win32":  # pragma: only-on win32
+            return
+        else:  # pragma: only-on posix
+            try:
+                fcntl.flock(self._fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self._fd)
+
+
+def acquire_album_lock(path: Path) -> HeldLock | None:
+    """Acquire an album lock at *path* without waiting; None when another holds it.
+
+    On POSIX, opens with ``O_NOFOLLOW``, ``O_NONBLOCK``, and mode ``0o600``, verifies
+    the opened descriptor is a regular file via ``fstat``, and takes a non-blocking
+    exclusive ``flock``. On Windows, delegates to ``run_lock.acquire``.
+    """
+    if sys.platform == "win32":  # pragma: only-on win32
+        import run_lock
+
+        return run_lock.acquire(path, mode=_ALBUM_LOCK_MODE)
+    else:  # pragma: only-on posix
+        path.parent.mkdir(parents=True, exist_ok=True)
+        flags = (
+            os.O_RDWR
+            | os.O_CREAT
+            | os.O_NOFOLLOW
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_NOCTTY", 0)
+        )
+        fd = os.open(path, flags, _ALBUM_LOCK_MODE)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(
+                    errno.ENOTDIR, "album lock is not a regular file", str(path)
+                )
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                return None
+        except BaseException:
+            os.close(fd)
+            raise
+        return _PosixAlbumLock(fd)
+
+
 @contextmanager
 def album_lock(
-    album: Path, layout: ToolLayout, *, acquire: AcquireLock
+    album: Path, layout: ToolLayout, *, acquire: AcquireLock = acquire_album_lock
 ) -> Iterator[Path]:
     """Hold *album*'s lock for the block: one run or undo per album at a time.
 
     Raise `LockHeldError` when another holder has it, `RunFolderLinkError` before
-    anything is created when a run folder or the lock is a link, and the `OSError`
-    *acquire* raises when the lock cannot be taken at all (a read-only album). A lock
-    file left by a holder that died holds no lock, so it is simply taken. The lock lives
-    in `layout.lock_folder`, which another layout may share.
+    anything is created (or if a link was raced in during acquisition) when a run
+    folder or the lock is a link, and the `OSError` *acquire* raises when the lock
+    cannot be taken at all (a read-only album). A lock file left by a holder that died
+    holds no lock, so it is simply taken. The lock lives in `layout.lock_folder`, which
+    another layout may share.
     """
     refuse_linked_run_folder(album, layout)
     path = album / layout.lock_folder / layout.lock_name
@@ -177,6 +260,7 @@ def album_lock(
     if lock is None:
         raise LockHeldError(f"{path} is held by another run of this album")
     try:
+        refuse_linked_run_folder(album, layout)
         yield path
     finally:
         lock.release()

@@ -62,13 +62,18 @@ class JobError(ValueError):
 
 @dataclass(frozen=True)
 class Job:
-    """One queued item: its id, the item (absolute), its job file, and its action."""
+    """One queued item: its id, the item (absolute, or None for a global action), its job file, and its action."""
 
     job_id: str
-    item: Path
+    item: Path | None
     path: Path
     #: The manifest action to run; a job file without one is a run.
     action: str = RUN
+
+    @property
+    def item_text(self) -> str:
+        """The item as stored in status/running/history: its path, or empty for global."""
+        return "" if self.item is None else str(self.item)
 
 
 def state_dir(name: str, home: Path) -> Path:
@@ -123,11 +128,27 @@ def enqueue(
     return jobs
 
 
-def _write_job(state: Path, stamp: int, item: Path, action: str) -> Job:
+def enqueue_global(
+    state: Path,
+    clock_ns: Callable[[], int],
+    *,
+    action: str,
+) -> Job:
+    """Queue one global job (no item) for *action*; return the job."""
+    if ACTION_NAME_PATTERN.match(action) is None:
+        raise ValueError(f"not an action name: {action!r}")
+    _make_layout(state)
+    reading = clock_ns()
+    if reading < 0 or reading >= _CLOCK_LIMIT:
+        raise ValueError(f"clock reading out of range for a job id: {reading}")
+    return _write_job(state, reading, None, action)
+
+
+def _write_job(state: Path, stamp: int, item: Path | None, action: str) -> Job:
     """Create the job file for *item* and *action*, whole, with the id *stamp* begins."""
     job_id = f"{stamp:020d}-{secrets.token_hex(_ID_TOKEN_BYTES)}"
     path = state / _PENDING / f"{job_id}{_JOB_SUFFIX}"
-    document = {_ITEM_KEY: str(item), _ACTION_KEY: action}
+    document = {_ITEM_KEY: "" if item is None else str(item), _ACTION_KEY: action}
     data = json.dumps(document).encode("utf-8")
     if len(data) > MAX_JOB_BYTES:
         raise ValueError(f"the job would be larger than {MAX_JOB_BYTES} bytes")
@@ -279,11 +300,18 @@ def parse_job(path: Path, raw: bytes) -> Job:
     # own rule here rather than trusted at any length or with any characters.
     if not isinstance(action, str) or ACTION_NAME_PATTERN.match(action) is None:
         raise JobError(f"action must be an action name ({ACTION_NAME_PATTERN.pattern})")
-    return Job(job_id, _item_path(document[_ITEM_KEY]), path, action)
+    return Job(
+        job_id,
+        _item_path(document[_ITEM_KEY], allow_empty=_ACTION_KEY in document),
+        path,
+        action,
+    )
 
 
-def _item_path(value: object) -> Path:
-    """*value* as an absolute path holding no NUL."""
+def _item_path(value: object, *, allow_empty: bool = False) -> Path | None:
+    """*value* as an absolute path holding no NUL, or None for an empty global item."""
+    if allow_empty and value == "":
+        return None
     if not isinstance(value, str) or "\x00" in value or not os.path.isabs(value):
         raise JobError("item must be an absolute path")
     return Path(value)

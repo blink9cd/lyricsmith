@@ -10,8 +10,9 @@ state `RunState.BACKED_UP`. Only after that may a run change any track.
   started in one second never share one.
 - **Exports mirror the album.** A track ``CD1/01 Song.mp3`` exports to
   ``frames/CD1/01 Song.sylt.1.lrc`` and ``frames/CD1/01 Song.uslt.1.txt``, numbered
-  per kind in stored order, and its sidecars copy to ``sidecars/CD1/01 Song.lrc`` /
-  ``.txt``, so a person finds a track's lyrics by eye. A name too long to leave room
+  per kind in stored order (a tag kept as LRC text is ``.uslt.1.lrc``), and its
+  sidecars copy to ``sidecars/CD1/01 Song.lrc`` / ``.txt``, so a person finds a
+  track's lyrics by eye. A name too long to leave room
   for those endings keeps its head and a short hash of the whole
   (`lyrics_files.fit_name`); the manifest records every name, so undo and the check
   never derive one. A sidecar that is a symbolic
@@ -49,8 +50,11 @@ from pathlib import Path, PurePosixPath
 
 import lyrics_files
 import lyrics_manifest
+from lyrics_cap import is_lrc_tag
+from lyrics_lrc import holds_timed_line
 from lyrics_model import (
     SYLT_MILLISECONDS,
+    ExpandedTooLargeError,
     FrameKind,
     FrameRecord,
     FrameTooLargeError,
@@ -78,7 +82,7 @@ from lyrics_records import (
     TrackBefore,
     TrackOutcome,
 )
-from lyrics_sidecar import read_bounded, read_sidecar_text
+from lyrics_sidecar import parse_sidecar, read_bounded, read_sidecar_text
 from lyrics_slots import LRC_SUFFIX, TXT_SUFFIX, Slot, sidecar_entry, sidecar_paths
 from lyrics_stages import BackUpAlbum, LoadBeforeFrames, LoadBeforeSidecar, SelectRun
 from lyrics_run_folders import (
@@ -156,8 +160,13 @@ def _export_text(frame: FrameRecord) -> str:
 
 
 def _sylt_entries(text: str) -> tuple[SyltEntry, ...] | None:
-    """The SYLT entries an LRC export reads back as, or None when it is not timed."""
-    lyrics = parse_lrc(text)
+    """The SYLT entries an LRC export reads back as, or None when it is not timed.
+
+    Read past the lyrics cap, so a frame over it is still backed up and restored. The
+    bound is the most an export may hold: one the backup wrote has a stamp a line, so
+    its lines are never more than its text. Past it `ExpandedTooLargeError` is raised.
+    """
+    lyrics = parse_lrc(text, limit=lyrics_manifest.MAX_MANIFEST_BYTES)
     if not isinstance(lyrics, SyncedLyrics):
         return None
     return tuple(SyltEntry(line.text, line.ms) for line in lyrics.lines)
@@ -173,7 +182,10 @@ def _reads_back(frame: FrameRecord, text: str) -> bool:
         return text == frame.payload
     if frame.format != SYLT_MILLISECONDS:
         return False
-    return _sylt_entries(text) == frame.payload
+    try:
+        return _sylt_entries(text) == frame.payload
+    except ExpandedTooLargeError:  # An entry's own text opens with stamps.
+        return False
 
 
 def _read_text(path: Path) -> str:
@@ -228,6 +240,18 @@ def _write_exact(run_dir: Path, name: str, frame: FrameRecord) -> str:
     return name
 
 
+def _export_suffix(frame: FrameRecord) -> str:
+    """The suffix of *frame*'s export: ``.lrc`` when what it holds is LRC text.
+
+    A tag whose stamps repeat its lines past the lyrics cap is held as its text, a
+    `USLT`; its suffix records that it was timed (`lyrics_categories.held_before`).
+    """
+    text = frame.payload
+    if isinstance(text, str) and is_lrc_tag(frame) and holds_timed_line(text):
+        return LRC_SUFFIX
+    return _EXPORT_SUFFIX[frame.kind]
+
+
 def _export_frame(run_dir: Path, stem: str, frame: FrameRecord, k: int) -> FrameExport:
     """Export *frame*, the *k*-th of its kind, prove it, and return its manifest entry.
 
@@ -235,7 +259,7 @@ def _export_frame(run_dir: Path, stem: str, frame: FrameRecord, k: int) -> Frame
     readable and the proof sends the frame to its exact copy.
     """
     name = f"{_FRAMES_DIR}/{stem}.{frame.kind.value.lower()}.{k}"
-    file = name + _EXPORT_SUFFIX[frame.kind]
+    file = name + _export_suffix(frame)
     target = run_dir / file
     data = _export_text(frame).encode(_ENCODING, "replace")
     lyrics_files.write_confirmed(target, _within_manifest_cap(data, frame))
@@ -379,7 +403,10 @@ def _restored_payload(
         raise ManifestSchemaError(f"{export.file} is not UTF-8") from error
     if export.kind is FrameKind.USLT:
         return text
-    entries = _sylt_entries(text)
+    try:
+        entries = _sylt_entries(text)
+    except ExpandedTooLargeError as error:
+        raise ManifestSchemaError(f"{export.file} is {error}") from error
     if entries is None:
         raise ManifestSchemaError(f"{export.file} no longer holds timed lyrics")
     return entries
@@ -410,8 +437,9 @@ def load_before_frames(run_dir: Path, before: TrackBefore) -> tuple[FrameRecord,
     """The frames *before* records, in manifest order, each from its proven source.
 
     Raise `ManifestSchemaError` when the run folder no longer holds what the backup
-    wrote (an export edited to hold no time stamp, or not UTF-8, or an export or exact
-    copy grown past `lyrics_manifest.MAX_MANIFEST_BYTES`, read no further),
+    wrote (an export edited to hold no time stamp, or not UTF-8, or whose stamps repeat
+    its lines past `lyrics_manifest.MAX_MANIFEST_BYTES`, or an export or exact copy grown
+    past that, read no further),
     `OutsideRunFolderError` when an export or exact copy is reached through a link out
     of the run folder, and the `OSError` reading it when an export is gone or is no
     regular file (`lyrics_files.NotRegularFileError`: a FIFO pipe is never waited on).
@@ -446,7 +474,7 @@ def load_before_sidecar(run_dir: Path, before: TrackBefore) -> Lyrics | None:
     """
     lrc = _copied_sidecar(before, LRC_SUFFIX)
     if lrc is not None:
-        lyrics = parse_lrc(_read_copy(run_dir, lrc))
+        lyrics = parse_sidecar(Path(lrc).name, _read_copy(run_dir, lrc))
         if isinstance(lyrics, PlainLyrics):
             return lyrics if lyrics.text.strip() else None
         if any(line.text.strip() for line in lyrics.lines):

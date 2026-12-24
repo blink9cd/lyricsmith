@@ -24,6 +24,8 @@ from typing import Generic, TypeVar
 from ak_album import deferred_interrupt
 from ak_errors import AlbumKitError, TrackNotInRunError
 from ak_files import RECORD_ERRORS, is_link_entry
+from ak_pinned import FileIdentity, pinned
+from ak_summary import spell_unsafe
 
 #: The run folder's subfolder holding files an undo displaced.
 UNDO_DIR = "undo"
@@ -40,24 +42,38 @@ class TrackRefusedError(AlbumKitError):
     """
 
 
+def _check_track(
+    album: Path, target: Path, relpath: str
+) -> tuple[str | None, FileIdentity | None]:
+    """Inspect *target* without following links; return ``(refusal, identity)``."""
+    safe = spell_unsafe(relpath)
+    try:
+        status = os.lstat(target)
+    except FileNotFoundError:
+        return f"{safe} is missing from the album", None
+    if is_link_entry(status):
+        return f"{safe} is a symbolic link; left as it is", None
+    if not stat.S_ISREG(status.st_mode):
+        return f"{safe} is not a regular file; left as it is", None
+    if status.st_nlink > 1:
+        return f"{safe} has multiple hard links; left as it is", None
+    real_album = Path(os.path.realpath(album))
+    real_target = Path(os.path.realpath(target))
+    if not real_target.is_relative_to(real_album):
+        return f"{safe} resolves outside the album; left as it is", None
+    return None, (status.st_dev, status.st_ino)
+
+
 def track_refusal(album: Path, target: Path, relpath: str) -> str | None:
     """Why the track at *target* cannot be undone in place, or None when it can.
 
     A track gone since the run is refused, and so is one that has become a link (or
-    Windows junction) or that resolves outside *album* through a linked folder: undo
-    writes only inside the album, never through a link to somewhere else.
+    Windows junction), a non-regular file, a multiply hard-linked file, or a path that
+    resolves outside *album* through a linked folder: undo writes only to a single
+    regular file inside the album.
     """
-    try:
-        status = os.lstat(target)
-    except FileNotFoundError:
-        return f"{relpath} is missing from the album"
-    if is_link_entry(status):
-        return f"{relpath} is a symbolic link; left as it is"
-    if not stat.S_ISREG(status.st_mode):
-        return f"{relpath} is missing from the album"
-    if not target.resolve().is_relative_to(album.resolve()):
-        return f"{relpath} resolves outside the album; left as it is"
-    return None
+    refusal, _identity = _check_track(album, target, relpath)
+    return refusal
 
 
 def select_tracks(
@@ -76,7 +92,9 @@ def select_tracks(
         track_path(entry) for entry in tracks if track_path(entry) == track
     )
     if not chosen:
-        raise TrackNotInRunError(f"{track} is not a track of run {run_id}")
+        raise TrackNotInRunError(
+            f"{spell_unsafe(track)} is not a track of run {spell_unsafe(run_id)}"
+        )
     return chosen
 
 
@@ -135,10 +153,15 @@ def _undo_track(
     target = album / relpath
     try:
         # Inside the boundary: checking a link or resolving a path can raise too.
-        refusal = track_refusal(album, target, relpath)
-        if refusal is not None:
-            raise TrackRefusedError(refusal)
-        return hooks.restore_track(album, run_dir, entry)
+        refusal, identity = _check_track(album, target, relpath)
+        if refusal is not None or identity is None:
+            raise TrackRefusedError(refusal or f"{spell_unsafe(relpath)} refused")
+        with pinned(
+            target,
+            identity,
+            f"{spell_unsafe(relpath)} changed before undo could restore it",
+        ):
+            return hooks.restore_track(album, run_dir, entry)
     except Exception as error:
         return hooks.error_result(entry, error)
 
@@ -173,7 +196,10 @@ class _UndoProgress(Generic[_M, _T, _R]):
         try:
             self.hooks.write_manifest(self.run_dir, self.manifest)
         except RECORD_ERRORS as error:
-            self.record_error = f"could not record the undo in {self.run_dir}: {error}"
+            self.record_error = (
+                f"could not record the undo in {spell_unsafe(str(self.run_dir))}: "
+                f"{spell_unsafe(str(error))}"
+            )
 
 
 def _undo_selected(

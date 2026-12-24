@@ -27,10 +27,16 @@ public struct TracksSpec: Decodable, Sendable, Equatable {
   public let reasons: [ReasonSource]
   /// Outcome value to the one gray line that follows its reasons on a look.
   public let notes: [String: String]
+  /// The path in a track of the list of strings saying what the run changed in it.
+  public let changesField: String?
+  /// The path, from the record's top, of the list of strings about the run as a whole.
+  public let runNotesField: String?
 
   enum CodingKeys: String, CodingKey {
     case schema, list, name, outcome, unreached, details, outcomes, overrides, reasons, notes
     case lookIfNonempty = "look_if_nonempty"
+    case changesField = "changes"
+    case runNotesField = "run_notes"
   }
 
   /// The `schema` object: `field` and `equals`.
@@ -55,6 +61,8 @@ public struct TracksSpec: Decodable, Sendable, Equatable {
     overrides = try keyed.decodeIfPresent([OutcomeOverride].self, forKey: .overrides) ?? []
     reasons = try keyed.decodeIfPresent([ReasonSource].self, forKey: .reasons) ?? []
     notes = try keyed.decodeIfPresent([String: String].self, forKey: .notes) ?? [:]
+    changesField = try keyed.decodeIfPresent(String.self, forKey: .changesField)
+    runNotesField = try keyed.decodeIfPresent(String.self, forKey: .runNotesField)
   }
 }
 

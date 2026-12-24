@@ -97,10 +97,29 @@ public enum Pictures {
   }
 
   /// "1400 × 1400 · 412 KB": pixels from the header and bytes, KB below 1 MB (rounded),
-  /// MB with one decimal at or above; "unreadable" when either is unknown.
-  public static func caption(width: Int?, height: Int?, bytes: Int?) -> String {
+  /// MB with one decimal at or above; "unreadable" when either is unknown. With
+  /// *showSquareness*, ``squareness(width:height:)`` follows: "… · 1% off square".
+  public static func caption(
+    width: Int?, height: Int?, bytes: Int?, showSquareness: Bool = false
+  ) -> String {
     guard let width, let height, let bytes else { return unreadable }
-    return "\(width) × \(height) · \(size(bytes))"
+    let caption = "\(width) × \(height) · \(size(bytes))"
+    return showSquareness
+      ? "\(caption) · \(squareness(width: width, height: height))" : caption
+  }
+
+  /// How much longer one side is than the other, in whole percent of the shorter, a half
+  /// rounded up: "square", "<1% off square" when that percent rounds to none, or "1% off
+  /// square"; "unreadable" for a side not above 0.
+  public static func squareness(width: Int, height: Int) -> String {
+    let short = min(width, height)
+    let long = max(width, height)
+    guard short > 0 else { return unreadable }
+    guard long > short else { return "square" }
+    // Multiplied before it is divided, so an exact half stays exact; kept a Double, since
+    // the percent of a side near Int.max is past any Int.
+    let percent = (Double(long - short) * 100 / Double(short)).rounded()
+    return percent < 1 ? "<1% off square" : String(format: "%.0f%% off square", percent)
   }
 
   /// *bytes* as the caption gives it: whole kilobytes, rounded, below a megabyte, and

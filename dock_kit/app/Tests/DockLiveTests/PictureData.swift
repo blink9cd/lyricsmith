@@ -57,3 +57,21 @@ func blackPNGData(side: Int) throws -> Data {
   return signature + pngChunk("IHDR", header) + pngChunk("IDAT", zlib)
     + pngChunk("IEND", Data())
 }
+
+/// A short silent MP3 whose ID3v2.3 tag holds *picture* as its front cover, or no tag at
+/// all when nil, written byte by byte.
+func mp3Data(picture: Data?) -> Data {
+  var tag = Data()
+  if let picture {
+    // Encoding 0, the MIME type, picture type 3 (front cover), and an empty description.
+    let body = Data([0]) + Data("image/png".utf8) + Data([0, 3, 0]) + picture
+    let frame = Data("APIC".utf8) + bigEndian(UInt32(body.count)) + Data([0, 0]) + body
+    let size = UInt32(frame.count)
+    // The tag's own size is four bytes of seven bits each.
+    let synchsafe = [21, 14, 7, 0].map { UInt8((size >> UInt32($0)) & 0x7F) }
+    tag = Data("ID3".utf8) + Data([3, 0, 0]) + Data(synchsafe) + frame
+  }
+  // MPEG-1 Layer III, 128 kbit/s, 44.1 kHz: each frame is 417 bytes, here all silence.
+  let silence = Data([0xFF, 0xFB, 0x90, 0x00]) + Data(count: 413)
+  return (0..<40).reduce(into: tag) { data, _ in data += silence }
+}

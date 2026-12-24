@@ -14,7 +14,7 @@ command keys below or `actions` (named actions, under "Named actions"), never bo
 | --- | --- | --- |
 | `name` | string | The tool's name; one path part, used to name the kit's folders for it. |
 | `action_title` | string | The Quick Action's menu title. |
-| `accepts` | object | `folders` (true or false), `extensions` (a list such as `[".mp3"]`), and the optional `expand` (true or false). |
+| `accepts` | object | `folders` (true or false), `extensions` (a list such as `[".mp3"]`), and the optional `expand` with its own keys, below. |
 | `command` | list of strings | The argv run for one item. |
 | `timeout_seconds` | number | How long one run may take; positive and finite. |
 | `summary` | object | `pattern`, `sums`, `template` and the optional `defaults`, below. |
@@ -23,8 +23,10 @@ command keys below or `actions` (named actions, under "Named actions"), never bo
 | `app` | object | Optional: the Dock app's names, icons and help line, below. |
 | `record` | object | Optional: where a run's record file is, below. |
 | `tracks` | object | Optional: where each track's fields are in that record, below. |
+| `media` | object | Optional: where a run's before and after images are in that record, below. |
 | `settings` | list | Optional: the tool's declared settings, under "Settings" below. |
 | `collapsed_groups` | list of strings | Optional: settings groups that open collapsed. |
+| `secrets` | list | Optional: the tool's declared secrets, under "Secrets" below. |
 
 Any other key, or a missing one, is refused with a message naming it. A manifest with the
 four command keys reads them as two actions: `command`, `timeout_seconds` and `summary` as
@@ -32,10 +34,11 @@ four command keys reads them as two actions: `command`, `timeout_seconds` and `s
 time limit and with no summary pattern, so its summary is `finished` or `failed`.
 
 **Null.** An optional key whose value is `null` reads exactly as that key left out, the
-same rule everywhere: the top-level `undo`, `actions`, `app`, `record`, `tracks`, `settings` and
-`collapsed_groups`; `accepts.expand`; an
+same rule everywhere: the top-level `undo`, `actions`, `app`, `record`, `tracks`, `media`, `settings`,
+`collapsed_groups` and `secrets`; `accepts.expand` and its keys; an
 action's `progress`, `stop`, `confirm`, `offer_when`, `record`, `tracks`, `symbol`,
-`offered_on` and `pictures`; `offer_when`'s `reason` and `because`; a summary's `defaults`; `stop`'s `signal` and `grace_seconds`; and `app.menu_icon`. So
+`offered_on`, `pictures`, `media`, `callouts`, `scope` and `again_label`; a callout's `above`, `fallback_text` and
+`action`; `media`'s two labels; `tracks`'s optional keys; `app.cover`'s flags; `offer_when`'s `reason` and `because`; a summary's `defaults`; `stop`'s `signal` and `grace_seconds`; `app.menu_icon`; and a secret's `help` and `section`. So
 `"undo": null` beside `actions` is no clash, and `"actions": null` leaves the command keys
 to name the run.
 
@@ -44,13 +47,18 @@ when its name ends with one of `extensions`, compared without regard to case; ea
 extension is written lowercase with its leading dot, ends in a character that is not a
 dot, holds no whitespace, and may hold more than one dot (`.tar.gz`). A manifest accepting neither folders nor any extension is refused.
 
-**Expand.** With `"expand": true` a dropped folder is only a container: it queues one job
-for each regular file directly inside it that `extensions` takes, sorted by name, hidden
-names and subfolders skipped (the queue's rules are in "What a drop queues" in
-[dock_kit.md](dock_kit.md)). It needs `"folders": true` and at least one extension, and
-either lack is refused, as is a value that is not true or false. Left out, `null` or
-false, a dropped folder is one item as before, and `dock-app.json` carries `expand` only
-when it is true.
+**Expand.** `expand` names what a dropped folder becomes; left out, `null` or false it is
+one item. What each mode queues is in "What a drop queues" in [dock_kit.md](dock_kit.md).
+
+| `expand` | Needs | Its own keys |
+| --- | --- | --- |
+| `"files"`, or `true` | `"folders": true` and at least one extension | none |
+| `"files-recursive"` | the same | `skip_folders_holding`, optional: file names, each one path part. A folder holding any of them is passed over with everything in it, which is how a tool keeps its own output from being queued as input. |
+| `"albums"` | `"folders": true` and `album_extensions`; `extensions` may be empty | `album_extensions`: the files that make a folder an album, written as `extensions` are, and apart from them because a tool may take folders alone. `library_setting`, optional: the key of a declared `folder` setting holding the music library. |
+
+`true` is the older spelling of `"files"`. Any other value, a missing need, and a key beside
+a mode it does not go with are each refused. `dock-app.json` carries `expand`, by its mode's
+name, only when it is set; the app hands a dropped folder over as it is.
 
 **Commands.** `command` and `undo` hold `{item}` exactly once, standing for the dropped
 item, and `{python}` at most once, standing for the interpreter the caller names. Each is a
@@ -75,11 +83,15 @@ rules above, and optionally:
 | `offered_on` | 1 to 32 names of actions in this manifest, none twice: the action's button is offered on a finished row of any of them. Without one, `["run"]`: it is offered on `run` rows only. An unknown name is refused as `actions.<name>.offered_on[<i>] names no action: <name>`. |
 | `offer_when` | `field` (a group or sum of the summary of every action in `offered_on`, so `run`'s without one: the rule reads the values of the row it is offered on, so a field is named alike in each) and `above` (a whole number, zero or more): the action is offered after a run whose `field` exceeds `above`. Optionally `reason`, one line of at most 200 characters: what the app's grayed button says on hover when the rule fails (`No track got lyrics in this run`); without one it says `Not offered for this run`. Optionally `because`, 1 to 8 objects of exactly `field`, `above` and `reason`, each with the rule's own shapes and the same summary rule as `field`: when the rule fails, the first whose `field` exceeds its `above` gives the hover reason instead, so a button grayed for two causes can name each. |
 | `symbol` | The SF Symbol on the action's button in the app's fixed row (`arrow.uturn.backward`): at most 64 characters, lowercase letters, digits and dots only, starting with a letter or digit, so `.` and `..` are refused. Without one the button shows `circle`. |
+| `again_label` | On `run` alone, refused elsewhere: one line of at most 40 characters titling a button on every finished row (`Fix album again`) that runs `run` on the item again, exactly as dropping it does, its `confirm` included. It is enabled on the item's newest finished row whatever that job was, even an undo or a run that changed nothing. Without one there is no such button, and the status document leaves the key out. |
 | `record` | The top-level `record`'s shape, below, for an action whose run keeps a record of its own, which the top-level rule does not find: this action's runs take theirs from this rule. Refusals name it, as `actions.sync.record.pattern`. |
 | `tracks` | The top-level `tracks`'s shape, below: how this action's own record is read. The status document lists it beside the action, and the app reads a job's record through its action's `tracks` when it has one. |
 | `pictures` | 1 to 6 images the window shows beside the item's current cover on this action's finished rows, each with another action's button under it; see below. |
+| `media` | The top-level `media`'s shape, below, for an action whose record names its before and after images at other paths (an undo's, say): this action's runs take theirs from this rule. |
+| `callouts` | 1 to 16 lines naming what a run left to review, each shown when one of its counts is high enough; see "Callouts" below. |
+| `scope` | `item` (the default) or `global`. A `global` action takes no dropped `{item}` (such as a library sweep, model setup, or doctor check): its `command` must not hold `{item}`, its `confirm` may hold no `{item_name}` field, it may not declare `offered_on`, `offer_when`, `pictures`, `media` or `callouts`, no other action's `offered_on` may name it, and `run` may not be `global`. It appears as a clickable button in the Dock app's toolbar and runs through the queue with `--mode enqueue-and-drain --action <name>` (no `--items`). |
 
-`offered_on`, `offer_when.field` with its causes, and each picture's action name other
+`offered_on`, `offer_when.field` with its causes, and each picture's and callout's action name other
 actions, so they are checked once every action is read: an action can name one written
 after it.
 
@@ -90,6 +102,33 @@ Each of an action's `pictures` holds exactly:
 | `label` | The caption over the picture: one line of at most 40 characters. |
 | `files` | 1 to 8 paths relative to the item, tried in order; the first that exists wins. Each is `/`-separated parts of `[A-Za-z0-9._-]`, none empty, `.` or `..` (so no leading, doubled or trailing `/`), at most 256 characters. |
 | `action` | The action whose button sits under the picture: declared in this manifest, not `run`, not the action declaring the picture, and with that action in its `offered_on`, so its button can be offered on the row. The window draws a pictured action's button under its picture alone, so every action its `offered_on` lists must declare a picture of it: one that does not is refused as `actions.<action>.offered_on names <name>, which declares no picture of <action>`. |
+
+**Callouts.** Each of an action's `callouts` holds `field`, `tone` and `text`, and
+optionally the rest:
+
+| Key | Meaning |
+| --- | --- |
+| `field` | A group or sum of the declaring action's own summary, whose rows show the callout. |
+| `above` | A whole number, zero or more, and zero without one: the callout is shown when `field` exceeds it. |
+| `tone` | `review`, an item to review, or `info`, a quiet hint. |
+| `text` | The line shown: at most 200 characters, with the fields below. |
+| `fallback_text` | The line shown instead when the run's record lacks a field `text` names, as an older run's may: at most 200 characters. |
+| `action` | The action that settles the item: declared in this manifest and not `global`. It only names the button; the callout draws none. |
+
+A `{name}` in `text` that is one of that summary's groups or sums takes the row's value,
+and `{name:singular|plural}`, the summary template's form, is for those names only. Any
+other `{name}`, matching `[A-Za-z_][A-Za-z0-9_]*`, is a string, number or boolean at the
+top of the run's record, and a text naming one must come with a `fallback_text`, which may
+name the summary's fields alone. So a misspelled summary name is refused when the callout
+has no `fallback_text`, and reads as a record field when it has one:
+
+```json
+"callouts": [{
+  "field": "loose", "tone": "review", "action": "tighten",
+  "text": "Off by {off_text}: Tighten fixes it",
+  "fallback_text": "{loose} {loose:part|parts} off: Tighten fixes it"
+}]
+```
 
 **Interpreter roles.** A command may hold `{python:<role>}` in place of `{python}`, where
 `<role>` matches the action name's rule: the interpreter the caller names for that role,
@@ -117,7 +156,10 @@ part of a bundle id and a URL scheme, and a URL scheme starts with a letter.
 | Key | Meaning |
 | --- | --- |
 | `files` | 1 to 16 plain file names (no `/`, not `.` or `..`), looked for in the item's folder without regard to case; the first listed that exists wins. |
-| `embedded` | `true` or `false`: whether the first track's embedded picture is tried after the files. |
+| `embedded` | `true` or `false`: whether the tracks' embedded pictures are tried after the files, in track order; the first one found wins. |
+| `row_thumbnail` | Optional, `true` or `false`, the default: whether each row of the Done list has the cover beside its title. |
+| `show_on_finished` | Optional, `true` or `false`, the default: whether a finished run's pane shows the cover, and not only a running one's. |
+| `show_squareness` | Optional, `true` or `false`, the default: whether an image's caption says how far off square it is. |
 
 **Record.** `record` holds `pattern`, a regular expression with exactly one group, named
 `dir`, that finds the run's record folder (relative to the item) in its stdout, and `file`,
@@ -138,7 +180,7 @@ that is not required as `record.under_setting names a setting that is not requir
 is the item's, as before.
 
 **Tracks.** `tracks` says where, in that record's JSON, the window finds each track. Every
-key in the first table is required, and the lists may be empty; the three in the second
+key in the first table is required, and the lists may be empty; those in the second
 are optional, and a section without them loads as before. Each path is dotted names of
 `[A-Za-z_][A-Za-z0-9_]*` parts, read inside one track unless noted:
 
@@ -158,6 +200,8 @@ are optional, and a section without them loads as before. Each path is dotted na
 | `overrides` | At most 8 objects of `path`, `equals` (a string), `outcome` and `tone`. The first whose `path` holds a string equal to `equals` sets the outcome shown and its tone, ahead of `outcomes` and `look_if_nonempty`. |
 | `reasons` | At most 8 objects of `path` and `text`. A `path` reaching an object gives one line; a list of objects, one line per entry. `text` is one line of at most 200 characters, and its only placeholders are `{name}`, `name` matching `[a-z_][a-z0-9_]*`, each filled from that key of the object; a missing key or a value that is not a string, number, or boolean fills as `unavailable`. |
 | `notes` | Outcome value to one line of at most 200 characters, at most 32 entries. |
+| `changes` | The path in the track of a list of strings, each one change the run made to it, shown under a track whose tone is `done`. |
+| `run_notes` | The path in the record of a list of strings about the run as a whole, shown above the tracks. |
 
 Reason and note lines are shown only on a row whose tone is `look`. For example, an
 interrupted track whose record says `"exc_type": "KeyboardInterrupt"` under `after.error`
@@ -168,6 +212,15 @@ can be shown as `stopped`, in the `quiet` tone, rather than as an error:
 "reasons": [{"path": "after.error", "text": "failed at {stage}: {message}"}],
 "notes": {"not found": "no source had this track"}
 ```
+
+**Media.** `media` says where a run's record names the image the run started from and the
+one it left. The top-level one is every action's rule but one that names its own.
+
+| Key | Meaning |
+| --- | --- |
+| `before`, `after` | Required: a dotted path in the record, as `tracks`'s are. The record holds a path relative to its own folder there, or `null` for no image on that side. |
+| `before_label`, `after_label` | Optional: the caption over each, one line of at most 40 characters; `Before` and `After` without them. |
+| `unchanged_label` | Optional: the caption of the one image shown, in place of the two, when the record names the same file on both sides, which is how a tool says its run left the picture as it was; one line of at most 40 characters. Without it both sides show. |
 
 **Summary.** A run's stdout is read line by line; the last line `pattern` (a Python regular
 expression) matches fills `template`. A field names one of the pattern's named groups, or a
@@ -273,3 +326,27 @@ fails a job. Each value is checked against its declaration: a choice it lists, a
 in bounds (and whole when `integer`), a folder that is a full path to a folder that
 exists, a text value of one line that matches `pattern`, and a value present when
 `required`.
+
+## Secrets
+
+A manifest may declare credentials its tool reads from user config files under `~/`, so
+the Dock app's Settings window shows whether each is configured and offers a native
+`SecureField` entry sheet to save or clear it without Terminal. The top-level `secrets`
+is a list of 1 to 32 objects, each holding:
+
+| Key | Meaning |
+| --- | --- |
+| `id` | `[a-z][a-z0-9_]{0,39}`, no two alike. |
+| `label` | The Settings row and sheet label: one line of at most 80 characters. |
+| `help` | Optional: one line of at most 200 characters shown under the label and in the entry sheet. |
+| `target` | A path under the home folder using `~/...` notation; the suffix after `~/` must be `/`-separated `[A-Za-z0-9._-]+` parts (at most 256 characters, none empty, `.` or `..`), so traversal outside `~/` is refused. |
+| `format` | `raw` (the secret value alone, followed by a newline), `env` (a `<env_key>="<escaped>"` line in a dotenv file), or `toml_key` (a `<key> = "<escaped>"` line in a TOML file). |
+| `env_key` | Required for `env` only (`[A-Za-z_][A-Za-z0-9_]{0,63}`). |
+| `key` | Required for `toml_key` only (`[A-Za-z0-9_-]{1,64}`). |
+| `section` | Optional for `toml_key` only: dot-separated `[A-Za-z0-9_-]{1,40}` table header (at most 120 characters), such as `provider.api`. When omitted or `null`, the key is read and written at the top level of the TOML file. |
+
+Secret declarations are baked into the signed `dock-app.json` (only when declared), so
+nothing outside the bundle can redirect where a secret is written. Secret values are
+never stored in `dock-app.json`, `tool-settings.json`, status documents, or logs: the
+Dock app writes each target file atomically with mode `0600` (creating missing parent
+folders with mode `0700`) and refuses symlinks.

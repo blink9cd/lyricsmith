@@ -247,7 +247,27 @@ enum SettingsFile {
     guard SettingsTrust.admits(name: settings.name, isRelease: isRelease, seal: seal) else {
       return .failure(Failure(message: SettingsTrust.unsealedMessage))
     }
-    return .success(settings)
+    let resolved = settings.resolvingRuntime(
+      directoryExists: { path in
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
+      },
+      isExecutable: { path in
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+          && !isDir.boolValue
+          && FileManager.default.isExecutableFile(atPath: path)
+      },
+      fileExists: { path in
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && !isDir.boolValue
+      })
+    switch resolved {
+    case .success(let ready):
+      return .success(ready)
+    case .failure(let error):
+      return .failure(Failure(message: error.message))
+    }
   }
 
   /// The bytes of the regular file at *path*, read once and no further than one byte past

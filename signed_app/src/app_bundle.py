@@ -43,10 +43,14 @@ from typing import Final, Protocol
 import swgate_signing
 from app_host import Host
 
-# Re-exported: info_plist and its floor moved to app_plist, and every caller that reaches
-# them here keeps working unchanged.
+# Re-exported: info_plist and its floor moved to app_plist, and secure-path validation
+# moved to app_signable; callers importing from app_bundle keep working unchanged.
 from app_plist import MINIMUM_SYSTEM as MINIMUM_SYSTEM
 from app_plist import info_plist as info_plist
+from app_signable import Refused as Refused
+from app_signable import require_signable_folder as require_signable_folder
+from app_signable import validate_bundle_target as _validate_bundle_target
+from app_signable import validate_entitlements as _validate_entitlements
 
 #: The bound on one swift build: a cold release build of a package takes minutes.
 SWIFT_TIMEOUT_S: Final = 900.0
@@ -67,16 +71,13 @@ REQUIREMENT_UNMET_EXIT: Final = 3
 #: The line of ``codesign -d -r-``'s standard output that states the designated
 #: requirement. An implicit one (an ad hoc signature's) is marked as a comment.
 _DESIGNATED: Final = re.compile(r"^(?:# )?designated => (.*)$")
-#: The group and other write bits: either lets someone else swap a bundle in the folder.
-_SHARED_WRITE: Final = stat.S_IWGRP | stat.S_IWOTH
-#: root's user id: a folder of root's is as safe to sign under as one of the user's.
-_ROOT_UID: Final = 0
 #: No resources: read-only, so the shared default can never be changed.
 _NO_RESOURCES: Final[Mapping[str, Path]] = MappingProxyType({})
-
-
-class Refused(Exception):
-    """The command will not run as asked; its message says why and is safe to print."""
+#: The codesign identity for an ad-hoc signature, used when no local certificate is set.
+ADHOC_IDENTITY: Final = "-"
+_O_NOFOLLOW: Final = getattr(os, "O_NOFOLLOW", 0)
+_O_NONBLOCK: Final = getattr(os, "O_NONBLOCK", 0)
+_O_BINARY: Final = getattr(os, "O_BINARY", 0)
 
 
 class BuildFailed(Exception):
@@ -158,18 +159,61 @@ def swift_build(host: Host, package: Path, scratch: Path, executable: str) -> Pa
     if where.returncode != 0 or not lines:
         raise BuildFailed("swift build --show-bin-path did not name the product folder")
     built = Path(lines[-1].strip()) / executable
-    if not built.is_file():
+    if built.is_symlink() or not built.is_file():
         raise BuildFailed(f"swift build left no {executable} in its product folder")
+    if not built.resolve().is_relative_to(scratch.resolve()):
+        raise BuildFailed(
+            f"swift build product {executable} is outside the scratch folder"
+        )
     return built
 
 
-def _refuse_resource_names(resources: Mapping[str, Path]) -> None:
-    """Refused when a resource's name is not one plain file name inside Resources/."""
-    for name in resources:
+def _validate_resources(resources: Mapping[str, Path]) -> None:
+    """Refused when a resource name is not plain or any source/nested entry is a symlink."""
+    for name, source in resources.items():
         if not name or "/" in name or name in _DOT_PARTS:
             raise Refused(
                 f"a bundle resource's name must be one file name, not {name!r}"
             )
+        if source.is_symlink():
+            raise Refused(f"bundle resource {name!r} must not be a symlink")
+        if source.is_dir():
+            for root, dirs, files in os.walk(source, followlinks=False):
+                for entry in (*dirs, *files):
+                    if Path(root, entry).is_symlink():
+                        raise Refused(
+                            f"bundle resource {name!r} must not contain a symlink "
+                            f"({entry})"
+                        )
+
+
+def _copy_file_nofollow(source: Path, dest: Path) -> None:
+    """Copy regular file `source` to `dest` via an O_NOFOLLOW | O_NONBLOCK descriptor."""
+    fd = os.open(source, os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_BINARY)
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):  # pragma: no cover - TOCTOU non-regular
+            raise OSError(f"{source} is not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as src, dest.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+        if sys.platform == "win32":  # pragma: only-on win32
+            return
+        os.chmod(dest, stat.S_IMODE(opened.st_mode))  # pragma: only-on posix
+    finally:
+        os.close(fd)
+
+
+def _copy_resource(source: Path, dest: Path) -> None:
+    """Copy a regular file or directory tree `source` into `dest` without following links."""
+    info = source.lstat()
+    if stat.S_ISLNK(info.st_mode):  # pragma: no cover - TOCTOU symlink after validation
+        raise OSError(f"{source} is a symlink")
+    if stat.S_ISDIR(info.st_mode):
+        dest.mkdir(parents=True, exist_ok=True)
+        for entry in sorted(source.iterdir()):
+            _copy_resource(entry, dest / entry.name)
+    else:
+        _copy_file_nofollow(source, dest)
 
 
 def _resolved_out_dir(out_dir: Path) -> Path:
@@ -201,16 +245,17 @@ def assemble(
     `out_dir` is made (when absent), made absolute and resolved first, and the bundle is
     assembled and returned in that resolved folder, so a caller signs (`sign_bundle`,
     which resolves its folder again) in the very folder the bundle was built in, not
-    wherever a link in the given path later leads. Each of `resources` (a file name in
-    the bundle, and the file to copy there) goes into ``Contents/Resources/``; with
-    none, the bundle has no Resources folder at all.
+    wherever a link in the given path later leads. Each of `resources` (a destination
+    name in the bundle, and a regular file or directory tree to copy there) goes into
+    ``Contents/Resources/``, refusing symlinks at the root or anywhere inside a tree;
+    with none, the bundle has no Resources folder at all.
     """
     bundle = _resolved_out_dir(out_dir) / bundle_info.app_name
     if bundle.exists():
         raise Refused(
             f"{bundle} already exists; remove it or choose another output folder"
         )
-    _refuse_resource_names(resources)
+    _validate_resources(resources)
     executable = bundle_executable(bundle, bundle_info)
     try:
         executable.parent.mkdir(parents=True)
@@ -219,7 +264,7 @@ def assemble(
         for name, source in resources.items():
             folder = bundle / _CONTENTS / _RESOURCES
             folder.mkdir(exist_ok=True)
-            shutil.copy2(source, folder / name)
+            _copy_resource(source, folder / name)
     except OSError as error:
         raise BuildFailed(
             f"could not assemble {bundle} ({type(error).__name__})"
@@ -227,8 +272,19 @@ def assemble(
     return bundle
 
 
-def read_identity(host: Host, signing_config: Path) -> str:
-    """The identity set in `signing_config`; Refused when absent, in a checkout or malformed."""
+def read_identity(
+    host: Host,
+    signing_config: Path,
+    *,
+    allow_adhoc: bool = False,
+    warn: Callable[[str], None] | None = None,
+) -> str:
+    """The identity set in `signing_config`; Refused when absent, in a checkout or malformed.
+
+    With `allow_adhoc=True`, an absent `signing_config` returns `ADHOC_IDENTITY`
+    (``"-"``) instead of raising `Refused`, calling `warn` with a one-line notice when
+    provided. A present file that is malformed or inside a checkout is still `Refused`.
+    """
     try:
         roots = (
             *swgate_signing.checkout_roots(
@@ -245,9 +301,20 @@ def read_identity(host: Host, signing_config: Path) -> str:
         raise Refused(str(error)) from None
     if isinstance(setting, swgate_signing.NotConfigured):
         shown = swgate_signing.render_path(signing_config, host.home)
+        if allow_adhoc:
+            if warn is not None:
+                warn(
+                    f"no signing identity in {shown}; using ad-hoc signing "
+                    f"({ADHOC_IDENTITY})"
+                )
+            return ADHOC_IDENTITY
         raise Refused(
             f'no signing identity is set: write identity = "<codesign identity>" to '
             f"{shown}, a file outside every checkout, then run this again"
+        )
+    if setting.identity == ADHOC_IDENTITY and not allow_adhoc:
+        raise Refused(
+            "ad-hoc signing identity '-' is not allowed unless allow_adhoc=True"
         )
     return setting.identity
 
@@ -308,6 +375,7 @@ def sign_argv(
     *,
     hardened_runtime: bool = False,
     entitlements: Path | None = None,
+    secure_timestamp: bool = False,
 ) -> list[str]:
     """The codesign call that signs `bundle` with `identity`.
 
@@ -315,8 +383,11 @@ def sign_argv(
     (``--options runtime``), so the loader ignores ``DYLD_`` variables and loads only
     libraries Apple or the app's own team signed. With `entitlements`, that property list
     is signed in as the app's entitlements. Both are off by default, so a caller that asks
-    for neither keeps the call it always had.
+    for neither keeps the call it always had. With `secure_timestamp=True` (also off by
+    default), codesign requests a secure timestamp (``--timestamp``) instead of
+    ``--timestamp=none``.
     """
+    timestamp = "--timestamp" if secure_timestamp else "--timestamp=none"
     runtime = ["--options", "runtime"] if hardened_runtime else []
     granted = [] if entitlements is None else ["--entitlements", str(entitlements)]
     return [
@@ -324,110 +395,11 @@ def sign_argv(
         "--force",
         "--sign",
         identity,
-        "--timestamp=none",
+        timestamp,
         *runtime,
         *granted,
         str(bundle),
     ]
-
-
-def _running_uid() -> int | None:  # pragma: only-on posix
-    """The running user's id, or None on Windows, which has no POSIX uid."""
-    if sys.platform == "win32":  # pragma: only-on win32
-        return None
-    return os.getuid()
-
-
-def _canonical_folder(folder: Path, shown: str) -> Path:
-    """`folder` made absolute against this process's working folder, every link resolved.
-
-    Refused when it cannot be resolved (missing, or a link loop), so the check never
-    fails open.
-    """
-    try:
-        return Path(os.path.abspath(folder)).resolve(strict=True)
-    # A link loop is RuntimeError before Python 3.13 and OSError from it.
-    except (OSError, RuntimeError) as error:
-        raise Refused(
-            f"could not check the output folder {shown} ({type(error).__name__}); "
-            "refusing to sign there"
-        ) from None
-
-
-def _secure_levels(canonical: Path) -> list[Path]:
-    """Every folder from the root down to `canonical`, root first."""
-    return [*reversed(canonical.parents), canonical]
-
-
-def _judge_posix_owner_and_mode(
-    where: str, status: os.stat_result, *, final: bool
-) -> None:  # pragma: only-on posix
-    """Refused unless `status` is owned and moded safely under POSIX rules."""
-    uid = _running_uid()
-    owners = (uid,) if final else (uid, _ROOT_UID)
-    if status.st_uid not in owners:
-        raise Refused(f"{where} belongs to another user; refusing to sign there")
-    mode = stat.S_IMODE(status.st_mode)
-    if mode & _SHARED_WRITE and (final or not mode & stat.S_ISVTX):
-        raise Refused(
-            f"{where} has mode {mode:04o}, which lets group or others write it: run "
-            "chmod go-w on it, or choose another output folder"
-        )
-
-
-def _judge_level(
-    level: Path, status: os.stat_result, *, final: bool, home: Path, shown: str
-) -> None:
-    """Refused unless `level` is a real folder, owned and moded so that it is safe here.
-
-    The output folder itself (`final`) must be the user's own and not group or other
-    writable at all. A folder above it may be root's too, and may be writable by others
-    only when sticky: then no one but an entry's owning user (the user or root, as every level
-    below is held to) can move or replace that entry. On Windows, which has no POSIX
-    owners or directory mode bits, only the real-folder check applies.
-    """
-    where = (
-        f"the output folder {shown}"
-        if final
-        else f"the folder {swgate_signing.render_path(level, home)} above the output "
-        f"folder {shown}"
-    )
-    if not stat.S_ISDIR(status.st_mode):
-        raise Refused(f"{where} is not a folder (a link?); refusing to sign there")
-    if sys.platform == "win32":  # pragma: only-on win32
-        return
-    _judge_posix_owner_and_mode(where, status, final=final)  # pragma: only-on posix
-
-
-def require_signable_folder(
-    folder: Path, home: Path, *, lstat: Callable[[Path], os.stat_result] = os.lstat
-) -> Path:
-    """The resolved `folder`, once it and every folder above it are safe to sign in.
-
-    The bundle a caller signs sits in `folder` (its output folder) between assembly and
-    signing; a folder another user could change, or one reached through anything they
-    could change, would let them put a bundle of their own there for the identity to
-    sign. So `folder` is made absolute and resolved once, and every folder from the root
-    down to it is judged as a secure path, read by `lstat`, which never follows a link:
-    each must be a real folder, not a link; the output folder must be the user's own and
-    not group or other writable; a folder above it may be the user's or root's, and
-    writable by others only when sticky (as ``/tmp`` is). The caller signs at the
-    returned path, which no other user can redirect. Folders are judged as found, never
-    chmodded: they are the caller's choice. Anything that cannot be checked is Refused
-    too, so the check never fails open.
-    """
-    shown = swgate_signing.render_path(folder, home)
-    canonical = _canonical_folder(folder, shown)
-    for level in _secure_levels(canonical):
-        try:
-            status = lstat(level)
-        except OSError as error:
-            raise Refused(
-                f"could not check the output folder {shown} ({type(error).__name__}); "
-                "refusing to sign there"
-            ) from None
-        _judge_level(level, status, final=level == canonical, home=home, shown=shown)
-    return canonical
 
 
 def sign_bundle(
@@ -437,20 +409,32 @@ def sign_bundle(
     *,
     hardened_runtime: bool = False,
     entitlements: Path | None = None,
+    secure_timestamp: bool = False,
 ) -> None:
     """Sign `bundle` with `identity`, then verify the signature strictly.
 
-    `hardened_runtime` and `entitlements` are `sign_argv`'s, and off by default. The
-    folder holding `bundle` is judged first (`require_signable_folder`), so nothing is
-    signed where another user could have swapped the bundle since it was assembled, and
-    codesign is handed the bundle in the resolved folder that check judged. Both paths
-    are made absolute here, against this process's working folder, since codesign runs
-    from the entry script's.
+    Validates `bundle`'s output folder, `bundle` itself (non-symlink directory owned by
+    the running user), and any `entitlements` file (parent folder + nofollow read) before
+    invoking codesign. Refuses `secure_timestamp=True` with `ADHOC_IDENTITY` because
+    ad-hoc signatures cannot carry a secure timestamp.
     """
+    if secure_timestamp and identity == ADHOC_IDENTITY:
+        raise Refused(
+            "ad-hoc signing identity '-' cannot be combined with secure_timestamp=True"
+        )
     signed = require_signable_folder(bundle.parent, host.home) / bundle.name
-    granted = None if entitlements is None else Path(os.path.abspath(entitlements))
+    _validate_bundle_target(signed)
+    granted = (
+        None
+        if entitlements is None
+        else _validate_entitlements(entitlements, host.home)
+    )
     sign = sign_argv(
-        signed, identity, hardened_runtime=hardened_runtime, entitlements=granted
+        signed,
+        identity,
+        hardened_runtime=hardened_runtime,
+        entitlements=granted,
+        secure_timestamp=secure_timestamp,
     )
     _codesign(host, identity, "sign", sign)
     _codesign(host, identity, "verify", verify_argv(signed))

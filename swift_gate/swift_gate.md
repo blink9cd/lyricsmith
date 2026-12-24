@@ -30,6 +30,12 @@ seven regions, three of them not covered, which is the signal the bar needs.
   A missing key is exit 2: the floor is never a silent default.
 - Python 3.11 or later (stdlib `tomllib`) for the gate itself.
 
+## Trust boundary
+
+`swift_gate` invokes `swift package dump-package`, `swift build`, and `swift test`. SwiftPM
+compiles and executes `Package.swift` manifests, build-tool plugins, and package test code
+with the caller's privileges. Run `swift_gate` only on trusted packages.
+
 ## Usage
 
 ```text
@@ -139,7 +145,8 @@ for the default base and a `--scratch-path` base alike, since both are the user'
 ## Discovery
 
 - No `.swift` file and no `Package.swift` under `--path`: exit 0,
-  `~/<dir>: no Swift found; nothing to gate (skipped).`
+  `~/<dir>: no Swift found; nothing to gate (skipped).` (or valid JSON with
+  `"exit_code": 0` and `"packages": []` when `--json` is passed).
 - `.swift` files, or an `.xcodeproj` / `.xcworkspace`, that no `Package.swift` owns: exit 2,
   "swift_gate gates SwiftPM packages only: no Package.swift owns `<files>` under
   `~/<dir>`". This holds even when a package sits beside them, because a loose file no

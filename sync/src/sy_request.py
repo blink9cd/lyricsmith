@@ -12,6 +12,10 @@ is checked before the parent trusts it, so a child that dies half-way or writes 
 is that track's error, and a reply timing a text the verdict calls not sung is refused,
 as is a not-sung reply whose verdict says otherwise.
 
+**Known line starts.** A request may carry every line's start, from a ``.lrc`` someone
+else timed. The child then aligns the text again near them (`sy_held`) and replies those
+spans with the clarity they cost, or `STATUS_NO_FIT` when no path fits them.
+
 **A hearing.** A request with *align* false asks the child to stop once it has heard:
 it replies `HeardOnly`, the verdict, what was heard and the transcript, for a text sung,
 not sung or too little heard alike, read by `load_heard`, which refuses a status the
@@ -33,12 +37,16 @@ from at_models import WHISPER_MODEL_NAME, WHISPER_MODEL_NAMES
 from lyrics_heard import Heard, little_heard, not_sung
 from lyrics_hearing_log import HeardVerdict
 from lyrics_heard_store import MAX_TRANSCRIPT_BYTES, transcript_fits
+from lyrics_model import MAX_STAMP_MINUTE_DIGITS
 from sy_lines import Span
 from sy_text import NO_LINE
+from sy_types import MAX_TRACK_S
 
 STATUS_OK: Final = "ok"
 #: The text needs more frames than the track has: CTC cannot place it.
 STATUS_TOO_LONG: Final = "too_long"
+#: No path places the text near the line starts the request gave.
+STATUS_NO_FIT: Final = "no_fit"
 #: whisper-cli heard the vocals, and too little of it was the text: nothing is aligned.
 STATUS_NOT_SUNG: Final = "not_sung"
 #: A hearing's statuses, one a verdict: it aligned nothing, whatever it found.
@@ -49,6 +57,11 @@ HEARD_STATUSES: Final = MappingProxyType(
         "heard_little": HeardVerdict.LITTLE_HEARD,
     }
 )
+#: The latest line start a request may give, in milliseconds: the last one album's LRC
+#: reader can return, so every start read from a ``.lrc`` is taken.
+MAX_START_MS: Final = 10**MAX_STAMP_MINUTE_DIGITS * 60_000 - 1
+#: How far past `MAX_TRACK_S`, where the decode stops, a reply's frames may run, in seconds.
+LENGTH_SLACK_S: Final = 1.0
 #: Each verdict's status, the other way round.
 _STATUS_OF: Final = MappingProxyType({v: k for k, v in HEARD_STATUSES.items()})
 
@@ -66,6 +79,8 @@ class Request:
     absolute, and the whisper model *whisper_model* in *whisper_model_dir*, unless
     *transcript* holds what whisper-cli heard of the track before: then that is
     judged, and nothing heard. With *align* false it stops once it has heard.
+    *starts_ms* is every line's known start, blank lines and headers included, which
+    the letters then follow; None aligns the text freely.
     """
 
     audio: Path
@@ -77,6 +92,7 @@ class Request:
     transcript: str | None = None
     align: bool = True
     whisper_model: str = WHISPER_MODEL_NAME
+    starts_ms: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +100,8 @@ class Reply:
     """What the child found: the status, the frames, one span per token when ok.
 
     *heard* is what whisper-cli heard of the text, which did not find it not sung.
+    *lost* is the clarity that following the request's line starts cost, below 0 when
+    they suit the singing better; None when it gave none, or nothing was aligned.
     """
 
     status: str
@@ -91,6 +109,7 @@ class Reply:
     frame_seconds: float
     spans: tuple[Span, ...]
     heard: Heard
+    lost: float | None = None
 
 
 @dataclass(frozen=True)
@@ -160,6 +179,9 @@ def dump_request(request: Request) -> str:
             "transcript": request.transcript,
             "align": request.align,
             "whisper_model": request.whisper_model,
+            "starts_ms": (
+                None if request.starts_ms is None else list(request.starts_ms)
+            ),
         }
     )
 
@@ -190,6 +212,7 @@ def load_request(text: str) -> Request:
         None if kept is None else _transcript(kept),
         _align(data.get("align")),
         _whisper_model(data.get("whisper_model")),
+        _starts_ms(data.get("starts_ms"), line_of),
     )
 
 
@@ -236,6 +259,24 @@ def _line_of(value: object, ids: tuple[int, ...]) -> tuple[int, ...]:
     return lines
 
 
+def _starts_ms(value: object, line_of: tuple[int, ...]) -> tuple[int, ...] | None:
+    """The request's known line starts, in order, one for each line *line_of* names."""
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ReplyError("the line starts are not a list")
+    starts = tuple(_integer(start, "a line start") for start in value)
+    if any(start < 0 for start in starts):
+        raise ReplyError("a line start is negative")
+    if any(start > MAX_START_MS for start in starts):
+        raise ReplyError("a line start is past the latest a .lrc can give")
+    if any(later < start for start, later in zip(starts, starts[1:])):
+        raise ReplyError("the line starts are out of order")
+    if len(starts) <= max(line_of, default=NO_LINE):
+        raise ReplyError("a line has no start")
+    return starts
+
+
 def _heard_fields(heard: Heard) -> dict[str, object]:
     """*heard* as the reply's two fields."""
     return {"heard_pairs": heard.pairs, "heard_share": heard.share}
@@ -262,6 +303,7 @@ def dump_reply(reply: Reply | NotSung | HeardOnly) -> str:
             "frame_seconds": reply.frame_seconds,
             "spans": [[span.start, span.end, span.score] for span in reply.spans],
             **_heard_fields(reply.heard),
+            "lost": reply.lost,
         }
     )
 
@@ -310,13 +352,41 @@ def _spans(value: object, frames: int) -> tuple[Span, ...]:
     return tuple(spans)
 
 
+def _finite(value: object, name: str) -> float:
+    """*value* as a finite float; an integer too large for one is refused too."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ReplyError(f"{name} is not a number")
+    try:
+        number = float(value)
+    except OverflowError as error:
+        raise ReplyError(f"{name} is not a finite number") from error
+    if not math.isfinite(number):
+        raise ReplyError(f"{name} is not a finite number")
+    return number
+
+
+def _lost(value: object, *, needed: bool) -> float | None:
+    """The clarity a reply lost: a finite number when *needed*, else null or absent."""
+    if needed:
+        return _finite(value, "lost")
+    if value is not None:
+        raise ReplyError("lost is given for a reply that has none")
+    return None
+
+
 # fuzz-target
-def load_reply(text: str, token_count: int) -> Reply | NotSung:
-    """The reply in *text* to a request of *token_count* tokens; raises `ReplyError`."""
+def load_reply(text: str, token_count: int, *, held: bool = False) -> Reply | NotSung:
+    """The reply in *text* to a request of *token_count* tokens; raises `ReplyError`.
+
+    *held* says the request gave line starts: only then may a reply be `STATUS_NO_FIT`,
+    and an ok one must say the clarity it lost.
+    """
     data = _object(text)
     status = data.get("status")
-    if status not in (STATUS_OK, STATUS_TOO_LONG, STATUS_NOT_SUNG):
+    known = (STATUS_OK, STATUS_TOO_LONG, STATUS_NOT_SUNG)
+    if status not in known and not (held and status == STATUS_NO_FIT):
         raise ReplyError("unknown status")
+    lost = _lost(data.get("lost"), needed=held and status == STATUS_OK)
     heard = _heard(data)
     if (status == STATUS_NOT_SUNG) is not not_sung(heard):
         raise ReplyError(
@@ -324,26 +394,30 @@ def load_reply(text: str, token_count: int) -> Reply | NotSung:
         )
     if status == STATUS_NOT_SUNG:
         return NotSung(heard, _sent_transcript(data))
-    return _timed(data, str(status), token_count, heard)
+    return _timed(data, str(status), token_count, heard, lost)
 
 
 def _timed(
-    data: dict[str, object], status: str, token_count: int, heard: Heard
+    data: dict[str, object],
+    status: str,
+    token_count: int,
+    heard: Heard,
+    lost: float | None,
 ) -> Reply:
-    """The ok or too-long reply in *data*, its frames and spans checked."""
-    frame_seconds = data.get("frame_seconds")
+    """The ok, too-long, or no-fit reply in *data*, its frames and spans checked."""
     frames = _integer(data.get("frames"), "frames")
     if frames < 0:
         raise ReplyError("frames is negative")
-    if isinstance(frame_seconds, bool) or not isinstance(frame_seconds, (int, float)):
-        raise ReplyError("frame_seconds is not a number")
-    if not math.isfinite(frame_seconds) or frame_seconds <= 0:
+    frame_seconds = _finite(data.get("frame_seconds"), "frame_seconds")
+    if frame_seconds <= 0:
         raise ReplyError("frame_seconds is not a positive number")
+    if _finite(frames, "frames") * frame_seconds > MAX_TRACK_S + LENGTH_SLACK_S:
+        raise ReplyError("the frames run past the longest track timed")
     spans = _spans(data.get("spans"), frames)
     expected = token_count if status == STATUS_OK else 0
     if len(spans) != expected:
         raise ReplyError(f"{len(spans)} spans for {expected} tokens")
-    return Reply(status, frames, float(frame_seconds), spans, heard)
+    return Reply(status, frames, frame_seconds, spans, heard, lost)
 
 
 # fuzz-target

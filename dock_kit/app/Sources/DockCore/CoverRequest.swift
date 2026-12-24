@@ -1,7 +1,7 @@
 import Foundation
 
 /// One cover lookup the window asked for: the selected running job, its item, the manifest's
-/// cover section, and the first track as the run's rows named it when asked.
+/// cover section, and the tracks as the run's rows named them when asked.
 ///
 /// A lookup ends after the selection may have moved on, or after the run's rows were read
 /// again, so the window keeps the request it asked for last and shows an answer only when the
@@ -13,16 +13,16 @@ public struct CoverRequest: Equatable, Sendable {
   public let item: String
   /// The manifest's cover section.
   public let spec: CoverSpec
-  /// The track whose embedded picture stands in for a missing cover, or nil before the
-  /// run's rows are read.
-  public let firstTrack: String?
+  /// The tracks whose embedded pictures are tried, in order, for a missing cover; none
+  /// before the run's rows are read.
+  public let embeddedTracks: [String]
 
   /// A request for these parts as they are.
-  public init(jobID: String, item: String, spec: CoverSpec, firstTrack: String?) {
+  public init(jobID: String, item: String, spec: CoverSpec, embeddedTracks: [String]) {
     self.jobID = jobID
     self.item = item
     self.spec = spec
-    self.firstTrack = firstTrack
+    self.embeddedTracks = embeddedTracks
   }
 
   /// The lookup for *selection*, or nil when no cover shows: the selection is not the
@@ -35,7 +35,7 @@ public struct CoverRequest: Equatable, Sendable {
     guard let selection, selection == runningJobID, let item, let spec else { return nil }
     return CoverRequest(
       jobID: selection, item: item, spec: spec,
-      firstTrack: CoverChoice.firstTrack(item: item, rows: rows))
+      embeddedTracks: CoverChoice.embeddedTracks(item: item, rows: rows))
   }
 
   /// The lookup for the picture strip's `Current` on *detail*'s finished row, or nil when
@@ -47,7 +47,7 @@ public struct CoverRequest: Equatable, Sendable {
     guard let spec else { return nil }
     return CoverRequest(
       jobID: detail.row.id, item: detail.item, spec: spec,
-      firstTrack: CoverChoice.firstTrack(item: detail.item, rows: rows))
+      embeddedTracks: CoverChoice.embeddedTracks(item: detail.item, rows: rows))
   }
 
   /// Whether this lookup's answer is shown: only while it is still the *current* request,

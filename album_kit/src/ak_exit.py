@@ -153,6 +153,8 @@ def report_exit(
         return EXIT_RECORD_NOT_WRITTEN
     if late and code != EXIT_INTERRUPTED:
         notice(f"{prog}: interrupted")
+    if code == EXIT_RECORD_NOT_WRITTEN:
+        return EXIT_RECORD_NOT_WRITTEN
     return EXIT_INTERRUPTED if late else code
 
 

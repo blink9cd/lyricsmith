@@ -237,6 +237,18 @@ class FloorConfigTests(unittest.TestCase):
             config = swgate_config.read_config(root / "pkg")
         self.assertEqual(config.excludes, (root / "samples",))
 
+    def test_excludes_allow_parent_relative_sibling_paths(self) -> None:
+        """Nested Swift packages legitimately exclude shared local package sources."""
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            nested = root / "app" / "menubar"
+            write(
+                nested / "pyproject.toml",
+                '[tool.swift_gate]\nexclude = ["../../shared/Sources/Live"]\n',
+            )
+            config = swgate_config.read_config(nested)
+        self.assertEqual(config.excludes, (root / "shared" / "Sources" / "Live",))
+
     def test_a_malformed_config_message_carries_no_absolute_path(self) -> None:
         bodies = ("[tool.swift_gate\n", '[tool.swift_gate]\nexclude = "x"\n')
         for body in bodies:

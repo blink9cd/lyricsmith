@@ -65,6 +65,7 @@ import lyrics_run  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_strip_step  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_summary  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_undo_mode  # noqa: E402 - import follows the sys.path bootstrap above
+import lyrics_word_notes  # noqa: E402 - import follows the sys.path bootstrap above
 import stdio_utf8  # noqa: E402 - import follows the sys.path bootstrap above
 from lyrics_exit import EXIT_CANNOT_RUN as EXIT_CANNOT_RUN  # noqa: E402 - import follows the sys.path bootstrap above
 from lyrics_exit import EXIT_INTERRUPTED as EXIT_INTERRUPTED  # noqa: E402 - import follows the sys.path bootstrap above
@@ -483,6 +484,9 @@ def main(
     except KeyboardInterrupt:
         _notice(f"{parser.prog}: interrupted")
         return EXIT_INTERRUPTED
+    finally:
+        for note in lyrics_word_notes.take_notes(args.album):
+            lyrics_exit.last_notice(note, _notice)
 
 
 if __name__ == "__main__":  # pragma: no cover - the CLI entry point; main() is tested

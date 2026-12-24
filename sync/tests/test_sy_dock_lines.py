@@ -1,4 +1,4 @@
-"""The Dock manifest's sync summary, read by the kit itself, against what sync prints.
+"""The Dock manifest's sync summaries, read by the kit itself, against what sync prints.
 
 sync runs through `main` with `--embed`, as the Dock's sync action runs it, every outside
 call faked as the command-line suite fakes it: a confident child, a recording album
@@ -7,7 +7,8 @@ Dock app's runner does, so a footer that drifts from the manifest's pattern fail
 
 The count line names only the outcomes a run saw, comma-joined in `Outcome` order, or says
 `nothing to time`; `SyncCountLineTest` renders every such line, each built by sync's own
-`sy_summary` from its own `Outcome`, never typed by hand.
+`sy_summary` from its own `Outcome`, never typed by hand. The words action, sync with
+`--word-times`, is read the same two ways, its run given the manifest's own options.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import sy_cases  # noqa: E402 - puts the tool, src/ and album's fixtures on the path
 import dock_kit  # noqa: E402, F401 - on sys.path through the bootstrap; puts its src/ there
+import dk_argv  # noqa: E402 - on sys.path once dock_kit is imported
 import dk_manifest  # noqa: E402 - on sys.path once dock_kit is imported
 import dk_stream  # noqa: E402 - on sys.path once dock_kit is imported
 import sy_models  # noqa: E402 - import follows the sys.path bootstrap above
@@ -63,8 +65,8 @@ def album_ok(argv: Sequence[str], timeout: float) -> ChildResult:
     return ChildResult(0)
 
 
-class SyncDockLinesTest(sy_cases.IsolatedCase):
-    """sync's footer, rendered through the manifest's sync summary rule."""
+class SyncRunCase(sy_cases.IsolatedCase):
+    """sync over an invented album, every outside call faked."""
 
     def setUp(self) -> None:
         """Invented models, and an album of two tracks, each with a text to time."""
@@ -99,14 +101,24 @@ class SyncDockLinesTest(sy_cases.IsolatedCase):
 
         With *progress_lines*, `--progress-lines` too, as the Dock's manifest gives it.
         """
-        out, err = io.StringIO(), io.StringIO()
         argv = ["--path", str(self.album), "--mode", "run", "--embed", "--record"]
         argv += ["--progress-lines"] if progress_lines else []
-        argv += ["--model-dir", str(self.models)]
+        return self.run_options(argv, seams)
+
+    def run_options(
+        self, options: Sequence[str], seams: sy_modes.Seams | None = None
+    ) -> tuple[int, str]:
+        """sync given *options* and the invented models; its exit code and stdout."""
+        out, err = io.StringIO(), io.StringIO()
+        argv = [*options, "--model-dir", str(self.models)]
         argv += ["--whisper-model-dir", str(self.whisper)]
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = sync.main(argv, seams=seams or self.seams(), prog="lyricsmith sync")
         return code, out.getvalue()
+
+
+class SyncDockLinesTest(SyncRunCase):
+    """sync's footer, rendered through the manifest's sync summary rule."""
 
     def render(self, stdout: str, code: int) -> str:
         """The sync action's summary of a run that printed *stdout* and exited *code*."""
@@ -273,3 +285,116 @@ class SyncCountLineTest(sy_cases.IsolatedCase):
 
     def test_a_run_with_no_count_line_reads_finished(self) -> None:
         self.assertEqual(self.render("embedded: Some Album\n"), "finished (exit 0)")
+
+
+class WordsDockLinesTest(SyncRunCase):
+    """A Word times run's footer, the run given the options the button gives it."""
+
+    def run_words(self) -> str:
+        """The words action's summary of a run of its own command on the album."""
+        dock_dir = self.manifest.tool_dir
+        if str(dock_dir) not in sys.path:
+            sys.path.insert(0, str(dock_dir))
+        import dock
+
+        action = self.manifest.actions["words"]
+        pythons = {"": "python-x", "sync": "python-sync"}
+        argv = dk_argv.action_argv(action, dock_dir, self.album, pythons)
+        dispatched: list[list[str]] = []
+
+        def record_cmd(cmd: list[str]) -> int:
+            dispatched.append(cmd)
+            return 0
+
+        dock.main(argv[2:], runner=record_cmd)
+        self.assertEqual(len(dispatched), 1)
+        sync_cmd = dispatched[0]
+        code, out = self.run_options(sync_cmd[sync_cmd.index("sync") + 1 :])
+        self.assertEqual(code, 0, out)
+        return dk_manifest.render_summary(self.manifest, out, code, action="words")
+
+    def test_each_press_counts_what_it_timed_and_what_it_filled_in(self) -> None:
+        words = [audio.with_suffix(".ttml") for audio in self.audio]
+        self.assertEqual(
+            self.run_words(), "2 tracks timed, word times added to 0 timed before"
+        )
+        for path in words:
+            path.unlink()
+        self.assertEqual(
+            self.run_words(), "0 tracks timed, word times added to 2 timed before"
+        )
+        self.assertTrue(all(path.is_file() for path in words))
+        self.assertEqual(
+            self.run_words(), "0 tracks timed, word times added to 0 timed before"
+        )
+
+    def test_one_run_can_do_both(self) -> None:
+        self.run_words()
+        self.audio[0].with_suffix(".lrc").unlink()
+        self.audio[0].with_suffix(".ttml").unlink()
+        self.audio[1].with_suffix(".ttml").unlink()
+        self.assertEqual(
+            self.run_words(), "1 track timed, word times added to 1 timed before"
+        )
+
+
+class WordsCountLineTest(sy_cases.IsolatedCase):
+    """Each count line sync can print renders both of the words action's counts."""
+
+    def setUp(self) -> None:
+        """The Dock manifest."""
+        super().setUp()
+        self.manifest = dk_manifest.load_manifest(DOCK_MANIFEST)
+
+    def render(self, stdout: str) -> str:
+        """The words action's summary of a run that printed *stdout* and exited 0."""
+        return dk_manifest.render_summary(self.manifest, stdout, 0, action="words")
+
+    def counted(self, *outcomes: Outcome) -> str:
+        """The summary of a run whose only line is the count line of *outcomes*."""
+        return self.render(sy_summary.count_line(results_of(*outcomes)))
+
+    def test_nothing_to_time_reads_zero(self) -> None:
+        self.assertEqual(
+            self.counted(), "0 tracks timed, word times added to 0 timed before"
+        )
+
+    def test_each_outcome_alone(self) -> None:
+        expected = {
+            Outcome.TIMED: "1 track timed, word times added to 0 timed before",
+            Outcome.WORDS_ADDED: "0 tracks timed, word times added to 1 timed before",
+        }
+        neither = "0 tracks timed, word times added to 0 timed before"
+        for outcome in Outcome:
+            with self.subTest(outcome=outcome.value):
+                self.assertEqual(self.counted(outcome), expected.get(outcome, neither))
+
+    def test_each_count_beside_every_other_outcome(self) -> None:
+        for absent in (None, Outcome.TIMED, Outcome.WORDS_ADDED):
+            seen = [each for each in Outcome if each is not absent]
+            timed = "0 tracks" if absent is Outcome.TIMED else "1 track"
+            added = 0 if absent is Outcome.WORDS_ADDED else 1
+            with self.subTest(absent=absent):
+                self.assertEqual(
+                    self.counted(*seen),
+                    f"{timed} timed, word times added to {added} timed before",
+                )
+
+    def test_counts_of_more_than_one_digit(self) -> None:
+        line = self.counted(
+            *[Outcome.TIMED] * 12, Outcome.RETIMED, *[Outcome.WORDS_ADDED] * 10
+        )
+        self.assertEqual(line, "12 tracks timed, word times added to 10 timed before")
+
+    def test_rows_and_later_footer_lines_are_never_the_count(self) -> None:
+        for outcome in Outcome:
+            for name in ("12", "timed 3", "word times added 4"):
+                results = [TrackResult(ROOT / name, outcome)]
+                rows = sy_summary.result_lines(results[0], ROOT)
+                later = sy_summary.footer_lines(results, album=ALBUM_WORDS)[1:]
+                later += sy_summary.by_hand_lines(2, ROOT / "by-hand.tsv")
+                later.append(sy_summary.interrupted_line(3))
+                with self.subTest(outcome=outcome.value, name=name):
+                    self.assertEqual(
+                        self.render("\n".join([*rows, *later])), "finished (exit 0)"
+                    )

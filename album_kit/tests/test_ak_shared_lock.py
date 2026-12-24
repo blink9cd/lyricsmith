@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(_HERE.parent / "src")]
@@ -118,12 +119,17 @@ class SharingAcceptTest(unittest.TestCase):
     def test_the_owner_keeps_its_lock_while_a_sharer_has_runs(self) -> None:
         album, decided = self._owner_holding_only_its_lock()
         (album / ".sample_art").mkdir()
-        self.assertIsNone(ak_accept.drop_lock_folder(album, _OWNER, decided))
+        with mock.patch.object(ak_accept, "_KEEP_SHARED_LOCK", False):
+            self.assertIsNone(ak_accept.drop_lock_folder(album, _OWNER, decided))
         self.assertTrue((album / ".sample_tool" / "album.lock").exists())
 
-    def test_the_owner_drops_its_lock_when_no_sharer_has_runs(self) -> None:
+    def test_the_owner_keeps_shared_lock_on_posix_and_drops_off_posix(self) -> None:
         album, decided = self._owner_holding_only_its_lock()
-        self.assertIsNone(ak_accept.drop_lock_folder(album, _OWNER, decided))
+        with mock.patch.object(ak_accept, "_KEEP_SHARED_LOCK", True):
+            self.assertIsNone(ak_accept.drop_lock_folder(album, _OWNER, decided))
+        self.assertTrue((album / ".sample_tool" / "album.lock").exists())
+        with mock.patch.object(ak_accept, "_KEEP_SHARED_LOCK", False):
+            self.assertIsNone(ak_accept.drop_lock_folder(album, _OWNER, decided))
         self.assertFalse((album / ".sample_tool").exists())
 
     def test_lock_sharers_must_be_single_segments(self) -> None:

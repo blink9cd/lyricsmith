@@ -9,8 +9,13 @@ so a strip or an undo handles it as any other. A refetch judges such a frame jun
 instead (`lyrics_refetch`), by `oversized_reason`, and ``sweep``'s survey counts the
 track by what it holds beside the frame (`within_cap`).
 
-A leaf below `lyrics_model`, which calls it from its one frame conversion, so it imports
-nothing of the tool's at run time but the error. Pure: no I/O, no printing.
+An LRC text's lines are counted as a SYLT's entries are, once for each of their stamps
+(`lyrics_lrc.parse_lrc`), so one read from a FLAC, M4A, OGG, or OPUS tag past the cap is
+held as the text it is (`is_lrc_tag`), never as its lines, and is over the cap here by
+the same count.
+
+Below `lyrics_model`, which calls it from its one frame conversion, so it imports nothing
+of the tool's at run time but the error and the LRC reader. Pure: no I/O, no printing.
 """
 
 from __future__ import annotations
@@ -19,25 +24,37 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from lyrics_errors import FrameTooLargeError
+from lyrics_lrc import EACH_STAMP_COUNTED, expanded_chars
+from lyrics_lrc import MAX_LYRICS_CHARS as MAX_LYRICS_CHARS
 
 if TYPE_CHECKING:
     from lyrics_model import FrameRecord
 
-#: The most characters of lyrics text a run accepts, from a provider, a sidecar or a
-#: frame. A song's lyrics run to a few thousand; larger text is refused before any
-#: parse, since the cleanup, LRC parse and check grow faster than the text does.
-MAX_LYRICS_CHARS = 65_536
+#: The tags of the formats other than MP3 whose text is read as LRC, as a frame's
+#: description names them.
+VORBIS_LRC_TAG = "LYRICS"
+MP4_LRC_TAG = "\xa9lyr"
+
+
+def is_lrc_tag(frame: FrameRecord) -> bool:
+    """Whether *frame* is a tag other than an ID3 one whose text is read as LRC.
+
+    Only such a tag has no language: an ID3 lyrics frame always stores one.
+    """
+    return not frame.lang and frame.desc in (VORBIS_LRC_TAG, MP4_LRC_TAG)
 
 
 def frame_chars(frame: FrameRecord) -> int:
     """The characters *frame*'s lyrics take: a USLT's text, or each SYLT entry's line.
 
     A SYLT entry counts its text and the line break it becomes, so a frame of many
-    empty entries is not counted as nothing.
+    empty entries is not counted as nothing. A tag's text read as LRC (`is_lrc_tag`)
+    counts as its lines when they are more, each with its line break once a stamp.
     """
     payload = frame.payload
     if isinstance(payload, str):
-        return len(payload)
+        repeated = expanded_chars(payload) if is_lrc_tag(frame) else 0
+        return max(len(payload), repeated)
     return sum(len(entry.text) + 1 for entry in payload)
 
 
@@ -45,9 +62,12 @@ def oversized_reason(frames: Iterable[FrameRecord]) -> str | None:
     """Why the first of *frames* over `MAX_LYRICS_CHARS` is refused; None when none is."""
     for frame in frames:
         if frame_chars(frame) > MAX_LYRICS_CHARS:
-            return (
+            reason = (
                 f"a {frame.kind} frame is too large: over {MAX_LYRICS_CHARS} characters"
             )
+            text = frame.payload
+            repeats = isinstance(text, str) and len(text) <= MAX_LYRICS_CHARS
+            return f"{reason} {EACH_STAMP_COUNTED}" if repeats else reason
     return None
 
 

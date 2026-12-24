@@ -42,9 +42,11 @@ public struct StatusDocument: Decodable, Sendable {
   public let tracks: TracksSpec?
   /// Where an item's cover is found, when the manifest says; nil from a kit before covers.
   public let cover: CoverSpec?
+  /// Where a run record names its before and after images, when the manifest says.
+  public let media: MediaSpec?
 
   enum CodingKeys: String, CodingKey {
-    case format, name, draining, waiting, running, history, actions, tracks, cover
+    case format, name, draining, waiting, running, history, actions, tracks, cover, media
     case displayName = "display_name"
     case helpLine = "help_line"
     case chooseLabelPrinted = "choose_label"
@@ -74,6 +76,11 @@ public struct StatusDocument: Decodable, Sendable {
   /// say, which listed at most the rows asked for and never more.
   public var listsWholeHistory: Bool {
     historyTotal.map { $0 <= history.count } ?? true
+  }
+
+  /// The manifest's global actions (no dropped item), in button order.
+  public var globalActions: [ActionInfo] {
+    actions.filter(\.isGlobal)
   }
 }
 
@@ -181,6 +188,12 @@ public struct HistoryRecord: Decodable, Sendable {
   }
 }
 
+/// Whether an action runs on a dropped item or globally with no item.
+public enum ActionScope: String, Decodable, Sendable, Equatable {
+  case item
+  case global
+}
+
 /// One of the manifest's actions, as much of it as the window needs.
 public struct ActionInfo: Decodable, Sendable, Equatable {
   /// The action a drop runs; every manifest has it.
@@ -203,18 +216,35 @@ public struct ActionInfo: Decodable, Sendable, Equatable {
   /// The pictures its finished rows show, each over another action's button; none when
   /// the kit does not say.
   public let pictures: [PictureInfo]
+  /// Where this action's own run record names its images; nil for the manifest's
+  /// top-level `media`.
+  public let media: MediaSpec?
+  /// The lines its finished rows may show about what is left to review; none when the
+  /// kit does not say.
+  public let callouts: [CalloutSpec]
+  /// Whether this action runs on a dropped item (`.item`) or globally (`.global`).
+  public let scope: ActionScope
+
+  /// The title of the button that runs a finished item again, on ``run`` alone; nil, or
+  /// absent from a kit before the field, for no such button.
+  public let againLabel: String?
+
+  /// Whether this action runs globally without a dropped item.
+  public var isGlobal: Bool { scope == .global }
 
   enum CodingKeys: String, CodingKey {
-    case name, label, confirm, tracks, symbol, pictures
+    case name, label, confirm, tracks, symbol, pictures, media, callouts, scope
     case offerWhen = "offer_when"
     case offeredOn = "offered_on"
+    case againLabel = "again_label"
   }
 
   /// An action as a test or a caller builds it; the decoder fills the same fields.
   init(
     name: String, label: String, confirm: String?, offerWhen: OfferWhen?,
     tracks: TracksSpec? = nil, symbol: String? = nil, offeredOn: [String] = [ActionInfo.run],
-    pictures: [PictureInfo] = []
+    pictures: [PictureInfo] = [], media: MediaSpec? = nil, callouts: [CalloutSpec] = [],
+    scope: ActionScope = .item, againLabel: String? = nil
   ) {
     self.name = name
     self.label = label
@@ -224,6 +254,10 @@ public struct ActionInfo: Decodable, Sendable, Equatable {
     self.symbol = symbol
     self.offeredOn = offeredOn
     self.pictures = pictures
+    self.media = media
+    self.callouts = callouts
+    self.scope = scope
+    self.againLabel = againLabel
   }
 
   /// Every key a kit before it printed may be absent or null, and reads as its default.
@@ -237,7 +271,11 @@ public struct ActionInfo: Decodable, Sendable, Equatable {
       tracks: try keyed.decodeIfPresent(TracksSpec.self, forKey: .tracks),
       symbol: try keyed.decodeIfPresent(String.self, forKey: .symbol),
       offeredOn: try keyed.decodeIfPresent([String].self, forKey: .offeredOn) ?? [ActionInfo.run],
-      pictures: try keyed.decodeIfPresent([PictureInfo].self, forKey: .pictures) ?? [])
+      pictures: try keyed.decodeIfPresent([PictureInfo].self, forKey: .pictures) ?? [],
+      media: try keyed.decodeIfPresent(MediaSpec.self, forKey: .media),
+      callouts: try keyed.decodeIfPresent([CalloutSpec].self, forKey: .callouts) ?? [],
+      scope: try keyed.decodeIfPresent(ActionScope.self, forKey: .scope) ?? .item,
+      againLabel: try keyed.decodeIfPresent(String.self, forKey: .againLabel))
   }
 }
 

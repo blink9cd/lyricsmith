@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import sy_cases  # noqa: E402 - puts the tool, src/ and album's fixtures on the path
 import sy_by_hand  # noqa: E402 - import follows the sys.path bootstrap above
+import sy_lrc  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_models  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_modes  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_record  # noqa: E402 - import follows the sys.path bootstrap above
@@ -122,25 +123,17 @@ class RecordCase(sy_cases.IsolatedCase):
 
         return dataclasses.replace(self.seams(), run=child)
 
-    def written_then_stopped(self) -> sy_modes.Seams:
-        """Seams whose child times the first track; the second's .lrc lands, then a Ctrl-C.
+    def stop_once_the_second_lands(self) -> None:
+        """A Ctrl-C lands just after the second track's .lrc is written, its result unkept."""
+        write = sy_lrc.write_lrc
 
-        The .lrc is written in the child's place, as a stop that lands just after the
-        parent's write and before the result is kept would leave it.
-        """
-        timed = sy_cases.fake_child(sy_cases.reply_for(LINES))
-        second = self.audio[1].with_suffix(".lrc")
-
-        def child(
-            argv: Sequence[str], *, timeout: float, memory_limit: int
-        ) -> subprocess.CompletedProcess[str]:
-            """Times the first track; writes the second's .lrc, then raises Ctrl-C."""
-            if self.audio[0].with_suffix(".lrc").exists():
-                second.write_text("[00:00.00]la la\n", encoding="utf-8", newline="\n")
+        def write_then_stop(audio: Path, text: str) -> None:
+            """Writes the .lrc; raises Ctrl-C after the second's."""
+            write(audio, text)
+            if audio == self.audio[1]:
                 raise KeyboardInterrupt
-            return timed(argv, timeout=timeout, memory_limit=memory_limit)
 
-        return dataclasses.replace(self.seams(), run=child)
+        self.enterContext(mock.patch.object(sy_lrc, "write_lrc", write_then_stop))
 
 
 class RecordContentTest(RecordCase):
@@ -176,7 +169,8 @@ class RecordContentTest(RecordCase):
     def test_a_track_whose_lrc_a_ctrl_c_followed_is_timed(self) -> None:
         # The footer counts the track in hand timed once its .lrc is written: so does
         # the record.
-        code, out = self.run_sync(self.written_then_stopped())
+        self.stop_once_the_second_lands()
+        code, out = self.run_sync()
         self.assertEqual(code, EXIT_INTERRUPTED)
         self.assertTrue(self.audio[1].with_suffix(".lrc").is_file())
         self.assertIn("timed 2", out)

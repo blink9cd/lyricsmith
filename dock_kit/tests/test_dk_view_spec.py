@@ -9,9 +9,11 @@ from __future__ import annotations
 import copy
 import sys
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from unittest import mock
 
 from hypothesis import given
 from hypothesis import strategies as st
@@ -379,6 +381,20 @@ class CoverTests(ManifestCase):
         self.assertIn("app.cover is missing key(s): embedded", missing)
         wrong = self.refused_cover(_with(_COVER, embedded=1))
         self.assertIn("app.cover.embedded must be true or false", wrong)
+
+    def test_of_two_bad_flags_the_same_one_is_always_named(self) -> None:
+        class Backward(frozenset[str]):
+            """The flags in an order a run's string hashing could give them."""
+
+            def __iter__(self) -> Iterator[str]:
+                return iter(sorted(super().__iter__(), reverse=True))
+
+        flags = dk_view_spec._COVER_FLAGS  # noqa: SLF001 - its order is the subject
+        bad = _with(_COVER, show_on_finished=1, show_squareness=1)
+        for order in (flags, Backward(flags)):
+            with mock.patch.object(dk_view_spec, "_COVER_FLAGS", order):
+                message = self.refused_cover(bad)
+            self.assertIn("app.cover.show_on_finished must be true or false", message)
 
 
 class ManifestSectionsTests(ManifestCase):

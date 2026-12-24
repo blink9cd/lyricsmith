@@ -1,8 +1,8 @@
 // The cover beside a running run's title, and the picture strip's `Current`: a file in the
-// item's folder, the first track's embedded picture, or the app icon.
+// item's folder, the first embedded picture its tracks carry, or the app icon.
 //
 // Excluded from coverage as a real-host seam: it reads files through `CoverFile` and a
-// track's picture through AVFoundation. Which file is the cover, which track is first, and
+// track's picture through AVFoundation. Which file is the cover, which tracks are tried, and
 // how large a picture may be are DockCore's (`CoverChoice`, `CoverSpec`), tested there.
 import AVFoundation
 import AppKit
@@ -17,7 +17,7 @@ final class CoverLoader {
   enum Source: Equatable {
     /// The file of that name in the item's folder.
     case file(String)
-    /// The first track's embedded picture.
+    /// The first embedded picture found among the tracks.
     case embedded
     /// No picture was found: the app's own icon.
     case appIcon
@@ -33,29 +33,41 @@ final class CoverLoader {
     var bytes: Int?
   }
 
-  /// The longest an embedded picture's read may take before the app icon is shown.
+  /// The longest the search for an embedded picture may take, every track tried counted,
+  /// before the app icon is shown.
   static let embeddedTimeoutSeconds: Double = 5
 
-  /// Each cover found, by item, size, and first track: a run's first track is known only
-  /// once its record is, so a cover found before that is looked for again after.
-  private var cache: [String: Cover] = [:]
+  /// The most covers kept. A finished row may show one, at up to a megabyte each, so a walk
+  /// down a long history would otherwise keep one for every item on it.
+  static let defaultCapacity = 48
+
+  /// Each cover found, by item, size, and tracks: a run's tracks are known only once its
+  /// record is, so a cover found before that is looked for again after, as is one whose
+  /// later tracks changed, any of which may carry the picture.
+  private var cache: BoundedCache<Cover>
   /// Each item's generation, bumped by ``evict(item:)``.
   private var generations = ItemGenerations()
+
+  /// A loader keeping at most *capacity* covers.
+  init(capacity: Int = CoverLoader.defaultCapacity) {
+    cache = BoundedCache(capacity: capacity)
+  }
 
   /// *item*'s cover decoded no larger than *maxPixelSize* (the header's cap, or
   /// ``Pictures/maxPixelSize`` for the strip), found once and then cached until
   /// ``evict(item:)``.
   func cover(
-    item: String, spec: CoverSpec, firstTrack: String?,
+    item: String, spec: CoverSpec, embeddedTracks: [String],
     maxPixelSize: Int = CoverSpec.maxPixelSize
   ) async -> Cover {
-    let key = Self.key(item: item) + "\(maxPixelSize)\u{0}" + (firstTrack ?? "")
-    if let cached = cache[key] { return cached }
+    let key =
+      Self.key(item: item) + "\(maxPixelSize)\u{0}" + embeddedTracks.joined(separator: "\u{0}")
+    if let cached = cache.value(for: key) { return cached }
     let generation = generations.current(item)
-    let found = await find(
-      item: item, spec: spec, firstTrack: firstTrack, maxPixelSize: maxPixelSize)
+    let found = await Self.find(
+      item: item, spec: spec, embeddedTracks: embeddedTracks, maxPixelSize: maxPixelSize)
     // An eviction while this lookup ran means the cover may have changed under it.
-    if generations.admits(generation, item: item) { cache[key] = found }
+    if generations.admits(generation, item: item) { cache.store(found, for: key) }
     return found
   }
 
@@ -64,8 +76,7 @@ final class CoverLoader {
   /// whenever a job of the item finishes.
   func evict(item: String) {
     generations.bump(item)
-    let prefix = Self.key(item: item)
-    cache = cache.filter { !$0.key.hasPrefix(prefix) }
+    cache.remove(prefix: Self.key(item: item))
   }
 
   /// The cache key's start for *item*: a path never holds a NUL, so no other item's keys
@@ -74,21 +85,22 @@ final class CoverLoader {
     item + "\u{0}"
   }
 
-  /// The listed file, else the embedded picture when the spec asks for it, else the icon.
-  private func find(
-    item: String, spec: CoverSpec, firstTrack: String?, maxPixelSize: Int
+  /// The listed file, else the first embedded picture among *embeddedTracks* when the spec
+  /// asks for it, else the icon; read anew, whatever is cached.
+  static func find(
+    item: String, spec: CoverSpec, embeddedTracks: [String], maxPixelSize: Int
   ) async -> Cover {
     let folder = CoverFile.folder(for: item)
-    if let (data, name) = await Self.fileData(item: folder, spec: spec),
+    if let (data, name) = await fileData(item: folder, spec: spec),
       let found = await Thumbnail.decode(data, maxPixelSize: maxPixelSize)
     {
-      return Self.cover(found, source: .file(name), bytes: data.count)
+      return cover(found, source: .file(name), bytes: data.count)
     }
-    if spec.embedded, let firstTrack,
-      let data = await Self.embeddedData(track: firstTrack, item: folder),
+    if spec.embedded, !embeddedTracks.isEmpty,
+      let data = await embeddedData(tracks: embeddedTracks, item: folder),
       let found = await Thumbnail.decode(data, maxPixelSize: maxPixelSize)
     {
-      return Self.cover(found, source: .embedded, bytes: data.count)
+      return cover(found, source: .embedded, bytes: data.count)
     }
     return Cover(image: NSApplication.shared.applicationIconImage, source: .appIcon)
   }
@@ -119,13 +131,23 @@ final class CoverLoader {
     }.value
   }
 
-  /// The first track's embedded picture, when the track is a plain file inside the item
-  /// within ``CoverSpec/maxTrackBytes`` and the picture is within the cap; nil otherwise,
-  /// or past ``embeddedTimeoutSeconds``.
-  nonisolated private static func embeddedData(track: String, item: String) async -> Data? {
-    let admitted = await Task.detached { admitsTrack(track, inside: item) }.value
-    guard admitted else { return nil }
-    return await firstAnswer(within: embeddedTimeoutSeconds) { await artwork(of: track) }
+  /// The first embedded picture among *tracks*, in order, that can be shown: its track a
+  /// plain file inside the item within ``CoverSpec/maxTrackBytes``, and the picture within
+  /// both caps. A track without one is passed over. Nil when none has one, or past
+  /// ``embeddedTimeoutSeconds`` over all of them.
+  nonisolated private static func embeddedData(tracks: [String], item: String) async -> Data? {
+    await firstAnswer(within: embeddedTimeoutSeconds) {
+      for track in tracks {
+        // Set once the timer has answered: nothing waits for the tracks left.
+        guard (try? Task.checkCancellation()) != nil else { return nil }
+        if admitsTrack(track, inside: item), let data = await artwork(of: track),
+          Thumbnail.admits(data)
+        {
+          return data
+        }
+      }
+      return nil
+    }
   }
 
   /// The common artwork AVFoundation reads from *track*, within the cap, or nil.

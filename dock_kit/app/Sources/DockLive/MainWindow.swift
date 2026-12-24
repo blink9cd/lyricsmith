@@ -28,7 +28,18 @@ struct MainWindow: View {
     }
     .frame(minHeight: 360)
     .toolbar {
-      ToolbarItem {
+      ToolbarItemGroup {
+        ForEach(model.status?.globalActions ?? [], id: \.name) { action in
+          Button {
+            model.requestGlobal(action)
+          } label: {
+            if let symbol = action.symbol {
+              Label(action.label, systemImage: symbol)
+            } else {
+              Text(action.label)
+            }
+          }
+        }
         Button(StatusDocument.chooseLabel(for: model.status)) { model.choose() }
       }
     }

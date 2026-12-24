@@ -1,6 +1,7 @@
 """Sync timing's own per-track record, which the Dock app reads while a run goes on.
 
-A run given ``--record`` that has tracks to time (never a dry run) keeps
+A run given ``--record`` that found any track (a skipped one or an unreadable folder
+counts; never a dry run) keeps
 ``<root>/.lyricsmith/sync/<run id>/record.json``, *root* being the folder its rows are
 relative to: ``{"schema": 1, "tracks": [...]}``, one entry per planned track in plan
 order. An entry names its track as its row does (``path``), and holds its ``outcome``

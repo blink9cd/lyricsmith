@@ -159,12 +159,32 @@ class PlantedLockFileTests(_PrivateCase):
                     call()
         self.assertEqual(len(closed), 2, "each refusal must close what it opened")
 
+    def test_a_file_open_to_other_users_is_refused_by_both_calls(self) -> None:
+        # A group/world-readable lock file lets other users take flock via O_RDONLY.
+        self.lock_path.write_bytes(b"")
+        self.lock_path.chmod(0o644)
+        for call in self.calls():
+            self.assert_refused(call, "open to other users")
+
     def test_our_own_existing_lock_file_is_accepted(self) -> None:
         self.lock_path.write_bytes(b"")
+        self.lock_path.chmod(0o600)
         lock = run_lock.acquire(self.lock_path, private=True)
         assert lock is not None
         self.assertTrue(run_lock.is_held(self.lock_path, private=True))
         lock.release()
+
+    def test_make_private_dirs_stops_at_filesystem_root(self) -> None:
+        # Guard against infinite loop when exists() is False at filesystem root.
+        root = Path("/")
+        with (
+            mock.patch.object(Path, "exists", return_value=False),
+            mock.patch.object(
+                run_lock.os, "mkdir", side_effect=OSError(errno.EACCES, "denied")
+            ),
+            self.assertRaises(OSError),
+        ):
+            run_lock._make_private_dirs(root)
 
 
 class ModeAndPrivateTests(unittest.TestCase):

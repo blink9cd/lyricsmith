@@ -24,15 +24,21 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from swgate_coverage import FunctionRegions, RegionKey
-from swgate_model import MARKER_TEXT, Finding
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "atomic_write"))
+
+import atomic_write  # noqa: E402 - import follows the sys.path bootstrap above
+
+from swgate_coverage import FunctionRegions, RegionKey  # noqa: E402 - same
+from swgate_model import MARKER_TEXT, Finding  # noqa: E402 - same
 
 _MARKER_RE = re.compile(r"//\s*" + re.escape(MARKER_TEXT) + r"(?P<rest>.*)$")
 _DECLARES_FUNCTION_RE = re.compile(r"\b(?:func|init)\b")
+_MAX_SOURCE_BYTES = 16 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -72,7 +78,8 @@ def scan_markers(
     markers: list[Marker] = []
     findings: list[Finding] = []
     for path in files:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        raw = atomic_write.read_bytes_nofollow(path, max_bytes=_MAX_SOURCE_BYTES).data
+        lines = raw.decode("utf-8", errors="replace").splitlines()
         for number, line in enumerate(lines, start=1):
             match = _MARKER_RE.search(line)
             if match is None:

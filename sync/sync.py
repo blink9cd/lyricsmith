@@ -61,6 +61,7 @@ import sy_models  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_modes  # noqa: E402 - import follows the sys.path bootstrap above
 import sweep_report  # noqa: E402 - import follows the sys.path bootstrap above
 from at_modes import say  # noqa: E402 - import follows the sys.path bootstrap above
+from sy_words import WORD_CONFIDENCE_FLOOR  # noqa: E402 - follows the bootstrap above
 from sy_types import (  # noqa: E402 - import follows the sys.path bootstrap above
     DEFAULT_EXTENSIONS,
     DEMUXERS,
@@ -93,6 +94,11 @@ Output:
   each album that gained one, embedding into its MP3, FLAC, M4A, OGG, and OPUS files
   only: another format's .lrc stays a sidecar. Without --embed, the summary prints
   that command.
+  With --word-times, <track>.ttml too: the same lines with a start and an end for
+  every word, for a player that reads word timing. A track someone else timed gets
+  one too, its words following its .lrc, which is never changed. Each names the .lrc
+  it was made from, and one whose .lrc has changed since is removed, with the option
+  or without. A .ttml this tool did not write is never touched.
   --mode hear writes no .lrc: it hears each selected track's text and logs the
   verdict, sung, not sung or little heard, in --hearing-log, one file a track and
   whisper model; a text not sung is also kept in --heard-dir and listed on
@@ -100,8 +106,8 @@ Output:
 
 Exit codes:
   0  every track timed, re-timed, skipped, left low-confidence for timing by hand,
-     or left untimed as not sung; under fetch-models, every model present or
-     downloaded
+     left untimed as not sung, or left with no word times; under fetch-models, every
+     model present or downloaded
   1  a track's text, alignment, hearing or write failed, a --by-hand-list row, a
      --heard-dir record or a --hearing-log record could not be written or removed,
      a folder could not be read, or an --embed album run failed, was
@@ -154,6 +160,12 @@ def build_parser(
         help="then run lyricsmith album --offline on each album that gained a .lrc [run]",
     )
     parser.add_argument(
+        "--changed-list",
+        type=Path,
+        help="append each embedded track's path to this file, as album --changed-list "
+        "writes it; needs --embed [run]",
+    )
+    parser.add_argument(
         "--progress-lines",
         action="store_true",
         default=None,
@@ -167,8 +179,8 @@ def build_parser(
         default=None,
         help="also keep the run's own per-track record in the folder's "
         ".lyricsmith/sync/<run id>/record.json and name it first on stdout as "
-        "'record: <folder>/'; for the Dock app's pane. A dry run, and a run with "
-        "no track to time, keep none [run]",
+        "'record: <folder>/'; for the Dock app's pane. A dry run, and a run that "
+        "found no track and no unreadable folder, keep none [run]",
     )
     parser.add_argument(
         "--overwrite",
@@ -177,12 +189,27 @@ def build_parser(
         help="re-time a track whose .lrc this tool wrote [run]",
     )
     parser.add_argument(
+        "--word-times",
+        action="store_true",
+        default=None,
+        help="also write each timed track's word times, a start and an end for every "
+        "word, to a .ttml beside its .lrc, and add one to each track timed before that "
+        "has none, whoever timed it. A track this tool timed gets none under a median "
+        f"line confidence of {WORD_CONFIDENCE_FLOOR:.2f}; one someone else timed gets "
+        "words that follow its .lrc's line times, or none when those do not fit the "
+        "singing [run]",
+    )
+    parser.add_argument(
         "--by-hand-list",
         type=Path,
         help="a list file: each low-confidence or not-sung track, each flagged first "
         "line and each written track too little heard to check is added as its track "
         "ends, and a listed low-confidence or not-sung track is skipped, --overwrite "
-        "or not; remove its row to time it again. A hearing lists each text not "
+        "or not; remove its row to time it again. A low-confidence row does not stop "
+        "--word-times adding words to a track whose .lrc someone else has timed "
+        "since. Under --word-times, a track that "
+        "got no word times, and would get none next time, is added too; its row "
+        "stops only adding them, never a timing. A hearing lists each text not "
         "sung [run, hear]",
     )
     parser.add_argument(
@@ -283,12 +310,20 @@ def resolve_options(namespace: argparse.Namespace) -> Options:
     by_hand = namespace.by_hand_list
     if namespace.mode == MODE_FETCH and by_hand is not None:
         raise SetupError("--by-hand-list is for --mode run or hear only")
+    if namespace.mode == MODE_FETCH and namespace.word_times:
+        raise SetupError("--word-times is for --mode run only")
     heard = namespace.heard_dir
     if namespace.mode == MODE_FETCH and heard is not None:
         raise SetupError("--heard-dir is for --mode run or hear only")
     if heard is not None and by_hand is None:
         # A not-sung row and its record go together: the row is what skips the track.
         raise SetupError("--heard-dir needs --by-hand-list")
+    changed = namespace.changed_list
+    if changed is not None:
+        if namespace.mode == MODE_FETCH:
+            raise SetupError("--changed-list is for --mode run only")
+        if not namespace.embed:
+            raise SetupError("--changed-list needs --embed")
     return Options(
         mode=namespace.mode,
         path=None if namespace.path is None else namespace.path.absolute(),
@@ -303,6 +338,8 @@ def resolve_options(namespace: argparse.Namespace) -> Options:
         whisper_model=namespace.whisper_model,
         progress_lines=bool(namespace.progress_lines),
         record=bool(namespace.record),
+        word_times=bool(namespace.word_times),
+        changed_list=None if changed is None else changed.absolute(),
     )
 
 

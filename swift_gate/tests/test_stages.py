@@ -467,7 +467,7 @@ class SignProductPathSafetyTests(_StageCase):
     def test_escaping_copy_destination_is_refused(self) -> None:
         bin_dir = self.scratch / "debug"
         write(bin_dir / "tool", "bin")
-        with mock.patch.object(Path, "is_relative_to", side_effect=[True, False]):
+        with mock.patch.object(Path, "is_relative_to", side_effect=[True, True, False]):
             result = self._sign(bin_dir, ("tool",))
         self.assertEqual(result.returncode, 1)
         self.assertIn("unsafe copy destination", result.detail)

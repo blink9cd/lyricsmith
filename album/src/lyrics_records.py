@@ -334,7 +334,8 @@ class StripResult:
 class FrameExport:
     """A backed-up frame in the manifest: its fields and where its export sits.
 
-    *file* is the run-folder-relative ``.lrc`` / ``.txt`` export; *exact* is the
+    *file* is the run-folder-relative ``.lrc`` / ``.txt`` export, ``.lrc`` for a USLT
+    whose text is timed (`lyrics_backup`); *exact* is the
     ``.frames.json`` holding the frame verbatim when that export could not round-trip.
     """
 

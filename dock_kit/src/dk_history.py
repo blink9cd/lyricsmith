@@ -350,7 +350,7 @@ def _with_cleared_lines(kept: list[_Line], cleared: list[str]) -> list[bytes]:
     marks = [
         format_cleared(item).encode("ascii")
         for item in dict.fromkeys(cleared)
-        if item in left
+        if item and item in left
     ]
     # A cleared line left last, with no newline after it, is written afresh among marks.
     return body + marks + [tail]

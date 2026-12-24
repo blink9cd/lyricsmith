@@ -14,7 +14,7 @@ import importlib.metadata
 import importlib.util
 import shlex
 import shutil
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -37,6 +37,7 @@ from lyrics_album import deferred_interrupt
 from at_modes import NOT_REGULAR_DETAIL, say
 from lyrics_heard_store import HeardRecord
 from lyricsmith_stems import REQUIRED_STEM_MODULES as REQUIRED_MODULES
+from lyricsmith_word_times import WordFile, word_file
 from sy_track import time_or_skip
 from sy_types import (
     FAILED,
@@ -45,7 +46,6 @@ from sy_types import (
     EXIT_INTERRUPTED,
     EXIT_OK,
     EXIT_SETUP,
-    LRC_SUFFIX,
     Action,
     Label,
     Options,
@@ -160,9 +160,8 @@ def unreadable_folder(error: OSError, root: Path) -> Planned:
     """The row of a folder the walk could not read; it names the root when unnamed."""
     folder = root if error.filename is None else Path(str(error.filename))
     reason = error.strerror or str(error)
-    return Planned(
-        folder, Action.ERROR_TEXT, detail=f"could not read the folder: {reason}"
-    )
+    detail = f"could not read the folder: {reason}"
+    return Planned(folder, Action.ERROR_TEXT, detail=detail, names_track=False)
 
 
 def entry_row(track: Path, named: bool) -> Planned | None:
@@ -176,20 +175,24 @@ def entry_row(track: Path, named: bool) -> Planned | None:
     try:
         entry = at_discover.classify(track, named=named)
     except OSError as error:
-        return Planned(track, Action.ERROR_AUDIO, detail=f"could not read it: {error}")
+        detail = f"could not read it: {error}"
+        return Planned(track, Action.ERROR_AUDIO, detail=detail, names_track=False)
     if entry is at_discover.Entry.LINKED:
-        return Planned(track, Action.SKIP_LINKED)
+        return Planned(track, Action.SKIP_LINKED, names_track=False)
     if entry is at_discover.Entry.NOT_REGULAR:
-        return Planned(track, Action.ERROR_AUDIO, detail=NOT_REGULAR_DETAIL)
+        return Planned(
+            track, Action.ERROR_AUDIO, detail=NOT_REGULAR_DETAIL, names_track=False
+        )
     return None
 
 
 def _plan_one(
     track: Path,
     path: Path,
-    overwrite: bool,
+    options: Options,
     listed: Mapping[str, Action],
     heard: Mapping[str, HeardRecord],
+    unfilled: Collection[str],
 ) -> Planned:
     """*track*'s row when it is no track to time, else its plan from its sidecars.
 
@@ -198,8 +201,10 @@ def _plan_one(
     sung`` row holds for its unchanged text (`sy_plan.listed_by_hand`).
     """
     row = entry_row(track, named=track == path)
-    planned = row or sy_plan.plan_track(track, overwrite=overwrite)
-    return sy_plan.listed_by_hand(planned, listed, heard)
+    planned = row or sy_plan.plan_track(
+        track, overwrite=options.overwrite, word_times=options.word_times
+    )
+    return sy_plan.listed_by_hand(planned, listed, heard, unfilled)
 
 
 def plan_all(
@@ -208,6 +213,7 @@ def plan_all(
     root: Path,
     listed: Mapping[str, Action] = MappingProxyType({}),
     heard: Mapping[str, HeardRecord] = MappingProxyType({}),
+    unfilled: Collection[str] = (),
 ) -> tuple[list[Planned], list[Path]]:
     """Each unreadable folder's row and each track's plan, claims settled; every track.
 
@@ -218,7 +224,7 @@ def plan_all(
     errors: list[OSError] = []
     audio = at_discover.find_audio(path, options.extensions, errors)
     plans = [
-        _plan_one(track, path, options.overwrite, listed, heard) for track in audio
+        _plan_one(track, path, options, listed, heard, unfilled) for track in audio
     ]
     folders = [unreadable_folder(error, root) for error in errors]
     tracks = [plan.audio for plan in plans if plan.action not in sy_plan.UNCLAIMED]
@@ -243,20 +249,28 @@ def run_mode(
         *setup_problems(path, options, seams, prog, whisper_cli),
         *unread,
         *unread_store,
+        *sy_embed.check_changed_list(options.changed_list),
     ]
     album = sweep_report.album_prog(tuple(prog), seams.album_entry.name)
     if problems and not options.dry_run:
         raise SetupError("; ".join(problems))
     keeper, store, said = sy_heard_dir.open_store(
-        options.heard_dir, store, path, dry_run=options.dry_run
+        options.heard_dir,
+        store,
+        path,
+        sy_by_hand.not_sung_paths(listed),
+        dry_run=options.dry_run,
     )
     for line in said:
         say(line)
     root = at_discover.walk_root(path)
     skipped = sy_by_hand.skipped_paths(listed)
+    unfilled = sy_by_hand.unfilled_paths(listed)
     heard = sy_heard_dir.by_path(store)
     plans, discovered = (
-        plan_all(path, options, root, skipped, heard) if path.exists() else ([], [])
+        plan_all(path, options, root, skipped, heard, unfilled)
+        if path.exists()
+        else ([], [])
     )
     if options.dry_run or whisper_cli is None:
         # Without whisper-cli the setup check failed, and only a dry run gets past it.
@@ -266,16 +280,15 @@ def run_mode(
     log = sy_record.open_log(root, plans) if options.record and plans else None
     kept = sy_heard_dir.Kept(recorder, keeper, log)
     whisper = Whisper(whisper_cli, options.whisper_model_dir)
-    results, interrupted, in_hand = _time_each(
-        plans, options, label, seams, root, kept, whisper
-    )
+    results, interrupted = _time_each(plans, options, label, seams, root, kept, whisper)
     if interrupted:
-        ended = _interrupted(plans, results, in_hand, discovered, root, album, log)
-        _say_listed(kept)
-        return ended
+        with sy_in_hand.absorbed_interrupt():
+            _interrupted(plans, results, discovered, root, album)
+            _say_listed(kept)
+        return EXIT_INTERRUPTED
     written = sy_summary.written_tracks(results)
     units = sy_embed.embed_units(written, discovered, root)
-    code = _finish(results, units, options.embed, seams, album)
+    code = _finish(results, units, options, seams, album)
     _say_listed(kept)
     return EXIT_FAILED if kept.recorder.failed or keeper.failed else code
 
@@ -296,9 +309,16 @@ def _read_listed(
 
 
 def _say_listed(kept: sy_heard_dir.Kept) -> None:
-    """Print the footer's lines naming the list and the store, when this run added to them."""
+    """Print the footer's lines naming the list and the store, when this run added to them.
+
+    First, a list that could not be saved, when a Ctrl-C kept its track's row from saying so.
+    """
     recorder = kept.recorder
-    for line in sy_summary.by_hand_lines(recorder.added, recorder.target):
+    if recorder.unsaid is not None:
+        say(recorder.unsaid)
+    for line in sy_summary.by_hand_lines(
+        recorder.added, recorder.target, recorder.added_no_words
+    ):
         say(line)
     for line in sy_heard_dir.kept_lines(kept.keeper):
         say(line)
@@ -312,7 +332,7 @@ def _time_each(
     root: Path,
     kept: sy_heard_dir.Kept,
     whisper: Whisper,
-) -> tuple[list[TrackResult], bool, sy_in_hand.InHand | None]:
+) -> tuple[list[TrackResult], bool]:
     """Each plan's result, its rows printed as it ends; whether a Ctrl-C stopped it.
 
     *options* gives the model folder, and whether each finished track's rows are
@@ -321,22 +341,31 @@ def _time_each(
     The child shares the terminal, so a Ctrl-C reaches it too, and the interrupted
     track's temporary folder is removed on the way out; its .lrc is written atomically
     or not at all. A result is kept before its rows print, so a Ctrl-C while they print
-    cannot cost a written track its album command. The last track taken in hand comes
-    back too, with its .lrc entry as it was just before the track was timed. The child
+    cannot cost a written track its album command. The track a Ctrl-C stopped in hand
+    is kept as any other when its file was already in place. The child
     hears each track's vocals with *whisper* before it aligns. Each
     result is then put in the --heard-dir store and the --by-hand-list (*kept*) before
     its rows print, any note either adds printed beneath them; keeping it and recording
     it are done with Ctrl-C held, so an interrupt between them cannot cost the track
-    its row or its record.
+    its row or its record. A stale .ttml removed for a track is named even when the
+    run stops before that track's rows print (`sy_summary.stopped_lines`).
     """
     results: list[TrackResult] = []
     in_hand: sy_in_hand.InHand | None = None
+    notes: list[str] = []  # the track in hand's, until its rows have printed
     try:
         for index, planned in enumerate(plans):
-            before = sy_in_hand.lrc_identity(planned.audio.with_suffix(LRC_SUFFIX))
-            in_hand = sy_in_hand.InHand(index, planned, before)
+            before = sy_in_hand.lrc_identity(sy_in_hand.written_file(planned))
+            in_hand = sy_in_hand.InHand(index, planned, before, notes)
             result = time_or_skip(
-                planned, options.model_dir, label, seams.run, whisper=whisper
+                planned,
+                options.model_dir,
+                label,
+                seams.run,
+                whisper=whisper,
+                word_times=options.word_times,
+                notes=notes,
+                intended=in_hand.intended,
             )
             # Held, so a Ctrl-C can never fall between keeping the result and
             # recording its row: it is raised once both are done.
@@ -345,61 +374,84 @@ def _time_each(
                 result = results[-1] = kept.record(planned, result)
             for line in sy_summary.result_lines(result, root):
                 say(line)
+                kept.recorder.said(line)
+            notes.clear()
             if options.progress_lines:
                 say(sy_summary.progress_line(index, len(plans)))
     except KeyboardInterrupt:
         # Not swallowed: the caller prints the footer with the album commands for
         # what was written, embeds nothing, and exits 130.
-        return results, True, in_hand
-    return results, False, None
+        with sy_in_hand.absorbed_interrupt():
+            for landed in sy_in_hand.written_in_hand(in_hand, len(results)):
+                # Kept first: the list's save raises a Ctrl-C it held, once saved.
+                results.append(landed)
+                results[-1] = kept.record(plans[len(results) - 1], landed)
+                notes[:] = results[-1].detail
+        with sy_in_hand.absorbed_interrupt():
+            _say_stopped(in_hand, root, kept.recorder)
+        return results, True
+    except Exception:
+        _say_stopped(
+            in_hand, root, kept.recorder
+        )  # what was removed is named before the traceback
+        raise
+    return results, False
+
+
+def _say_stopped(
+    in_hand: sy_in_hand.InHand | None, root: Path, recorder: sy_by_hand.Recorder
+) -> None:
+    """Say the notes of the track in hand whose rows never printed, once."""
+    if in_hand is None:
+        return
+    stopped = in_hand.planned.audio
+    for line in sy_summary.stopped_lines(stopped, in_hand.notes, root):
+        say(line)
+        recorder.said(line)
+    in_hand.notes.clear()
 
 
 def _interrupted(
     plans: Sequence[Planned],
     results: Sequence[TrackResult],
-    in_hand: sy_in_hand.InHand | None,
     discovered: Sequence[Path],
     root: Path,
     album: Sequence[str],
-    log: sy_record.Log | None,
-) -> int:
-    """After a Ctrl-C while timing: the footer with the album commands, no embed; 130.
+) -> None:
+    """After a Ctrl-C while timing: the footer with the album commands, and no embed.
 
-    *album* names the album tool in each command. The track in hand counts as timed
-    when its new .lrc was already in place, in the footer and in the run's *log*.
+    *album* names the album tool in each command. *results* counts the track in hand
+    when its new file was already in place (`_time_each`).
     """
-    written = sy_in_hand.written_in_hand(in_hand, len(results))
-    if log is not None:
-        for result in written:  # the track in hand is the log's next entry
-            log.add(result)
-    ended = [*results, *written]
-    units = sy_embed.embed_units(sy_summary.written_tracks(ended), discovered, root)
+    units = sy_embed.embed_units(sy_summary.written_tracks(results), discovered, root)
     footer = sy_summary.footer_lines(
-        ended,
+        results,
         album=album,
         units=units.units,
         loose=units.loose,
         sidecars=units.sidecars,
     )
-    left = len(plans) - len(ended)
+    left = len(plans) - len(results)
     for line in [sy_summary.interrupted_line(left), *footer]:
         say(line)
-    return EXIT_INTERRUPTED
 
 
 def _finish(
     results: Sequence[TrackResult],
     units: sy_embed.EmbedUnits,
-    embed: bool,
+    options: Options,
     seams: Seams,
     album: Sequence[str],
 ) -> int:
-    """Embed *units* when asked, else name their commands; print the footer; the exit.
-
-    *album* names the album tool in each command.
-    """
-    if embed:
-        embeds = sy_embed.embed_folders(units, seams.album_entry, seams.embed)
+    """Embed *units* when asked, else name their commands; print the footer; the exit."""
+    union_ok = True
+    if options.embed:
+        embeds, union_ok = sy_embed.embed_with_changed_list(
+            units,
+            seams.album_entry,
+            seams.embed,
+            changed_list=options.changed_list,
+        )
         footer = sy_summary.footer_lines(results, album=album, sidecars=units.sidecars)
     else:
         embeds = []
@@ -412,7 +464,18 @@ def _finish(
         )
     for line in sy_summary.embed_lines(embeds, album) + footer:
         say(line)
-    return sy_summary.exit_code(results, embeds)
+    return EXIT_FAILED if not union_ok else sy_summary.exit_code(results, embeds)
+
+
+def _stale_lines(planned: Planned) -> list[str]:
+    """What a run would first do to *planned*'s .ttml: remove it, or warn; else nothing."""
+    if not planned.names_track:
+        return []
+    try:
+        stale = word_file(planned.audio) is WordFile.STALE
+    except OSError as error:
+        return [sy_summary.unchecked_line(planned, error)]
+    return [sy_summary.stale_line(planned)] if stale else []
 
 
 def _dry_run(plans: Sequence[Planned], problems: Sequence[str], root: Path) -> int:
@@ -420,7 +483,7 @@ def _dry_run(plans: Sequence[Planned], problems: Sequence[str], root: Path) -> i
     for problem in problems or ["ok"]:
         say(f"setup: {problem}")
     for planned in plans:
-        for line in sy_summary.plan_lines(planned, root):
+        for line in [*sy_summary.plan_lines(planned, root), *_stale_lines(planned)]:
             say(line)
     if problems:
         return EXIT_SETUP

@@ -244,14 +244,18 @@ enum RecordFile {
   /// inside the folder *item* once every link in both is resolved; nil otherwise. The
   /// history's own check on a record's path is only lexical, so a link inside the item
   /// could otherwise steer the read anywhere. The resolved path is opened without following
-  /// a final link, so one swapped in after the check is refused too.
+  /// any link (``containedFlags``), so one swapped in after the check is refused too.
   static func read(path: String, inside item: String, maxBytes: Int) -> Data? {
     guard let resolved = ItemURLs.canonicalPath(URL(filePath: path)),
       let folder = ItemURLs.canonicalPath(URL(filePath: item)),
       RecordPath.isInside(resolved, folder: folder)
     else { return nil }
-    return open(resolved, flags: O_NOFOLLOW, maxBytes: maxBytes)
+    return open(resolved, flags: containedFlags, maxBytes: maxBytes)
   }
+
+  /// How a path already resolved is opened: refusing a link at any part of it, a folder's
+  /// included, where `O_NOFOLLOW` looks at the last part alone.
+  static let containedFlags = O_NOFOLLOW_ANY
 
   /// The record of the run *detail* shows, read as ``read(path:inside:maxBytes:)`` does
   /// under the folder its row names (``RunDetail/recordFolder``): its record base when it

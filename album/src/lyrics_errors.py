@@ -2,7 +2,7 @@
 
 Re-exports shared album_kit errors with `LyricsError` aliased to `ak_errors.AlbumKitError`,
 while defining lyricsmith-specific errors (`TagVersionError`, `SidecarDecodeError`,
-`FrameTooLargeError`). Pure: no I/O, no printing.
+`FrameTooLargeError`, `ExpandedTooLargeError`). Pure: no I/O, no printing.
 """
 
 from __future__ import annotations
@@ -31,3 +31,7 @@ class SidecarDecodeError(LyricsError):
 
 class FrameTooLargeError(LyricsError):
     """A track's lyrics frame is over the lyrics cap; it is reported, never used."""
+
+
+class ExpandedTooLargeError(LyricsError):
+    """An LRC text's stamps repeat its lines past the limit it was read under."""

@@ -25,6 +25,7 @@ Pure: no filesystem, no subprocess, no stream, and no ``sys.path`` bootstrap.
 
 from __future__ import annotations
 
+import math
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -132,6 +133,16 @@ class GateOptions:
     scratch_base_given: bool = False
     # Where a message shows a path from ``~``; None reads the running user's at run time.
     home: Path | None = None
+
+    def __post_init__(self) -> None:
+        """Reject non-finite or out-of-range coverage thresholds."""
+        if not math.isfinite(self.min_percent) or not (
+            0.0 <= self.min_percent <= 100.0
+        ):
+            raise ConfigError(
+                "--min-percent must be a finite number between 0 and 100, "
+                f"got {self.min_percent}"
+            )
 
 
 @dataclass(frozen=True)

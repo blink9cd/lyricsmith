@@ -25,6 +25,9 @@ public struct TrackRow: Identifiable, Sendable {
   public let details: [String]
   /// The gray lines under the row, from ``TrackReasons``; empty unless the tone is `look`.
   public let reasons: [String]
+  /// What the run changed in the track, a line each, from ``TrackReasons``; empty unless
+  /// the tone is `done`.
+  public private(set) var changes: [String] = []
 }
 
 /// How far a run has come: the rows no longer pending, out of all of them.
@@ -35,6 +38,25 @@ public struct TrackProgress: Equatable, Sendable {
   /// The progress *rows* show: every row but a pending one counts as done.
   public static func of(_ rows: [TrackRow]) -> TrackProgress {
     TrackProgress(done: rows.filter { $0.outcome != TrackRecord.pending }.count, total: rows.count)
+  }
+}
+
+/// What the running run's bar in the pane shows.
+public enum PaneProgress: Equatable, Sendable {
+  /// The share done, 0 through 1.
+  case share(Double)
+  /// Under way, with nothing to count: a stage that names no track.
+  case working
+
+  /// The bar over *rows*, nil with none: the count in the running job's progress *values*,
+  /// else the rows still pending. A record whose rows all read as reached while its run goes
+  /// on cannot say how far it is, so that reads ``working``, never as done.
+  public static func of(_ rows: [TrackRow], values: [String: String]?) -> PaneProgress? {
+    guard !rows.isEmpty else { return nil }
+    if let counted = Strip.Progress.read(values) { return .share(counted.fraction) }
+    let tracks = TrackProgress.of(rows)
+    guard tracks.done < tracks.total else { return .working }
+    return .share(Double(tracks.done) / Double(tracks.total))
   }
 }
 
@@ -77,12 +99,35 @@ public enum TrackRecord {
   public static func rows(
     _ data: Data, spec: TracksSpec, running: Bool = false
   ) -> Result<[TrackRow], RecordUnavailable> {
+    document(data).flatMap { rows($0, spec: spec, running: running) }
+  }
+
+  /// The record in *data*, a JSON object, read once for its rows, its notes, its media
+  /// and its callouts; or why it is unavailable.
+  public static func document(_ data: Data) -> Result<JSONValue, RecordUnavailable> {
     guard data.count <= maxBytes else { return .failure(.tooLarge) }
     guard let record = try? JSONDecoder().decode(JSONValue.self, from: data),
       case .object = record
     else {
       return .failure(.unreadable)
     }
+    return .success(record)
+  }
+
+  /// The lines *record* holds about its run as a whole, in order, capped as a row's changes
+  /// are, so a long list never pushes the tracks out of view; none without a `run_notes`
+  /// path, or from a record of another format, whose rows are refused too.
+  public static func runNotes(_ record: JSONValue, spec: TracksSpec) -> [String] {
+    guard let path = spec.runNotesField,
+      record.value(at: spec.schemaField) == .number(Double(spec.schemaValue))
+    else { return [] }
+    return TrackReasons.capped(TrackReasons.recorded(record.value(at: path)))
+  }
+
+  /// As ``rows(_:spec:running:)`` above, for a *record* already read by ``document(_:)``.
+  public static func rows(
+    _ record: JSONValue, spec: TracksSpec, running: Bool = false
+  ) -> Result<[TrackRow], RecordUnavailable> {
     let schema = record.value(at: spec.schemaField)
     guard schema == .number(Double(spec.schemaValue)) else {
       return .failure(.format(schema?.shown ?? noFormat))
@@ -112,14 +157,18 @@ public enum TrackRecord {
         details: blank, reasons: [])
     }
     let details = spec.detailFields.map { cell(track.value(at: $0.path)) }
+    let changes = { (tone: TrackRow.Tone) in
+      tone == .done ? TrackReasons.changes(track: track, path: spec.changesField) : []
+    }
     // An override speaks for the track whatever its outcome field holds: a stopped track's
     // record still says `error`, and an override reads old records and new alike.
     if let override = spec.overrides.first(where: {
       track.value(at: $0.path) == .string($0.equals)
     }) {
+      let tone = tone(override.tone)
       return TrackRow(
-        id: id, name: name, outcome: override.outcome, tone: tone(override.tone),
-        details: details, reasons: [])
+        id: id, name: name, outcome: override.outcome, tone: tone, details: details,
+        reasons: [], changes: changes(tone))
     }
     guard case .string(let outcome)? = track.value(at: spec.outcomeField) else {
       return TrackRow(
@@ -131,7 +180,8 @@ public enum TrackRecord {
     let reasons =
       tone == .look ? TrackReasons.lines(track: track, outcome: outcome, spec: spec) : []
     return TrackRow(
-      id: id, name: name, outcome: outcome, tone: tone, details: details, reasons: reasons)
+      id: id, name: name, outcome: outcome, tone: tone, details: details, reasons: reasons,
+      changes: changes(tone))
   }
 
   /// A detail cell: a string, number, or flag as text, `null` as blank, and anything else,

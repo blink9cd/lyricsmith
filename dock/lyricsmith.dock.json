@@ -1,11 +1,17 @@
 {
   "name": "lyricsmith",
   "action_title": "Lyricsmith: Find lyrics",
-  "accepts": {"folders": true, "extensions": [".mp3", ".flac", ".m4a", ".ogg", ".opus"]},
+  "accepts": {
+    "folders": true,
+    "extensions": [".mp3", ".flac", ".m4a", ".ogg", ".opus"],
+    "expand": "albums",
+    "album_extensions": [".mp3", ".flac", ".m4a", ".ogg", ".opus"],
+    "library_setting": "library_path"
+  },
   "actions": {
     "run": {
       "label": "Find lyrics",
-      "command": ["{python}", "./dock.py", "--dispatch", "run", "--item", "{item}"],
+      "command": ["{python}", "./dock.py", "--dispatch", "run", "--item", "{item}", "{settings}"],
       "timeout_seconds": 3600,
       "summary": {
         "pattern": "^synced (?P<synced>\\d+) · unsynced (?P<unsynced>\\d+) · unchanged (?P<unchanged>\\d+) · not found (?P<not_found>\\d+) .*· errors (?P<errors>\\d+) · flagged (?P<flagged>\\d+)",
@@ -18,7 +24,7 @@
     "undo": {
       "label": "Undo",
       "symbol": "arrow.uturn.backward",
-      "command": ["{python}", "./dock.py", "--dispatch", "undo", "--item", "{item}"],
+      "command": ["{python}", "./dock.py", "--dispatch", "undo", "--item", "{item}", "{settings}"],
       "timeout_seconds": 600,
       "summary": {
         "pattern": "^undone (?P<undone>\\d+) · already undone (?P<already>\\d+) · errors (?P<errors>\\d+)",
@@ -26,12 +32,12 @@
         "template": "{undone} {undone:track|tracks} restored, {errors} {errors:error|errors}"
       },
       "stop": {"signal": "SIGINT", "grace_seconds": 360},
-      "confirm": "Undo the newest Find lyrics run on {item_name}? Each track's lyrics, and any sidecar files the run wrote or removed, go back to how they were before it."
+      "confirm": "Undo the newest Find lyrics run on {item_name}? Each track's lyrics, and any sidecar files the run wrote or removed, go back to how they were before it. Word times that no longer match the lyrics are removed."
     },
     "sync": {
       "label": "Sync timing",
       "symbol": "metronome",
-      "command": ["{python:sync}", "../lyricsmith.py", "sync", "--path", "{item}", "--mode", "run", "--embed", "--progress-lines", "--record"],
+      "command": ["{python:sync}", "./dock.py", "--dispatch", "sync", "--item", "{item}", "{settings}"],
       "timeout_seconds": 7200,
       "progress": {"pattern": "^track (?P<done>\\d+) of (?P<total>\\d+)$", "template": "track {done} of {total}"},
       "summary": {
@@ -49,11 +55,48 @@
         "details": [],
         "look_if_nonempty": [],
         "outcomes": {
-          "timed": "done", "re-timed": "done",
+          "timed": "done", "re-timed": "done", "word times added": "done",
           "skip: already timed": "quiet", "skip: no untimed text": "quiet",
           "skip: untimed .lrc (run album first)": "quiet", "skip: linked": "quiet",
           "skip: listed for timing by hand": "quiet", "skip: listed as not sung": "quiet",
+          "skip: listed as no word times": "quiet", "no word times": "quiet",
           "skip: track too long": "quiet", "skip: text longer than the track": "quiet",
+          "skip: .lrc changed during the run": "quiet",
+          "not sung: left untimed": "quiet",
+          "low confidence: time by hand": "look",
+          "ERROR text": "look", "ERROR audio": "look", "ERROR align": "look", "ERROR write": "look"
+        },
+        "reasons": [{"path": "reason", "text": "{line}"}]
+      }
+    },
+    "words": {
+      "label": "Word times",
+      "symbol": "textformat.size",
+      "command": ["{python:sync}", "./dock.py", "--dispatch", "words", "--item", "{item}", "{settings}"],
+      "timeout_seconds": 7200,
+      "progress": {"pattern": "^track (?P<done>\\d+) of (?P<total>\\d+)$", "template": "track {done} of {total}"},
+      "summary": {
+        "pattern": "^(?:nothing to time|(?:(?:timed (?P<timed>\\d+)|word times added (?P<added>\\d+)|(?!timed \\d|word times added \\d)[A-Za-z:().-]+(?: [A-Za-z:().-]+)* \\d+)(?:, (?=\\S)|$))+)$",
+        "sums": {},
+        "defaults": {"timed": "0", "added": "0"},
+        "template": "{timed} {timed:track|tracks} timed, word times added to {added} timed before"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 360},
+      "offered_on": ["run", "sync", "words"],
+      "record": {"pattern": "^record: (?P<dir>\\.lyricsmith/sync/[^/\\s]+)/", "file": "record.json"},
+      "tracks": {
+        "schema": {"field": "schema", "equals": 1},
+        "list": "tracks", "name": "path", "outcome": "outcome", "unreached": "outcome",
+        "details": [],
+        "look_if_nonempty": [],
+        "outcomes": {
+          "timed": "done", "re-timed": "done", "word times added": "done",
+          "skip: already timed": "quiet", "skip: no untimed text": "quiet",
+          "skip: untimed .lrc (run album first)": "quiet", "skip: linked": "quiet",
+          "skip: listed for timing by hand": "quiet", "skip: listed as not sung": "quiet",
+          "skip: listed as no word times": "quiet", "no word times": "quiet",
+          "skip: track too long": "quiet", "skip: text longer than the track": "quiet",
+          "skip: .lrc changed during the run": "quiet",
           "not sung: left untimed": "quiet",
           "low confidence: time by hand": "look",
           "ERROR text": "look", "ERROR audio": "look", "ERROR align": "look", "ERROR write": "look"
@@ -74,8 +117,98 @@
       },
       "stop": {"signal": "SIGINT", "grace_seconds": 360},
       "confirm": "Accept and remove .lyricsmith/ backups for {item_name}'s album? Undo will no longer be available for any run in that album."
+    },
+    "doctor": {
+      "label": "Doctor",
+      "symbol": "stethoscope",
+      "scope": "global",
+      "command": ["{python}", "./dock.py", "--dispatch", "doctor", "{settings}"],
+      "timeout_seconds": 120,
+      "summary": {
+        "pattern": "^doctor: (?P<ok>\\d+) ok · (?P<warn>\\d+) warn · (?P<fail>\\d+) fail$",
+        "sums": {"look": ["warn", "fail"]},
+        "template": "{ok} ok, {warn} {warn:warning|warnings}, {fail} {fail:failure|failures}"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 30}
+    },
+    "setup-models": {
+      "label": "Setup models",
+      "symbol": "arrow.down.circle",
+      "scope": "global",
+      "command": ["{python}", "./dock.py", "--dispatch", "setup-models"],
+      "timeout_seconds": 3600,
+      "summary": {
+        "pattern": "^models: (?P<ready>\\d+) ready · (?P<failed>\\d+) failed$",
+        "sums": {"look": ["failed"]},
+        "template": "{ready} {ready:model|models} ready, {failed} failed"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 60}
+    },
+    "sweep": {
+      "label": "Sweep library",
+      "symbol": "books.vertical",
+      "scope": "global",
+      "command": ["{python}", "./dock.py", "--dispatch", "sweep", "{settings}"],
+      "timeout_seconds": 14400,
+      "summary": {
+        "pattern": "^.+; albums left: (?P<left>\\d+)$",
+        "sums": {"look": ["left"]},
+        "template": "{left} {left:album|albums} left"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 360},
+      "confirm": "Sweep the music library for albums missing synced lyrics? This may take a while."
+    },
+    "triage": {
+      "label": "Triage low-confidence",
+      "symbol": "exclamationmark.magnifyingglass",
+      "scope": "global",
+      "command": ["{python}", "./dock.py", "--dispatch", "triage", "{settings}"],
+      "timeout_seconds": 600,
+      "summary": {
+        "pattern": "^triage: (?P<albums>\\d+) albums · (?P<low_confidence>\\d+) low confidence · (?P<flagged>\\d+) flagged · (?P<errors>\\d+) errors$",
+        "sums": {"look": ["low_confidence", "flagged", "errors"]},
+        "template": "{low_confidence} low confidence, {flagged} flagged, {errors} {errors:error|errors} across {albums} {albums:album|albums}"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 60}
     }
   },
+  "settings": [
+    {
+      "key": "library_path",
+      "label": "Music library folder",
+      "group": "Library",
+      "kind": "folder",
+      "args": {"option": "--library"},
+      "default_hint": "~/Music/Albums"
+    },
+    {
+      "key": "auto_tag_refresh",
+      "label": "Auto-refresh Music.app tags after writing lyrics",
+      "group": "Music.app",
+      "kind": "switch",
+      "args": {"flag": "--auto-tag-refresh"}
+    }
+  ],
+  "secrets": [
+    {
+      "id": "genius_access_token",
+      "label": "Genius API access token",
+      "help": "Client access token from genius.com/api-clients, saved under [genius] in ~/.config/lyricsmith/config.toml.",
+      "target": "~/.config/lyricsmith/config.toml",
+      "format": "toml_key",
+      "section": "genius",
+      "key": "access_token"
+    },
+    {
+      "id": "musicbrainz_contact",
+      "label": "MusicBrainz contact",
+      "help": "Contact email or URL for MusicBrainz User-Agent, saved under [musicbrainz] in ~/.config/lyricsmith/config.toml.",
+      "target": "~/.config/lyricsmith/config.toml",
+      "format": "toml_key",
+      "section": "musicbrainz",
+      "key": "contact"
+    }
+  ],
   "app": {
     "display_name": "Lyricsmith",
     "icon": "./icon/app-icon.svg",

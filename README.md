@@ -158,16 +158,20 @@ notification per folder says how many tracks got lyrics and how many need a look
 one with `python lyricsmith.py album --album <the folder> --mode undo`. A drop never
 runs `sync`.
 
-The app's window shows the queue, the running folder's `track <n> of <total>`, and the
-history. A folder's newest finished run offers **Undo**, which undoes that run after
-asking, **Accept** (when applicable), which accepts the run's lyrics, and **Sync timing**,
-offered when the run wrote untimed lyrics, which runs
-`sync --mode run --embed --progress-lines --record` on the folder. Sync timing runs in the
-interpreter that holds sync's PyTorch stack, named when the app is installed.
+The app's window shows the queue, the running folder's `track <n> of <total>`, and the history.
+A folder's newest finished run offers **Undo**, which undoes that run after asking, **Accept**
+(when applicable), which accepts the run's lyrics, and **Sync timing**, offered when the run
+wrote untimed lyrics, which runs `sync --mode run --extensions mp3,flac,m4a,ogg,opus --embed --progress-lines --record` on the
+folder. **Word times**, offered on a finished Find lyrics or Sync timing run, runs the same
+command with `--word-times`, so an album timed before gets its word times too, whoever timed it,
+unless sync finds a reason not to, such as line times that do not fit the singing. Most stopped
+Word times runs can be started again from their own row: tracks that have word times are
+skipped, and the others that sync can time are tried again. Both run in the interpreter that
+holds sync's PyTorch stack, named when the app is installed.
 
 Install the Dock app from the repository root (`--python "sync=..."` is optional; omit it
 to use the app for `album` runs without installing sync's PyTorch stack, or pass it if you
-want **Sync timing** enabled):
+want **Sync timing** and **Word times** enabled):
 
 ```bash
 python dock/dock.py --mode install-app

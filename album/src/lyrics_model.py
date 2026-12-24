@@ -1,10 +1,11 @@
-"""The shared types of the album tool, and the pure LRC and frame conversions.
+"""The shared types of the album tool, and the pure frame conversions.
 
 Every other module here builds against what this one fixes: the errors one module
 raises and another acts on (held in `lyrics_errors`, re-exported here), the lyrics
-values, one ID3 lyrics frame held verbatim, a track's tags, and the fetch chain's
-sources (held in `lyrics_source`, re-exported here), provider seam, result and
-sidecar state. Its two siblings complete the interface:
+values and the LRC conversions (held in `lyrics_lrc`, re-exported here), one ID3 lyrics
+frame held verbatim, a track's tags, and the fetch chain's sources (held in
+`lyrics_source`, re-exported here), provider seam, result and sidecar state. Its two
+siblings complete the interface:
 `lyrics_records` (the Genius key, the check's verdict, the per-track outcome, the run
 manifest) and `lyrics_stages` (a `typing.Protocol` per stage function, so the type
 checker holds every implementation to one signature).
@@ -14,7 +15,6 @@ Pure: no I/O, no printing, no third-party import. The runtime floor is Python 3.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, TypeAlias
 
 from lyrics_errors import LyricsError as LyricsError
 from lyrics_errors import ConfigError as ConfigError
+from lyrics_errors import ExpandedTooLargeError as ExpandedTooLargeError
 from lyrics_errors import FrameTooLargeError as FrameTooLargeError
 from lyrics_errors import ManifestSchemaError as ManifestSchemaError
 from lyrics_errors import NoRunError as NoRunError
@@ -30,6 +31,16 @@ from lyrics_errors import SidecarDecodeError as SidecarDecodeError
 from lyrics_errors import TagVersionError as TagVersionError
 from lyrics_errors import TrackNotInRunError as TrackNotInRunError
 from lyrics_errors import UnreadableRunError as UnreadableRunError
+from lyrics_lrc import MAX_STAMP_MINUTE_DIGITS as MAX_STAMP_MINUTE_DIGITS
+from lyrics_lrc import WORD_STAMP as WORD_STAMP
+from lyrics_lrc import Lyrics as Lyrics
+from lyrics_lrc import LyricsKind as LyricsKind
+from lyrics_lrc import PlainLyrics as PlainLyrics
+from lyrics_lrc import SyncedLine as SyncedLine
+from lyrics_lrc import SyncedLyrics as SyncedLyrics
+from lyrics_lrc import format_lrc as format_lrc
+from lyrics_lrc import parse_lrc as parse_lrc
+from lyrics_lrc import remove_word_stamps as remove_word_stamps
 from lyrics_source import SOURCE_LABELS as SOURCE_LABELS
 from lyrics_source import Source as Source
 
@@ -37,181 +48,6 @@ from lyrics_cap import refuse_oversized_frames
 
 if TYPE_CHECKING:  # a cycle at run time: lyrics_refusal builds on this module
     from lyrics_refusal import RefusalFacts
-
-_MS_PER_SECOND = 1000
-_MS_PER_MINUTE = 60 * _MS_PER_SECOND
-#: The most digits a stamp's minutes may have. Nine is far past the latest time a SYLT
-#: frame holds (2**32 - 1 ms is 71582 minutes), so every real stamp reads back; a longer
-#: run is no stamp, since thousands of digits pass CPython's int() digit limit and raise.
-#: A provider can still give a start past it (YouTube Music's start text allows 15
-#: digits of milliseconds); such a line reads back as untimed and is recorded so.
-MAX_STAMP_MINUTE_DIGITS = 9
-#: One LRC time stamp, optionally preceded by whitespace: minutes, seconds 0-59, and a
-#: 1-3 digit fraction after "." or ":".
-_STAMP = re.compile(
-    rf"\s*\[(\d{{1,{MAX_STAMP_MINUTE_DIGITS}}}):([0-5]?\d)(?:[.:](\d{{1,3}}))?\]"
-)
-#: One enhanced-LRC inline word stamp, such as ``<00:01.50>``: `_STAMP`'s bounds in
-#: angle brackets. The LRC reader removes each from a timed line's text, and the check
-#: (`lyrics_check`) builds its stamp-and-tag pattern from this one, so the two never
-#: disagree about what a word stamp is.
-WORD_STAMP = re.compile(
-    rf"<\d{{1,{MAX_STAMP_MINUTE_DIGITS}}}:[0-5]?\d(?:[.:]\d{{1,3}})?>"
-)
-#: A word stamp at a line's start, among its line stamps: skipped, as whitespace is.
-_LEADING_WORD_STAMP = re.compile(r"\s*" + WORD_STAMP.pattern)
-#: A run of whitespace, collapsed to one space where a word stamp was removed.
-_WHITESPACE_RUN = re.compile(r"\s+")
-#: Milliseconds per unit of a fraction, by its digit count: tenths, hundredths, ms.
-_FRACTION_SCALE = {0: 0, 1: 100, 2: 10, 3: 1}
-
-
-# --- Lyrics values ---------------------------------------------------------------
-
-
-class LyricsKind(StrEnum):
-    """Whether lyrics carry time stamps."""
-
-    SYNCED = "synced"
-    UNSYNCED = "unsynced"
-
-
-@dataclass(frozen=True)
-class SyncedLine:
-    """One timed line: its start in milliseconds and its text."""
-
-    ms: int
-    text: str
-
-    def __post_init__(self) -> None:
-        """Refuse a negative time, which no frame or LRC stamp can hold."""
-        if self.ms < 0:
-            raise ValueError(f"negative time stamp: {self.ms} ms")
-
-
-@dataclass(frozen=True)
-class SyncedLyrics:
-    """Lyrics with at least one timed line."""
-
-    lines: tuple[SyncedLine, ...]
-
-    def __post_init__(self) -> None:
-        """Refuse an empty line list: synced lyrics with no line are no lyrics."""
-        if not self.lines:
-            raise ValueError("synced lyrics need at least one line")
-
-    @property
-    def kind(self) -> LyricsKind:
-        """Always `LyricsKind.SYNCED`."""
-        return LyricsKind.SYNCED
-
-    def plain_text(self) -> str:
-        """The lines' text with the time stamps stripped, one line each."""
-        return "\n".join(line.text for line in self.lines)
-
-
-@dataclass(frozen=True)
-class PlainLyrics:
-    """Lyrics with no time stamps, kept verbatim."""
-
-    text: str
-
-    @property
-    def kind(self) -> LyricsKind:
-        """Always `LyricsKind.UNSYNCED`."""
-        return LyricsKind.UNSYNCED
-
-    def plain_text(self) -> str:
-        """The text itself."""
-        return self.text
-
-
-Lyrics: TypeAlias = SyncedLyrics | PlainLyrics
-
-
-def _stamp_ms(match: re.Match[str]) -> int:
-    """The milliseconds one `_STAMP` match denotes."""
-    minutes, seconds, fraction = match.group(1), match.group(2), match.group(3) or ""
-    scaled = int(fraction or "0") * _FRACTION_SCALE[len(fraction)]
-    return int(minutes) * _MS_PER_MINUTE + int(seconds) * _MS_PER_SECOND + scaled
-
-
-def remove_word_stamps(text: str) -> str:
-    """*text* without its `WORD_STAMP` runs; a text holding none comes back as it is.
-
-    Each stamp becomes a space, so one glued between two words never joins them, then
-    every whitespace run collapses to one space and the ends are stripped.
-    """
-    if not WORD_STAMP.search(text):
-        return text
-    return _WHITESPACE_RUN.sub(" ", WORD_STAMP.sub(" ", text)).strip()
-
-
-def _parse_lrc_line(line: str) -> list[SyncedLine]:
-    """Every timed line one LRC text line holds: one per leading stamp, else none.
-
-    Line and word stamps may interleave at the start; only the line stamps time it, so
-    no text opens with a line stamp a word stamp hid.
-    """
-    stamps: list[int] = []
-    position = 0
-    while match := _STAMP.match(line, position) or _LEADING_WORD_STAMP.match(
-        line, position
-    ):
-        if match.re is _STAMP:
-            stamps.append(_stamp_ms(match))
-        position = match.end()
-    if not stamps:
-        return []
-    text = remove_word_stamps(line[position:]).strip()
-    return [SyncedLine(ms, text) for ms in stamps]
-
-
-# fuzz-target
-def parse_lrc(text: str) -> Lyrics:
-    """Read LRC *text* as synced lyrics, or as plain lyrics when no line is timed.
-
-    Each line's leading stamps (``[mm:ss]``, ``[mm:ss.x]``, ``[mm:ss.xx]``,
-    ``[mm:ss.xxx]``, or ``:`` before the fraction) give one timed line each, so a
-    repeated chorus written once with several stamps expands in place. Lines with no
-    stamp (``[ar:...]`` tags, blank lines, seconds past 59, minutes past
-    `MAX_STAMP_MINUTE_DIGITS` digits) are skipped; an ``[offset:]``
-    tag is too, so it never shifts the timing. The result is in time order, ties in file
-    order. A text with no timed line comes back verbatim as `PlainLyrics`.
-
-    Enhanced LRC's inline word stamps (`WORD_STAMP`: ``<mm:ss>`` and the same fraction
-    forms) may sit among a line's leading stamps, and are removed from a timed line's
-    text (`remove_word_stamps`), keeping the line's own timing: each
-    becomes a space and the line's whitespace collapses to single spaces, so
-    ``[00:01.00]<00:01.00>One <00:01.50>two`` reads as ``One two`` at 1000 ms. A
-    malformed one (seconds past 59, a 4-digit fraction) is text. A line holding none
-    keeps its text as written, stripped at both ends.
-    """
-    lines = [timed for raw in text.splitlines() for timed in _parse_lrc_line(raw)]
-    if not lines:
-        return PlainLyrics(text)
-    return SyncedLyrics(tuple(sorted(lines, key=lambda line: line.ms)))
-
-
-def _format_stamp(ms: int) -> str:
-    """One millisecond LRC stamp, ``[mm:ss.mmm]``; minutes widen past 99."""
-    minutes, rest = divmod(ms, _MS_PER_MINUTE)
-    seconds, millis = divmod(rest, _MS_PER_SECOND)
-    return f"[{minutes:02d}:{seconds:02d}.{millis:03d}]"
-
-
-def format_lrc(lines: Sequence[SyncedLine]) -> str:
-    """LRC text for *lines*: one millisecond-stamped line each, newline-terminated.
-
-    `parse_lrc` reads the result back unchanged when the lines are in time order and
-    each text is a single line with no surrounding whitespace that does not open with
-    ``[`` and holds no `WORD_STAMP` (which the read removes), and each time's minutes
-    fit in `MAX_STAMP_MINUTE_DIGITS` digits.
-    A line outside that shape (a frame entry holding a newline, say) does not
-    survive the trip, which is why a caller that must be lossless compares the two.
-    """
-    return "".join(f"{_format_stamp(line.ms)}{line.text}\n" for line in lines)
-
 
 # --- Tags and frames -------------------------------------------------------------
 

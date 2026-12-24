@@ -76,7 +76,18 @@ def line_words(line: str) -> list[str]:
     line = line.replace(_BYTE_ORDER_MARK, "")
     if _SECTION_HEADER.fullmatch(line.strip()):
         return []
-    folded = _fold_accents(line.translate(_APOSTROPHES)).upper()
+    return folded_words(line)
+
+
+# fuzz-target
+def folded_words(text: str) -> list[str]:
+    """*text*'s words as the model's letters, a bracketed one read like any other.
+
+    A line that is no header gives the same words whole as word by word, so a caller
+    can tell which letters each word as written holds. One word can give two: a
+    character such as the spacing acute folds to a space.
+    """
+    folded = _fold_accents(text.translate(_APOSTROPHES)).upper()
     words = ("".join(c for c in word if c in WORD_LETTERS) for word in folded.split())
     return [word for word in words if word]
 

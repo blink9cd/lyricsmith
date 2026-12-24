@@ -2,10 +2,10 @@
 
 A Windows junction reads as no symbolic link (`Path.is_symlink` is False) and as a
 folder (`Path.is_dir` follows it), so a guard testing `is_symlink` alone lets one
-through. These cases read a real folder as a junction by handing the guards' look
-(`lyrics_run_folders.lstat`) a junction's reparse tag, so they run on every host; the
-Windows-only cases make a real one. Every album and run
-is built under the test's own folder; every lyric is invented.
+through. These cases read a real folder as a junction by handing the guards' looks
+(`lyrics_run_folders.lstat`, and `os.lstat` for the guards that call it themselves) a
+junction's reparse tag, so they run on every host; the Windows-only cases make a real
+one. Every album and run is built under the test's own folder; every lyric is invented.
 """
 
 from __future__ import annotations
@@ -49,18 +49,22 @@ TAG_CLOUD = 0x9000001A
 
 @contextmanager
 def read_with_tag(tag: int, *paths: Path) -> Iterator[None]:
-    """Hold a guards' look that reads exactly *paths* as a folder carrying *tag*."""
+    """Hold the guards' looks to read exactly *paths* as a folder carrying *tag*.
+
+    Both spellings are patched: the run-folder guards read their module's own `lstat`,
+    while the walk, prune and accept guards call `os.lstat`.
+    """
     tagged = frozenset(paths)
     real = os.lstat
 
-    def look(path: Path) -> os.stat_result:
+    def look(path: Path, *, dir_fd: int | None = None) -> os.stat_result:
         if path in tagged:
             # A junction's own look, as Windows gives it: a folder, and its tag.
             found = SimpleNamespace(st_mode=stat.S_IFDIR | 0o777, st_reparse_tag=tag)
             return cast(os.stat_result, found)
-        return real(path)
+        return real(path, dir_fd=dir_fd)
 
-    with mock.patch.object(rf, "lstat", look):
+    with mock.patch.object(rf, "lstat", look), mock.patch.object(os, "lstat", look):
         yield
 
 

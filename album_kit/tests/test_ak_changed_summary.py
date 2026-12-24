@@ -256,7 +256,7 @@ class ExistingPathsAndUnionTest(_TempCase):
             union.child_list(album, "alb")
             union.absorb(album, started=True)
             self.assertEqual(target.read_bytes(), f"{track}\n".encode())
-            self.assertTrue(any("every MP3 of the album" in s for s in seen))
+            self.assertTrue(any("every track of the album" in s for s in seen))
 
             # Unstarted child on empty album -> discover_tracks raises AlbumUnusableError.
             seen.clear()
@@ -316,6 +316,68 @@ class ExistingPathsAndUnionTest(_TempCase):
             union.write()
             self.assertIsNone(union.error)
             self.assertEqual(ac.list_errors(union), [])
+
+    def test_hardening_symlinks_caps_close_delete_and_escaping(self) -> None:
+        # M-AK1: existing_paths refuses symlinks.
+        real = self.tmp / "real.list"
+        real.write_bytes(b"/m/1.flac\n")
+        sym = self.tmp / "sym.list"
+        os.symlink(real, sym)
+        with self.assertRaises(ac.ExistingListError):
+            ac.existing_paths(sym)
+
+        # H-AK2: _read_child refuses symlinks and oversized child lists.
+        target = self.tmp / "u.list"
+        seen: list[str] = []
+        album = self.tmp / "alb"
+        album.mkdir()
+        (album / "01.flac").write_bytes(b"a")
+        with ac.changed_union(target, seen.append, layout=_LAYOUT) as union:
+            assert union is not None
+            child = union.child_list(album, "alb\x1b[31m")
+            os.symlink(real, child)
+            union.absorb(album)
+            # Symlinked child list fell back to album tracks, and name was escaped.
+            self.assertTrue(any(r"alb\x1b[31m" in s and "\x1b" not in s for s in seen))
+
+            seen.clear()
+            child2 = union.child_list(album, "alb")
+            child2.write_bytes(b"/m/1.flac\n")
+            with mock.patch.object(ac, "MAX_CHANGED_LIST_BYTES", 4):
+                union.absorb(album)
+            self.assertTrue(any("every track of the album" in s for s in seen))
+
+            # L-AK7: linked album refused during fallback discovery.
+            seen.clear()
+            linked_album = self.tmp / "linked_alb"
+            os.symlink(album, linked_album)
+            union.child_list(linked_album, "linked")
+            union.absorb(linked_album)
+            self.assertTrue(any("could not be listed" in s for s in seen))
+
+            # L-AK7: linked scratch folder refused in child_list.
+            outside = self.tmp / "outside_dir"
+            outside.mkdir()
+            linked_scratch = self.tmp / "linked_scratch"
+            os.symlink(outside, linked_scratch)
+            bad_union = ac.ChangedUnion(target, linked_scratch, seen.append, _LAYOUT)
+            with self.assertRaises(OSError):
+                bad_union.child_list(album, "alb")
+
+        # M-AK2: close uses chosen_delete and reports OSError via notice.
+        seen.clear()
+        scratch = self.tmp / "scratch_err"
+        scratch.mkdir()
+        u_err = ac.ChangedUnion(target, scratch, seen.append, _LAYOUT)
+        with mock.patch.object(
+            ac.ak_delete,
+            "chosen_delete",
+            return_value=mock.Mock(side_effect=OSError("busy")),
+        ):
+            u_err.close()
+        self.assertTrue(any("busy" in s for s in seen))
+        # Already-removed scratch folder is ignored cleanly by close().
+        ac.ChangedUnion(target, self.tmp / "already_gone", seen.append, _LAYOUT).close()
 
 
 class SummaryHelpersTest(unittest.TestCase):

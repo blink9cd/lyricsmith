@@ -14,6 +14,7 @@ Reads the filesystem (one tree walk) and nothing else. Needs the ``venv_prune`` 
 from __future__ import annotations
 
 import os
+import stat
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -115,12 +116,31 @@ def discover(path: Path, excludes: Sequence[Path] = ()) -> Discovery:
 
 
 def package_sources(package: Path, excludes: Sequence[Path]) -> tuple[Path, ...]:
-    """The package's own non-test sources: every ``.swift`` under its ``Sources/``."""
+    """The package's own non-test sources: every regular ``.swift`` under ``Sources/``."""
     sources = package / "Sources"
-    return tuple(
-        sorted(
-            file
-            for file in sources.rglob(f"*{_SWIFT_SUFFIX}")
-            if not is_excluded(file, excludes)
+    if sources.is_symlink() or not sources.is_dir():
+        return ()
+    sources_root = sources.resolve()
+    found: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(sources, followlinks=False):
+        base = Path(dirpath)
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if not (base / name).is_symlink() and not is_excluded(base / name, excludes)
         )
-    )
+        for name in sorted(filenames):
+            if not name.endswith(_SWIFT_SUFFIX):
+                continue
+            candidate = base / name
+            if is_excluded(candidate, excludes):
+                continue
+            try:
+                info = os.lstat(candidate)
+            except OSError:  # pragma: no cover - race if a file vanishes mid-walk
+                continue
+            if stat.S_ISREG(info.st_mode) and candidate.resolve().is_relative_to(
+                sources_root
+            ):
+                found.append(candidate)
+    return tuple(sorted(found))

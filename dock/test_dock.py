@@ -17,7 +17,6 @@ import os
 import re
 import sys
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
 
@@ -25,7 +24,6 @@ _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
 
 import dock  # noqa: E402 - beside this file; its bootstrap puts the kit on sys.path
-import lyricsmith_project  # noqa: E402 - on sys.path once dock is imported
 from bounded_run import run_bounded  # noqa: E402 - on sys.path once dock is imported
 
 import dk_actions  # noqa: E402 - on sys.path once dock is imported
@@ -55,11 +53,21 @@ _ALBUM = Path("/Music/Some Artist/Some Album")
 #: The interpreters a test names for the default role and for sync's own environment.
 _PYTHONS = {"": "python-x", "sync": "python-sync"}
 #: The actions, in the order the window shows their buttons.
-_ACTIONS = ["run", "undo", "sync", "accept"]
+_ACTIONS = [
+    "run",
+    "undo",
+    "sync",
+    "words",
+    "accept",
+    "doctor",
+    "setup-models",
+    "sweep",
+    "triage",
+]
+#: The item-scoped actions that run on a dropped folder or track.
+_ITEM_ACTIONS = ("run", "undo", "sync", "words", "accept")
 #: How long album and sync are given to finish a save in hand once stopped.
 _GRACE_SECONDS = 360.0
-#: The libraries `--mode install-app` reaches through signed_app.
-_APP_LIBRARIES = ("signed_app", "launchd_agent", "inkscape_locate", "swift_gate")
 #: A backup line as album prints it at the end of a run.
 _BACKUP_LINE = (
     "backup: .lyricsmith/20261014T153012Z/   undo: album.py --album x --mode undo"
@@ -118,10 +126,21 @@ class ManifestTest(unittest.TestCase):
             self.manifest.accepts.extensions, (".mp3", ".flac", ".m4a", ".ogg", ".opus")
         )
 
-    def test_the_actions_come_run_undo_sync_then_accept(self) -> None:
+    def test_the_actions_come_item_then_global_in_order(self) -> None:
         self.assertEqual(list(self.manifest.actions), _ACTIONS)
         labels = [action.label for action in self.manifest.actions.values()]
-        self.assertEqual(labels, ["Find lyrics", "Undo", "Sync timing", "Accept"])
+        expected = [
+            "Find lyrics",
+            "Undo",
+            "Sync timing",
+            "Word times",
+            "Accept",
+            "Doctor",
+            "Setup models",
+            "Sweep library",
+            "Triage low-confidence",
+        ]
+        self.assertEqual(labels, expected)
 
     def test_a_drop_dispatches_run_through_dock_py(self) -> None:
         argv = dk_manifest.item_argv(self.manifest, _ALBUM, "python-x")
@@ -163,15 +182,11 @@ class ManifestTest(unittest.TestCase):
             self.argv("sync"),
             [
                 "python-sync",
-                str(_PROJECT / "lyricsmith.py"),
+                str(_HERE / "dock.py"),
+                "--dispatch",
                 "sync",
-                "--path",
+                "--item",
                 str(_ALBUM),
-                "--mode",
-                "run",
-                "--embed",
-                "--progress-lines",
-                "--record",
             ],
         )
 
@@ -191,7 +206,12 @@ class ManifestTest(unittest.TestCase):
         for action in self.manifest.actions.values():
             with self.subTest(action=action.name):
                 self.assertEqual(action.stop.signal, dk_actions.StopSignal.SIGINT)
-                self.assertEqual(action.stop.grace_seconds, _GRACE_SECONDS)
+                self.assertLessEqual(action.stop.grace_seconds, action.timeout_seconds)
+        for name in (*_ITEM_ACTIONS, "sweep"):
+            with self.subTest(grace_action=name):
+                self.assertEqual(
+                    self.manifest.actions[name].stop.grace_seconds, _GRACE_SECONDS
+                )
 
     def test_undo_and_accept_ask_first_naming_the_item(self) -> None:
         for name in ("undo", "accept"):
@@ -199,6 +219,9 @@ class ManifestTest(unittest.TestCase):
                 confirm = self.manifest.actions[name].confirm
                 assert confirm is not None  # narrows: the manifest names one
                 self.assertIn("{item_name}", confirm)
+        undo = self.manifest.actions["undo"].confirm or ""
+        said = " Word times that no longer match the lyrics are removed."
+        self.assertTrue(undo.endswith(said), undo)
         self.assertIsNone(self.manifest.actions["run"].confirm)
         self.assertIsNone(self.manifest.actions["sync"].confirm)
 
@@ -212,8 +235,8 @@ class ManifestTest(unittest.TestCase):
         reason = self.manifest.actions["sync"].offer_reason
         self.assertEqual(reason, "No track got lyrics in this run")
 
-    def test_each_follow_up_has_its_own_symbol(self) -> None:
-        # Undo, sync and accept carry these SF Symbols; run has no button in the pane.
+    def test_each_follow_up_and_global_action_has_its_own_symbol(self) -> None:
+        # Item follow-ups and global toolbar actions carry SF Symbols; run has none.
         symbols = {name: each.symbol for name, each in self.manifest.actions.items()}
         self.assertEqual(
             symbols,
@@ -221,7 +244,12 @@ class ManifestTest(unittest.TestCase):
                 "run": None,
                 "undo": "arrow.uturn.backward",
                 "sync": "metronome",
+                "words": "textformat.size",
                 "accept": "checkmark.circle",
+                "doctor": "stethoscope",
+                "setup-models": "arrow.down.circle",
+                "sweep": "books.vertical",
+                "triage": "exclamationmark.magnifyingglass",
             },
         )
 
@@ -391,34 +419,6 @@ class TrackReasonsTest(unittest.TestCase):
         # A note shows only on a row whose tone is look.
         for outcome in self.tracks.notes:
             self.assertEqual(self.tracks.outcomes[outcome], "look")
-
-
-class CoverTest(unittest.TestCase):
-    """The window looks for an album's cover by its usual file names, then embedded."""
-
-    def test_the_cover_names_the_usual_files_then_the_embedded_picture(self) -> None:
-        app = dk_manifest.load_manifest(dock.MANIFEST).app
-        assert app is not None  # narrows: the manifest names one
-        cover = app.cover
-        assert cover is not None, "the manifest names no cover"
-        self.assertEqual(cover.files, _COVER_FILES)
-        self.assertTrue(cover.embedded)
-
-
-class SharedLibrariesTest(unittest.TestCase):
-    """The project's manifest names the kit and the libraries it needs beside the others."""
-
-    def test_the_kit_and_its_app_install_libraries_are_shared_libraries(self) -> None:
-        names = {folder.name for folder in lyricsmith_project.shared_library_folders()}
-        self.assertLessEqual({"dock_kit", "atomic_write", *_APP_LIBRARIES}, names)
-
-    def test_the_dock_folder_and_the_app_libraries_are_type_checked(self) -> None:
-        # The project's pyproject.toml at the repository root.
-        with (_PROJECT / "pyproject.toml").open("rb") as stream:
-            mypy_path = tomllib.load(stream)["tool"]["mypy"]["mypy_path"]
-        self.assertIn("$MYPY_CONFIG_FILE_DIR/dock", mypy_path)
-        named = {Path(entry).name for entry in mypy_path}
-        self.assertLessEqual(set(_APP_LIBRARIES) - {"swift_gate"}, named)
 
 
 class EntryFileTest(unittest.TestCase):

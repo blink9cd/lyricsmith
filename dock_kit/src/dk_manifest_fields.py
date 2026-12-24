@@ -164,6 +164,14 @@ def whole_number(value: object, label: str) -> int:
     return value
 
 
+def count_threshold(value: object, label: str) -> int:
+    """*value* as a rule's `above`, the count to exceed: a whole number, zero or more."""
+    above = whole_number(value, label)
+    if above < 0:
+        raise ManifestError(f"{label} must be a whole number, zero or more")
+    return above
+
+
 def positive_seconds(value: object, label: str) -> float:
     """*value* as a positive, finite number of seconds."""
     # bool is an int subclass, so it is refused by name: `true` is not a duration.

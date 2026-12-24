@@ -13,6 +13,7 @@ from typing import Final
 
 import sy_located  # noqa: F401 - puts album's modules on sys.path
 from lyrics_heard import MIN_HEARD_PAIRS
+from lyricsmith_word_times import TTML_SUFFIX
 from lyricsmith_embed import (
     EMBED_OPTIONS as EMBED_OPTIONS,
     album_command as album_command,
@@ -23,12 +24,12 @@ from sy_types import (
     EXIT_OK,
     FAILED,
     LRC_SUFFIX,
-    WRITTEN,
     Action,
     EmbedResult,
     Outcome,
     Planned,
     TrackResult,
+    wrote_lrc,
 )
 
 LABEL_GAP: Final = 2
@@ -72,6 +73,27 @@ def plan_lines(planned: Planned, root: Path) -> list[str]:
     return [row, f"{DETAIL_INDENT}{planned.detail}"] if planned.detail else [row]
 
 
+def stale_line(planned: Planned) -> str:
+    """The dry run's line for a .ttml the run would remove first."""
+    name = planned.audio.with_suffix(TTML_SUFFIX).name
+    return f"{DETAIL_INDENT}would remove {name}: its word times are of an earlier .lrc"
+
+
+def unchecked_line(planned: Planned, error: OSError) -> str:
+    """The dry run's line for a .ttml it cannot judge, in the words a run uses."""
+    name = planned.audio.with_suffix(TTML_SUFFIX).name
+    why = error.strerror or str(error)
+    return f"{DETAIL_INDENT}warning: could not check whether {name} is stale: {why}"
+
+
+def stopped_lines(audio: Path, notes: Sequence[str], root: Path) -> list[str]:
+    """What was done to the track a run stopped at, whose rows never printed: *notes*."""
+    if not notes:
+        return []
+    told = [f"{DETAIL_INDENT}{note}" for note in notes]
+    return [f"stopped at {shown_path(audio, root)}", *told]
+
+
 def result_lines(result: TrackResult, root: Path) -> list[str]:
     """*result*'s row, then its detail, then each note: first line, unaligned, little heard."""
     lines = [_row(result.outcome.value, result.audio, root)]
@@ -112,7 +134,7 @@ def progress_line(index: int, total: int) -> str:
 
 def written_tracks(results: Sequence[TrackResult]) -> tuple[Path, ...]:
     """Each track that gained or changed a .lrc, in the order the run took them."""
-    return tuple(result.audio for result in results if result.outcome in WRITTEN)
+    return tuple(result.audio for result in results if wrote_lrc(result))
 
 
 def _embed_words(album: Sequence[str]) -> str:
@@ -163,11 +185,19 @@ def footer_lines(
     return lines
 
 
-def by_hand_lines(added: int, target: Path | None) -> list[str]:
-    """The footer's line naming the --by-hand-list file, when this run added rows to it."""
-    if not added or target is None:
+def by_hand_lines(added: int, target: Path | None, no_words: int = 0) -> list[str]:
+    """The footer's lines naming the --by-hand-list file, when this run added rows to it.
+
+    *no_words* of the *added* rows say a track has no word times: nobody has to time
+    those, so they are counted apart.
+    """
+    if target is None:
         return []
-    return [f"listed for timing by hand: {added} row(s) added to {target}"]
+    counts = (
+        ("listed for timing by hand", added - no_words),
+        ("listed as having no word times", no_words),
+    )
+    return [f"{said}: {n} row(s) added to {target}" for said, n in counts if n]
 
 
 def interrupted_line(left: int) -> str:

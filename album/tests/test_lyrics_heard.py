@@ -80,6 +80,20 @@ class LineWordsTest(fixtures.IsolatedCase):
         self.assertEqual(lh.WORD_LETTERS, frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ'"))
 
 
+class FoldedWordsTest(fixtures.IsolatedCase):
+    """A line's words are its written words' words, one after another."""
+
+    def test_a_bracketed_word_is_read_like_any_other(self) -> None:
+        self.assertEqual(lh.folded_words("[x2]"), ["X"])
+        self.assertEqual(lh.line_words("[x2]"), [])
+
+    @given(st.text(max_size=40))
+    def test_fuzz_folded_words(self, text: str) -> None:
+        words = lh.folded_words(text)
+        self.assertEqual(words, [w for p in text.split() for w in lh.folded_words(p)])
+        self.assertTrue(all(word and set(word) <= lh.WORD_LETTERS for word in words))
+
+
 class HeardWordsTest(fixtures.IsolatedCase):
     def test_the_heard_words_are_normalized_as_the_text_is(self) -> None:
         heard = " Don’t stop,\n[Music]\n  Café   NOW!\n"

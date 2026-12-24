@@ -424,9 +424,19 @@ _ENHANCED_LRC = st.lists(
 class LrcPropertyTest(fixtures.IsolatedCase):
     """parse_lrc never crashes, keeps no word stamp, and its output reads back."""
 
-    @given(st.one_of(st.text(max_size=200), _LRC_ISH, _ENHANCED_LRC))
-    def test_fuzz_parse_lrc(self, text: str) -> None:
+    @given(
+        st.one_of(st.text(max_size=200), _LRC_ISH, _ENHANCED_LRC),
+        st.integers(min_value=0, max_value=60),
+    )
+    def test_fuzz_parse_lrc(self, text: str, limit: int) -> None:
         lyrics = lm.parse_lrc(text)
+        # Under any limit it reads the same or is refused, by what its lines come to.
+        timed = lyrics.lines if isinstance(lyrics, lm.SyncedLyrics) else ()
+        if sum(len(line.text) + 1 for line in timed) > limit:
+            with self.assertRaises(lm.ExpandedTooLargeError):
+                lm.parse_lrc(text, limit=limit)
+        else:
+            self.assertEqual(lm.parse_lrc(text, limit=limit), lyrics)
         if isinstance(lyrics, lm.SyncedLyrics):
             stamped = [
                 line.text for line in lyrics.lines if lm.WORD_STAMP.search(line.text)

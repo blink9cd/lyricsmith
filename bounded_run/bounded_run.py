@@ -88,6 +88,7 @@ from boundedrun_kernel32 import (
     _KERNEL32_SIGNATURES as _KERNEL32_SIGNATURES,
     _JobExtendedLimits as _JobExtendedLimits,
     _ThreadEntry32 as _ThreadEntry32,
+    taskkill_bin,
 )
 
 #: Bound on the tree-kill call itself. A kill that cannot complete must not become the new hang.
@@ -285,7 +286,7 @@ def kill_tree(pid: int) -> None:
         # grandchild can hold its pipes, which is the precondition the general case violates
         # and this whole module exists to handle.
         subprocess.run(  # reliability: ignore[RL005] leaf; pragma: only-on win32
-            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            [taskkill_bin(), "/F", "/T", "/PID", str(pid)],
             capture_output=True,
             timeout=KILL_TIMEOUT_SECONDS,
             check=False,
@@ -317,7 +318,7 @@ def _contain(proc: subprocess.Popen[_Stream], api: _JobApi) -> int:
         job = api.create_job()
         api.assign(job, proc.pid)
         api.resume(proc.pid)
-    except OSError:
+    except BaseException:
         proc.kill()
         if job is not None:
             api.close(job)
