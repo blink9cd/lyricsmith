@@ -95,7 +95,7 @@ class UndoConstantsAndRefusalTest(unittest.TestCase):
 
         # Control characters in relpath are escaped in refusal messages.
         self.assertEqual(
-            ak_undo.track_refusal(self.album, self.album / "x\x1b[31m", "x\x1b[31m"),
+            ak_undo.track_refusal(self.album, self.album / "absent.flac", "x\x1b[31m"),
             r"x\x1b[31m is missing from the album",
         )
 
@@ -381,7 +381,7 @@ class RunUndoLoopTest(unittest.TestCase):
         ) -> _FakeResult:
             self.restored.append(track.path)
             if track.path == "01.flac":
-                os.kill(os.getpid(), signal.SIGINT)
+                signal.raise_signal(signal.SIGINT)
             return _FakeResult(track.path, "undone")
 
         manifest = _FakeManifest(

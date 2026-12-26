@@ -117,9 +117,10 @@ class SweepRunHardeningTest(unittest.TestCase):
 
     def test_visit_all_escapes_control_chars_and_caps_eta_by_limit(self) -> None:
         lib = self.tmp / "lib"
+        lib.mkdir()
+        # Synthetic paths with ESC avoid creating control-char directories on disk
+        # (Windows rejects \x1b in filenames) while exercising progress escaping.
         albums = [lib / f"alb\x1b[{i}m" for i in range(6)]
-        for alb in albums:
-            alb.mkdir(parents=True)
 
         now = 0.0
 
@@ -129,20 +130,25 @@ class SweepRunHardeningTest(unittest.TestCase):
             return now
 
         lines: list[str] = []
-        result = ak_sweep_run.visit_all(
-            lib,
-            albums,
-            layout=_LAYOUT,
-            run_child=lambda _a, _t, *, env=None: ak_sweep_child.ChildResult(0),
-            sleep=lambda _s: None,
-            progress=lines.append,
-            plan_visit=lambda a, _n, _c: ak_sweep_run.VisitPlan((str(a),), 10.0),
-            read_tally=lambda _a, _r: None,
-            build_visit=lambda _a, name, _m: name,
-            build_error_visit=lambda _a, name, _e: name,
-            limit=4,
-            clock=_clock,
-        )
+        with (
+            mock.patch.object(ak_sweep_run, "is_link_or_junction", return_value=False),
+            mock.patch.object(ak_sweep_run, "run_ids", return_value=frozenset()),
+            mock.patch.object(ak_sweep_child, "run_ids", return_value=frozenset()),
+        ):
+            result = ak_sweep_run.visit_all(
+                lib,
+                albums,
+                layout=_LAYOUT,
+                run_child=lambda _a, _t, *, env=None: ak_sweep_child.ChildResult(0),
+                sleep=lambda _s: None,
+                progress=lines.append,
+                plan_visit=lambda a, _n, _c: ak_sweep_run.VisitPlan((str(a),), 10.0),
+                read_tally=lambda _a, _r: None,
+                build_visit=lambda _a, name, _m: name,
+                build_error_visit=lambda _a, name, _e: name,
+                limit=4,
+                clock=_clock,
+            )
         self.assertEqual(result.stop, ak_sweep_run.StopReason.LIMIT)
         self.assertTrue(all("\x1b" not in line for line in lines))
         # On the 4th album (index 3, visited=3, limit=4), remaining work is 1 album

@@ -25,7 +25,10 @@ refusals are told to let it have them. **The repeat survey**
 (`sweep_repeat_survey`) takes ``--hearing-log`` and ``--out``, both required there,
 ``--model`` and ``--multiple``. **The expansion** (`sweep_expand`) takes
 ``--tracks-from``, ``--hearing-log`` and ``--out``, all required there, ``--model``,
-``--match`` and ``--preview``. Each refuses
+``--match`` and ``--preview``. **The rescan pass** (`sweep_rescan`) takes ``--since``,
+``--rescan-kinds``, ``--ignore-history``, and ``--dry-run``, and shares ``--lang``,
+``--limit``, ``--pause-seconds``, ``--stop-after``, ``--changed-list``, and the five
+``--no-*`` options. Each refuses
 every other option set to anything but its default, by the parser's own defaults
 (`refuse`), so an option added to the sweep later is refused by each with no change
 here; every other mode refuses their options the same way. Nothing here prints but
@@ -49,6 +52,7 @@ import sweep_genius_lists
 import sweep_hear_report
 import sweep_paste
 import sweep_repeat_survey
+import sweep_rescan
 from sweep_types import absolute_path
 
 MODE_DRAW: Final = "draw"
@@ -57,6 +61,7 @@ MODE_GENIUS_CHECK: Final = "genius-check"
 MODE_PASTE: Final = "paste"
 MODE_REPEAT_SURVEY: Final = "repeat-survey"
 MODE_EXPAND: Final = "expand"
+MODE_RESCAN: Final = "rescan"
 #: The modes registered here, added to ``--mode``'s choices.
 MODE_NAMES: Final = (
     MODE_DRAW,
@@ -65,6 +70,7 @@ MODE_NAMES: Final = (
     MODE_PASTE,
     MODE_REPEAT_SURVEY,
     MODE_EXPAND,
+    MODE_RESCAN,
 )
 #: Their part of ``--mode``'s help, after the album-visiting modes'.
 MODE_HELP: Final = (
@@ -81,6 +87,8 @@ MODE_HELP: Final = (
     " expand: for each --tracks-from track, copy into its machine-timed text each "
     "line its transcript sings again, stage it in --out, time it with sync and "
     "write it through the album tool's expand."
+    " rescan: re-ask providers for tracks missing lyrics (or untimed) not checked "
+    "within --since days."
 )
 #: An option, by its parsed name and its flag.
 _Option = tuple[str, str]
@@ -110,6 +118,12 @@ _OWN: Final[Mapping[str, tuple[_Option, ...]]] = MappingProxyType(
             ("match", "--match"),
             ("preview", "--preview"),
         ),
+        MODE_RESCAN: (
+            ("since", "--since"),
+            ("rescan_kinds", "--rescan-kinds"),
+            ("ignore_history", "--ignore-history"),
+            ("dry_run", "--dry-run"),
+        ),
     }
 )
 #: The sweep's own options a mode here takes too, which the entry point lets it have.
@@ -119,6 +133,18 @@ _SHARED: Final[Mapping[str, tuple[_Option, ...]]] = MappingProxyType(
             ("heard_dir", "--heard-dir"),
             ("changed_list", "--changed-list"),
             ("lang", "--lang"),
+        ),
+        MODE_RESCAN: (
+            ("lang", "--lang"),
+            ("limit", "--limit"),
+            ("pause_seconds", "--pause-seconds"),
+            ("stop_after", "--stop-after"),
+            ("changed_list", "--changed-list"),
+            ("no_netease", "--no-netease"),
+            ("no_bandcamp", "--no-bandcamp"),
+            ("no_youtube_music", "--no-youtube-music"),
+            ("no_genius", "--no-genius"),
+            ("no_tekstowo", "--no-tekstowo"),
         ),
     }
 )
@@ -135,6 +161,7 @@ _REQUIRED: Final[Mapping[str, tuple[_Option, ...]]] = MappingProxyType(
             ("hearing_log", "--hearing-log"),
             ("out", "--out"),
         ),
+        MODE_RESCAN: (),
     }
 )
 
@@ -150,6 +177,7 @@ RUNNERS: Final[Mapping[str, Runner]] = MappingProxyType(
         MODE_PASTE: sweep_paste.paste_mode,
         MODE_REPEAT_SURVEY: sweep_repeat_survey.repeat_survey_mode,
         MODE_EXPAND: sweep_expand.expand_mode,
+        MODE_RESCAN: sweep_rescan.rescan_mode,
     }
 )
 
@@ -231,7 +259,19 @@ _EPILOG_TEXT: Final = """\
   the counts, and lists the tracks written in --out's changed.txt. It exits 0 once
   every track ended, 1 when any failed, 2 for an --out inside the library or not
   writable, a hearing log that is not a folder, a --tracks-from it cannot read or
-  a changed list it cannot write, and 130 after Ctrl-C."""
+  a changed list it cannot write, and 130 after Ctrl-C.
+
+  Rescan reads <state_root>/lyricsmith/checked.json and walks --library offline,
+  collecting tracks matching --rescan-kinds (comma- or +-separated subset of
+  missing and untimed). Tracks recorded silent or no lyrics expected, or checked
+  within --since days, are skipped unless --ignore-history is set. With --dry-run
+  it prints each due track and the summary without locking, calling providers, or
+  writing anything. Otherwise it holds the library's sweep lock, runs album
+  --track on each due track (with --refetch-untimed for untimed candidates),
+  honors --limit, --pause-seconds, --stop-after, and --changed-list, and prints
+  the rescan summary line. It exits 0 on success (or --dry-run), 1 on track or
+  changed-list errors, 2 for invalid options, unreadable checked.json, a held
+  lock, or an unusable --changed-list, and 130 after Ctrl-C."""
 #: Where the modes' paragraph goes in the entry point's epilog: before its exit codes.
 _EXIT_CODES: Final = "\n\nExit codes:"
 
@@ -314,6 +354,25 @@ FROM: Final[OptionSpec] = {
 COMPARE_MODEL: Final[OptionSpec] = {
     "help": "hear-report only: a second whisper model file; each track heard by "
     "both models is compared. No comparison when omitted.",
+}
+SINCE: Final[OptionSpec] = {
+    "type": sweep_rescan.since_value,
+    "default": sweep_rescan.DEFAULT_SINCE_DAYS,
+    "help": "rescan only: skip tracks checked within this many days.",
+}
+RESCAN_KINDS: Final[OptionSpec] = {
+    "default": sweep_rescan.DEFAULT_RESCAN_KINDS,
+    "help": "rescan only: comma- or +-separated track kinds to rescan, of missing and untimed.",
+}
+IGNORE_HISTORY: Final[OptionSpec] = {
+    "action": "store_true",
+    "default": None,
+    "help": "rescan only: ignore the last-checked cooldown and skipped-status history.",
+}
+DRY_RUN: Final[OptionSpec] = {
+    "action": "store_true",
+    "default": None,
+    "help": "rescan only: list due tracks without calling providers or writing anything.",
 }
 
 

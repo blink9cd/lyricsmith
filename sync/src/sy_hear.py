@@ -70,7 +70,7 @@ def hear_mode(
     store, unread_store = sy_heard_dir.read_store(options.heard_dir)
     log = sy_hear_plan.read_log(hear.hearing_log)
     tracks, unread_tracks = _read_tracks(hear.tracks_from)
-    whisper_cli = sy_modes.find_whisper_cli(seams)
+    whisper_cli = sy_modes.find_whisper_cli(seams, options.whisper_cli)
     problems = [
         *sy_modes.setup_problems(path, options, seams, prog, whisper_cli),
         *unread,

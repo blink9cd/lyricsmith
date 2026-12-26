@@ -59,14 +59,15 @@ def _verify_created_dir(path: Path) -> None:
         )
     if sys.platform == "win32":  # pragma: only-on win32
         return
-    if status.st_uid != os.geteuid():
-        raise PermissionError(
-            errno.EACCES, "state folder is not owned by this user", str(path)
-        )
-    if status.st_mode & _SHARED_BITS:
-        raise PermissionError(
-            errno.EACCES, "state folder is accessible to other users", str(path)
-        )
+    else:  # pragma: only-on posix
+        if status.st_uid != os.geteuid():
+            raise PermissionError(
+                errno.EACCES, "state folder is not owned by this user", str(path)
+            )
+        if status.st_mode & _SHARED_BITS:
+            raise PermissionError(
+                errno.EACCES, "state folder is accessible to other users", str(path)
+            )
 
 
 def make_state_folder(folder: Path) -> None:

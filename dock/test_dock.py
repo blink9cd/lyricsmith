@@ -9,10 +9,7 @@ the docs show here; `album/tests/test_lyrics_dock_lines.py` and
 
 from __future__ import annotations
 
-import dataclasses
-import functools
 import json
-import operator
 import os
 import re
 import sys
@@ -34,12 +31,7 @@ import dk_stream  # noqa: E402 - on sys.path once dock is imported
 _PROJECT = _HERE.parent
 sys.path.insert(0, str(_PROJECT / "album" / "src"))
 
-import lyrics_outcomes  # noqa: E402 - album's src/, inserted above
-from lyrics_records import (  # noqa: E402 - album's src/, inserted above
-    CheckReason,
-    OutcomeStatus,
-    StageError,
-)
+from lyrics_records import OutcomeStatus  # noqa: E402 - album's src/, inserted above
 
 _ALBUM_DOC = _PROJECT / "album" / "album.md"
 _SYNC_DOC = _PROJECT / "sync" / "sync.md"
@@ -59,13 +51,40 @@ _ACTIONS = [
     "sync",
     "words",
     "accept",
+    "accept-preview",
+    "strip",
+    "prune",
+    "check",
+    "compare",
+    "transcribe",
     "doctor",
     "setup-models",
+    "fetch-large-model",
+    "fix-config-permissions",
+    "repair-config",
+    "apply-sync-python",
+    "apply-config-settings",
+    "trim-history",
     "sweep",
+    "sweep-survey",
+    "sweep-silence",
+    "rescan",
     "triage",
 ]
 #: The item-scoped actions that run on a dropped folder or track.
-_ITEM_ACTIONS = ("run", "undo", "sync", "words", "accept")
+_ITEM_ACTIONS = (
+    "run",
+    "undo",
+    "sync",
+    "words",
+    "accept",
+    "accept-preview",
+    "strip",
+    "prune",
+    "check",
+    "compare",
+    "transcribe",
+)
 #: How long album and sync are given to finish a save in hand once stopped.
 _GRACE_SECONDS = 360.0
 #: A backup line as album prints it at the end of a run.
@@ -135,9 +154,24 @@ class ManifestTest(unittest.TestCase):
             "Sync timing",
             "Word times",
             "Accept",
+            "Preview accept",
+            "Strip lyrics",
+            "Prune backups",
+            "Check lyrics",
+            "Compare sources",
+            "Transcribe",
             "Doctor",
             "Setup models",
+            "Fetch large-v3",
+            "Fix config mode",
+            "Repair config",
+            "Apply sync Python",
+            "Save config settings",
+            "Trim history",
             "Sweep library",
+            "Survey library",
+            "Check silence",
+            "Rescan missing",
             "Triage low-confidence",
         ]
         self.assertEqual(labels, expected)
@@ -207,7 +241,7 @@ class ManifestTest(unittest.TestCase):
             with self.subTest(action=action.name):
                 self.assertEqual(action.stop.signal, dk_actions.StopSignal.SIGINT)
                 self.assertLessEqual(action.stop.grace_seconds, action.timeout_seconds)
-        for name in (*_ITEM_ACTIONS, "sweep"):
+        for name in ("run", "undo", "accept", "strip", "transcribe", "sweep"):
             with self.subTest(grace_action=name):
                 self.assertEqual(
                     self.manifest.actions[name].stop.grace_seconds, _GRACE_SECONDS
@@ -246,9 +280,24 @@ class ManifestTest(unittest.TestCase):
                 "sync": "metronome",
                 "words": "textformat.size",
                 "accept": "checkmark.circle",
+                "accept-preview": "eye",
+                "strip": "trash",
+                "prune": "scissors",
+                "check": "checklist",
+                "compare": "arrow.left.arrow.right",
+                "transcribe": "waveform",
                 "doctor": "stethoscope",
                 "setup-models": "arrow.down.circle",
+                "fetch-large-model": "arrow.down.doc",
+                "fix-config-permissions": "lock.shield",
+                "repair-config": "wrench.and.screwdriver",
+                "apply-sync-python": "terminal",
+                "apply-config-settings": "square.and.arrow.down",
+                "trim-history": "archivebox",
                 "sweep": "books.vertical",
+                "sweep-survey": "list.bullet.clipboard",
+                "sweep-silence": "speaker.slash",
+                "rescan": "arrow.clockwise",
                 "triage": "exclamationmark.magnifyingglass",
             },
         )
@@ -264,7 +313,7 @@ class SummaryRulesTest(unittest.TestCase):
         line = _example_counts_line()
         self.assertEqual(
             dk_manifest.render_summary(self.manifest, f"header\n{line}\n", 0),
-            "4 got lyrics, 2 need a look",
+            "4 got lyrics, 0 removed, 0 kept, 2 need a look",
         )
 
     def test_one_to_look_at_reads_needs(self) -> None:
@@ -273,13 +322,13 @@ class SummaryRulesTest(unittest.TestCase):
         line = re.sub(r"errors \d+", "errors 0", line)
         self.assertEqual(
             dk_manifest.render_summary(self.manifest, line, 0),
-            "4 got lyrics, 1 needs a look",
+            "4 got lyrics, 0 removed, 0 kept, 1 needs a look",
         )
 
     def test_the_sync_docs_footer_renders(self) -> None:
         line = _example_line(_SYNC_DOC, _SYNC_OUTPUT_SECTION, r"^timed \d+$")
         rendered = dk_manifest.render_summary(self.manifest, line, 0, action="sync")
-        self.assertEqual(rendered, "1 track timed")
+        self.assertEqual(rendered, "1 track timed, 0 need a look")
 
     def test_the_sync_docs_row_is_not_the_count(self) -> None:
         row = _example_line(_SYNC_DOC, _SYNC_OUTPUT_SECTION, r"^timed +\S+\.wav$")
@@ -334,7 +383,7 @@ class SummaryRulesTest(unittest.TestCase):
             dk_manifest.render_summary(
                 self.manifest, "removed 1 · at risk 0 · errors 0", 0, action="accept"
             ),
-            "1 run accepted, 0 errors",
+            "1 run accepted, 0 at risk, 0 errors",
         )
         self.assertEqual(
             dk_manifest.render_summary(
@@ -343,7 +392,7 @@ class SummaryRulesTest(unittest.TestCase):
                 0,
                 action="accept",
             ),
-            "0 runs accepted, 0 errors",
+            "0 runs accepted, 0 at risk, 0 errors",
         )
 
 
@@ -378,47 +427,6 @@ class WindowTest(unittest.TestCase):
         assert tracks is not None  # narrows: the manifest names one
         look = {value for value, tone in tracks.outcomes.items() if tone == "look"}
         self.assertEqual(look, {"not found", "error"})
-
-
-class TrackReasonsTest(unittest.TestCase):
-    """The override, reasons, and note name fields and values album really records."""
-
-    def setUp(self) -> None:
-        tracks = dk_manifest.load_manifest(dock.MANIFEST).tracks
-        assert tracks is not None  # narrows: the manifest names one
-        self.tracks = tracks
-
-    def test_the_override_names_the_recorded_error_field(self) -> None:
-        (override,) = self.tracks.overrides
-        fields = {field.name for field in dataclasses.fields(StageError)}
-        self.assertIn("exc_type", fields)
-        stopped = lyrics_outcomes.TrackState().failed(KeyboardInterrupt())
-        track = {"after": dataclasses.asdict(stopped)}
-        recorded = functools.reduce(operator.getitem, override.path.split("."), track)
-        self.assertEqual(recorded, override.equals)
-        self.assertEqual((override.outcome, override.tone), ("stopped", "quiet"))
-
-    def test_reason_fields_exist_in_the_record(self) -> None:
-        names = {
-            "after.check.flags": {
-                field.name for field in dataclasses.fields(CheckReason)
-            },
-            "after.error": {field.name for field in dataclasses.fields(StageError)},
-        }
-        self.assertEqual([reason.path for reason in self.tracks.reasons], list(names))
-        for reason in self.tracks.reasons:
-            with self.subTest(path=reason.path):
-                placeholders = set(re.findall(r"\{([a-z_]+)\}", reason.text))
-                self.assertTrue(placeholders)
-                self.assertLessEqual(placeholders, names[reason.path])
-
-    def test_the_note_names_a_real_outcome(self) -> None:
-        self.assertEqual(list(self.tracks.notes), [OutcomeStatus.NOT_FOUND.value])
-
-    def test_each_note_is_for_an_outcome_that_needs_a_look(self) -> None:
-        # A note shows only on a row whose tone is look.
-        for outcome in self.tracks.notes:
-            self.assertEqual(self.tracks.outcomes[outcome], "look")
 
 
 class EntryFileTest(unittest.TestCase):

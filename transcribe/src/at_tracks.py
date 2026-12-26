@@ -49,11 +49,11 @@ def containment_error(audio: Path, root: Path) -> str | None:
         inside = False
     if not inside or real_audio == real_root:
         return f"not under --path {root}"
-    if audio.is_symlink():
+    if album_kit.ak_run_folders.is_link_or_junction(audio):
         return "is a symbolic link"
     for current in audio.parents:
         if current == root or os.path.realpath(current) == real_root:
             return None
-        if current.is_symlink():
+        if album_kit.ak_run_folders.is_link_or_junction(current):
             return "is inside a symbolic link"
     return None  # pragma: no cover - real_audio is strictly inside real_root

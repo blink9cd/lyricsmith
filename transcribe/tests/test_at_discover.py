@@ -146,7 +146,7 @@ class ClassifyTest(IsolatedCase):
 
 
 class ClassifySeamTest(IsolatedCase):
-    """ClassifyTest's link outcomes, reached on every host through Path.is_symlink.
+    """ClassifyTest's link outcomes, reached on every host through os.lstat / is_link_entry.
 
     Windows needs a privilege to make a symlink, so there the real links are skipped.
     """
@@ -157,7 +157,10 @@ class ClassifySeamTest(IsolatedCase):
         self.regular.write_bytes(b"")
 
     def test_a_walked_link_is_linked_and_a_named_one_is_followed(self) -> None:
-        with mock.patch.object(Path, "is_symlink", return_value=True):
+        import stat
+
+        link_stat = os.stat_result((stat.S_IFLNK | 0o777,) + (0,) * 9)
+        with mock.patch.object(os, "lstat", return_value=link_stat):
             self.assertIs(
                 at_discover.classify(self.regular, named=False),
                 at_discover.Entry.LINKED,
@@ -165,4 +168,17 @@ class ClassifySeamTest(IsolatedCase):
             self.assertIs(
                 at_discover.classify(self.regular, named=True),
                 at_discover.Entry.AUDIO,
+            )
+
+    def test_classify_detects_ntfs_junction_as_linked(self) -> None:
+        import stat
+        from types import SimpleNamespace
+
+        junction_stat = SimpleNamespace(
+            st_mode=stat.S_IFREG | 0o644, st_reparse_tag=0xA0000003
+        )
+        with mock.patch.object(os, "lstat", return_value=junction_stat):
+            self.assertIs(
+                at_discover.classify(self.regular, named=False),
+                at_discover.Entry.LINKED,
             )

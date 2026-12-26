@@ -112,7 +112,9 @@ class UnchangedTrackTest(rb.UndoCase):
         slot = self.linked_track()
         report = self.undo()
         self.assertEqual([str(t.status) for t in report.tracks], ["unchanged"])
-        self.assertEqual(slot.readlink(), self.tmp / "shared.txt")
+        self.assertEqual(
+            Path(str(slot.readlink()).removeprefix("\\\\?\\")), self.tmp / "shared.txt"
+        )
 
     def test_a_link_put_back_counts_as_undone(self) -> None:
         slot = self.linked_track()
@@ -120,7 +122,9 @@ class UnchangedTrackTest(rb.UndoCase):
         slot.symlink_to(self.tmp / "elsewhere.txt")
         report = self.undo()
         self.assertEqual([str(t.status) for t in report.tracks], ["undone"])
-        self.assertEqual(slot.readlink(), self.tmp / "shared.txt")
+        self.assertEqual(
+            Path(str(slot.readlink()).removeprefix("\\\\?\\")), self.tmp / "shared.txt"
+        )
 
     def test_an_unchanged_track_is_still_marked_undone_in_the_record(self) -> None:
         manifest = self.back_up(self.track("01.mp3"), self.track("02.mp3"))

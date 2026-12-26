@@ -372,6 +372,52 @@ class MainDispatchTest(unittest.TestCase):
             self.assertEqual(
                 seen[0][2:], ["sweep", "--mode", "run", "--library", str(lib)]
             )
+            rescan_seen: list[list[str]] = []
+            rescan_refreshed: list[Path] = []
+
+            def record_rescan(argv: list[str]) -> int:
+                rescan_seen.append(argv)
+                return 0
+
+            def record_rescan_refresh(path: Path) -> int:
+                rescan_refreshed.append(path)
+                return 0
+
+            self.assertEqual(
+                ld_dispatch.main(
+                    [
+                        "--dispatch",
+                        "rescan",
+                        "--library",
+                        str(lib),
+                        "--rescan-days",
+                        "30",
+                        "--rescan-kinds",
+                        "missing,untimed",
+                        "--auto-tag-refresh",
+                    ],
+                    runner=record_rescan,
+                    refresh_fn=record_rescan_refresh,
+                ),
+                0,
+            )
+            self.assertIn("--since", rescan_seen[0])
+            self.assertIn("30", rescan_seen[0])
+            self.assertIn("--rescan-kinds", rescan_seen[0])
+            self.assertIn("missing,untimed", rescan_seen[0])
+            self.assertIn("--changed-list", rescan_seen[0])
+            self.assertEqual(len(rescan_refreshed), 1)
+            # Also cover rescan without optional args or auto-refresh.
+            rescan_seen.clear()
+            self.assertEqual(
+                ld_dispatch.main(
+                    ["--dispatch", "rescan"],
+                    runner=record_rescan,
+                    refresh_fn=record_rescan_refresh,
+                ),
+                0,
+            )
+            self.assertEqual(rescan_seen[0][2:], ["sweep", "--mode", "rescan"])
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(

@@ -67,3 +67,15 @@ class ReasonTallyTest(ef.ExpandCase):
         result = self.expand()
         self.assertEqual(result.code, 0, result.stderr)
         self.assertTrue(result.stdout.splitlines()[-1].startswith("expand: 1 expanded"))
+
+    def test_mkdtemp_oserror_records_failed_track_instead_of_crashing(self) -> None:
+        from unittest import mock
+
+        track = self.song("01 Kettle.mp3", ef.SUNG_TWICE)
+        self.listing(track)
+        with mock.patch.object(
+            se.tempfile, "mkdtemp", side_effect=OSError("no space left")
+        ):
+            result = self.expand()
+        self.assertEqual(result.code, 1)
+        self.assertIn("it could not be staged", result.stdout)

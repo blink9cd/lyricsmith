@@ -16,7 +16,11 @@ speech, and the tool was chosen and checked on spoken audio.
 1. **whisper.cpp**, MIT-licensed: `brew install whisper.cpp` puts `whisper-cli` on `PATH`.
    Elsewhere, build it from source and pass the program with `--whisper-cli`.
 2. **The models, once:** `python3.12 transcribe.py --mode fetch-models`. Any Python
-   3.12 or later runs the tool, which imports the standard library only. It fetches the two
+   3.12 or later runs full-mix transcription with no third-party Python packages (using
+   only the standard library and this project's shared libraries listed in
+   `../pyproject.toml`). `--vocals` additionally runs `sync`'s PyTorch stack in a child
+   process, and `--embed` invokes `album --offline` (see *Vocal-stem transcription
+   (`--vocals`) and embedding (`--embed`)* below). `fetch-models` downloads the two
    files every transcribe run uses: the turbo Whisper model and the voice-activity model. A
    third file is pinned, full large-v3, about 3.1 GB, which no transcribe run uses: the sync
    tool's hearing mode re-hears a sample with it (`../sync/sync.md`, *Hearing without

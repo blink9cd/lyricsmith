@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import sys
 import tempfile
 import unittest
@@ -10,6 +11,12 @@ from pathlib import Path
 from unittest import mock
 
 _DOCK_DIR = Path(__file__).resolve().parents[1]
+_READER_DIR = str(_DOCK_DIR.parent / "lyricsmith_project")
+sys.path[:] = [_READER_DIR, *(e for e in sys.path if e != _READER_DIR)]
+import lyricsmith_project  # noqa: E402 - project manifest bootstrap
+
+lyricsmith_project.add_shared_libraries()
+
 if str(_DOCK_DIR / "src") not in sys.path:
     sys.path.insert(0, str(_DOCK_DIR / "src"))
 
@@ -209,6 +216,62 @@ class FindTagRefreshTest(unittest.TestCase):
         )
         self.assertIsNone(cmd)
 
+    def test_default_search_root_targets_project_root_two_levels_up(self) -> None:
+        expected_root = Path(ld_tag_refresh.__file__).resolve().parents[2]
+        self.assertEqual(ld_tag_refresh.DEFAULT_SEARCH_ROOT, expected_root)
+        self.assertTrue((expected_root / "lyricsmith.py").is_file())
+        sibling = self.root / "tag_refresh" / "tag_refresh.py"
+        sibling.parent.mkdir(parents=True)
+        sibling.write_text("# stub\n", encoding="utf-8", newline="\n")
+        with mock.patch.object(ld_tag_refresh, "DEFAULT_SEARCH_ROOT", self.root):
+            cmd = ld_tag_refresh.find_tag_refresh(
+                None, python="py", which=lambda _: None
+            )
+        self.assertEqual(cmd, ["py", str(sibling)])
+
+    def test_posix_uid_and_mode_checks_refuse_foreign_and_writable_scripts(
+        self,
+    ) -> None:
+        script = self.root / "tag_refresh.py"
+        script.write_text("# stub\n", encoding="utf-8", newline="\n")
+
+        class _FakeStat:
+            def __init__(self, mode: int, uid: int) -> None:
+                self.st_mode = mode
+                self.st_uid = uid
+
+        with (
+            mock.patch.object(ld_tag_refresh.os, "name", "posix"),
+            mock.patch.object(ld_tag_refresh, "_current_uid", return_value=1000),
+        ):
+            with mock.patch.object(
+                Path, "lstat", return_value=_FakeStat(0o100700, 2000)
+            ):
+                self.assertFalse(ld_tag_refresh._is_safe_script(script))
+            with mock.patch.object(
+                Path, "lstat", return_value=_FakeStat(0o100720, 1000)
+            ):
+                self.assertFalse(ld_tag_refresh._is_safe_script(script))
+            with mock.patch.object(
+                Path,
+                "lstat",
+                autospec=True,
+                side_effect=lambda p: (
+                    _FakeStat(0o100700, 1000)
+                    if p == script
+                    else _FakeStat(0o040755, 1000)
+                ),
+            ):
+                self.assertTrue(ld_tag_refresh._is_safe_script(script))
+        # Non-POSIX hosts skip UID and POSIX mode checks.
+        with (
+            mock.patch.object(ld_tag_refresh.os, "name", "nt"),
+            mock.patch.object(Path, "lstat", return_value=_FakeStat(0o100777, 2000)),
+        ):
+            self.assertTrue(ld_tag_refresh._is_safe_script(script))
+        # Exercise the platform-specific uid helper on the active host.
+        self.assertIsInstance(ld_tag_refresh._current_uid(), int)
+
 
 class RunTagRefreshTest(unittest.TestCase):
     """Running ``tag_refresh`` on a non-empty changed-list file."""
@@ -330,6 +393,102 @@ class RunTagRefreshTest(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertEqual(seen, [["py", str(script), "--tracks-from", str(changed)]])
+
+    def test_read_regular_config_rejects_foreign_uid_on_posix(self) -> None:
+        config = self.root / ".config" / "lyricsmith" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            "[tag_refresh]\nauto = true\n", encoding="utf-8", newline="\n"
+        )
+        foreign_stat = os.stat_result(
+            (stat.S_IFREG | 0o600, 0, 0, 0, 9999, 0, 25, 0, 0, 0)
+        )
+        with (
+            mock.patch.object(os, "name", "posix"),
+            mock.patch.object(ld_tag_refresh, "_current_uid", return_value=1000),
+            mock.patch.object(
+                ld_tag_refresh, "default_config_path", return_value=config
+            ),
+            mock.patch.object(os, "fstat", return_value=foreign_stat),
+        ):
+            with self.assertRaises(OSError):
+                ld_tag_refresh.read_regular_config(config)
+            cfg = ld_tag_refresh.read_tag_refresh_config({"HOME": str(self.root)})
+        self.assertEqual(cfg, ld_tag_refresh.TagRefreshConfig())
+
+    def test_is_safe_script_rejects_foreign_or_writable_parent_dir_on_posix(
+        self,
+    ) -> None:
+        script = self.root / "bin" / "tag_refresh.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("# stub\n", encoding="utf-8", newline="\n")
+        good_file = os.stat_result((stat.S_IFREG | 0o700, 0, 0, 0, 1000, 0, 7, 0, 0, 0))
+        for label, bad_parent in (
+            (
+                "foreign",
+                os.stat_result((stat.S_IFDIR | 0o755, 0, 0, 0, 9999, 0, 0, 0, 0, 0)),
+            ),
+            (
+                "writable",
+                os.stat_result((stat.S_IFDIR | 0o777, 0, 0, 0, 1000, 0, 0, 0, 0, 0)),
+            ),
+            (
+                "symlink",
+                os.stat_result((stat.S_IFLNK | 0o777, 0, 0, 0, 1000, 0, 0, 0, 0, 0)),
+            ),
+        ):
+            with self.subTest(case=label):
+                with (
+                    mock.patch.object(os, "name", "posix"),
+                    mock.patch.object(
+                        ld_tag_refresh, "_current_uid", return_value=1000
+                    ),
+                    mock.patch.object(
+                        Path,
+                        "lstat",
+                        autospec=True,
+                        side_effect=lambda p, gf=good_file, bp=bad_parent: (
+                            gf if p == script else bp
+                        ),
+                    ),
+                ):
+                    self.assertFalse(ld_tag_refresh._is_safe_script(script))
+
+    def test_run_subprocess_strips_genius_access_token(self) -> None:
+        import bounded_run
+        import subprocess
+
+        seen_env: list[dict[str, str] | None] = []
+
+        def fake_run(
+            argv: list[str], *, timeout: float, env: dict[str, str] | None = None
+        ) -> subprocess.CompletedProcess[str]:
+            seen_env.append(env)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"GENIUS_ACCESS_TOKEN": "not-a-real-key", "LYRICSMITH_KEEP": "1"},
+            ),
+            mock.patch.object(bounded_run, "run_bounded", side_effect=fake_run),
+        ):
+            code = ld_tag_refresh._run_subprocess(["tag_refresh"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(seen_env), 1)
+        self.assertIsNotNone(seen_env[0])
+        assert seen_env[0] is not None
+        self.assertNotIn("GENIUS_ACCESS_TOKEN", seen_env[0])
+        self.assertEqual(seen_env[0].get("LYRICSMITH_KEEP"), "1")
+
+    def test_is_safe_parent_dir_handles_oserror_and_root_owned_dir(self) -> None:
+        parent = self.root / "parent"
+        parent.mkdir()
+        root_dir = os.stat_result((stat.S_IFDIR | 0o755, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        with mock.patch.object(Path, "lstat", return_value=root_dir):
+            self.assertTrue(ld_tag_refresh._is_safe_parent_dir(parent, 1000))
+        with mock.patch.object(Path, "lstat", side_effect=OSError("denied")):
+            self.assertFalse(ld_tag_refresh._is_safe_parent_dir(parent, 1000))
 
 
 if __name__ == "__main__":  # pragma: no cover - direct test entry point

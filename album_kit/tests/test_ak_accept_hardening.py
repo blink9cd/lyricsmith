@@ -123,8 +123,9 @@ class AcceptHardeningTest(unittest.TestCase):
         library.mkdir()
         outside = self.tmp / "outside"
         outside.mkdir()
-        linked = library / "bad\x1b[31malbum"
-        os.symlink(outside, linked)
+        # A path outside library triggers the skipped-album notice without needing
+        # control characters in an on-disk filename (which Windows rejects).
+        linked = outside / "bad\x1b[31malbum"
         notices: list[str] = []
         ak_accept.accept_library(
             library,

@@ -14,6 +14,8 @@ import os
 import stat
 from pathlib import Path
 
+import at_located  # noqa: F401 - puts shared libraries on sys.path
+import album_kit
 from at_types import LRC_SUFFIX, TXT_SUFFIX
 
 
@@ -71,7 +73,7 @@ def classify(path: Path, *, named: bool) -> Entry:
     whole bound on a FIFO and read a device without end. An entry that cannot be
     stat'ed raises OSError, for the caller to report.
     """
-    if not named and path.is_symlink():
+    if not named and album_kit.ak_files.is_link_entry(os.lstat(path)):
         return Entry.LINKED
     return Entry.AUDIO if stat.S_ISREG(os.stat(path).st_mode) else Entry.NOT_REGULAR
 

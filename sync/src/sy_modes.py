@@ -32,6 +32,7 @@ import sy_models
 import sy_plan
 import sy_record
 import sy_summary
+import sy_whisper_cli
 import sweep_report
 from lyrics_album import deferred_interrupt
 from at_modes import NOT_REGULAR_DETAIL, say
@@ -56,12 +57,9 @@ from sy_types import (
 )
 
 FFMPEG: Final = "ffmpeg"
-#: The program the child hears the vocals with, found on PATH as the transcribe tool
-#: finds it.
-WHISPER_CLI: Final = "whisper-cli"
-#: The transcribe tool's folder, whose name is its dispatcher command and, with
-#: ``.py``, its entry file's: the setup check names its model fetch by them.
-TRANSCRIBE_DIR: Final = Path(at_engine.__file__).resolve().parents[1]
+#: Re-exported for callers importing ``WHISPER_CLI`` or ``TRANSCRIBE_DIR`` from here.
+WHISPER_CLI: Final = sy_whisper_cli.WHISPER_CLI
+TRANSCRIBE_DIR: Final = sy_whisper_cli.TRANSCRIBE_DIR
 REQUIREMENTS: Final = Path(__file__).resolve().parent.parent / "requirements-sync.txt"
 
 
@@ -89,40 +87,13 @@ def real_seams(album_entry: Path) -> Seams:
     )
 
 
-def find_whisper_cli(seams: Seams) -> Path | None:
-    """whisper-cli as PATH finds it, absolute, so the program checked is the one run."""
-    found = seams.which(WHISPER_CLI)
-    return None if found is None else Path(found).absolute()
+def find_whisper_cli(seams: Seams, configured: Path | None = None) -> Path | None:
+    """Return *configured* when valid, else ``whisper-cli`` found on PATH."""
+    return sy_whisper_cli.find_whisper_cli(seams.which, configured)
 
 
-def transcribe_prog(prog: Sequence[str]) -> tuple[str, ...]:
-    """The transcribe tool's words: ``<dispatcher> transcribe``, else its entry file's name.
-
-    Only a dispatched run's *prog* is more than one word.
-    """
-    name = TRANSCRIBE_DIR.name
-    return (f"{name}.py",) if len(prog) < 2 else (*prog[:-1], name)
-
-
-def _whisper_problems(
-    options: Options, whisper_cli: Path | None, prog: Sequence[str]
-) -> list[str]:
-    """Why the child could not hear the vocals: no whisper-cli, or a whisper model."""
-    problems = []
-    if whisper_cli is None:
-        problems.append(f"{WHISPER_CLI} is not on PATH: brew install whisper.cpp")
-    # Only the models this run hears with; read at call time, so a stand-in counts.
-    hears_with = options.whisper_model or at_models.WHISPER_MODEL_NAME
-    models = sy_models.model_problems(
-        options.whisper_model_dir, at_models.run_models(hears_with)
-    )
-    if models:
-        words = [*transcribe_prog(prog), "--mode", "fetch-models", "--model-dir"]
-        words.append(str(options.whisper_model_dir))
-        if hears_with != at_models.WHISPER_MODEL_NAME:  # fetched only when named
-            words += ["--whisper-model", hears_with]
-        problems += [*models, f"fetch them: {shlex.join(words)}"]
-    return problems
+transcribe_prog = sy_whisper_cli.transcribe_prog
+_whisper_problems = sy_whisper_cli.whisper_problems
 
 
 def setup_problems(
@@ -244,7 +215,7 @@ def run_mode(
         raise SetupError("--path is required in run mode")
     listed, unread = _read_listed(options.by_hand_list)
     store, unread_store = sy_heard_dir.read_store(options.heard_dir)
-    whisper_cli = find_whisper_cli(seams)
+    whisper_cli = find_whisper_cli(seams, options.whisper_cli)
     problems = [
         *setup_problems(path, options, seams, prog, whisper_cli),
         *unread,
@@ -378,6 +349,7 @@ def _time_each(
             notes.clear()
             if options.progress_lines:
                 say(sy_summary.progress_line(index, len(plans)))
+        kept.flush()
     except KeyboardInterrupt:
         # Not swallowed: the caller prints the footer with the album commands for
         # what was written, embeds nothing, and exits 130.
@@ -387,13 +359,12 @@ def _time_each(
                 results.append(landed)
                 results[-1] = kept.record(plans[len(results) - 1], landed)
                 notes[:] = results[-1].detail
-        with sy_in_hand.absorbed_interrupt():
+            kept.flush()
             _say_stopped(in_hand, root, kept.recorder)
         return results, True
     except Exception:
-        _say_stopped(
-            in_hand, root, kept.recorder
-        )  # what was removed is named before the traceback
+        kept.flush()
+        _say_stopped(in_hand, root, kept.recorder)
         raise
     return results, False
 

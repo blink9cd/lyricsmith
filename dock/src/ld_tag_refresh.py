@@ -37,6 +37,23 @@ TAG_REFRESH_TIMEOUT_S: Final = 300.0
 MAX_CONFIG_BYTES: Final = 1_048_576
 #: POSIX group/world write bits that disqualify a config or script from auto-execution.
 _GROUP_WORLD_WRITE: Final = stat.S_IWGRP | stat.S_IWOTH
+#: Genius token variable never forwarded to the external ``tag_refresh`` helper.
+GENIUS_TOKEN_ENV: Final = "GENIUS_ACCESS_TOKEN"
+#: Default sibling discovery root: the project root two levels above ``dock/src/``.
+DEFAULT_SEARCH_ROOT: Final = Path(__file__).resolve().parents[2]
+
+
+if sys.platform == "win32":
+
+    def _current_uid() -> int:  # pragma: only-on win32
+        """No POSIX UID on Windows; POSIX checks are skipped on non-POSIX hosts."""
+        return -1
+
+else:  # pragma: only-on posix
+
+    def _current_uid() -> int:
+        """Return the running process's real POSIX user ID."""
+        return os.getuid()
 
 
 @dataclass(frozen=True)
@@ -70,8 +87,10 @@ def read_regular_config(path: Path) -> tuple[bytes, int] | None:
         return None
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode):  # pragma: only-on posix
             raise OSError(f"{path} is not a regular file")
+        if os.name == "posix" and info.st_uid != _current_uid():
+            raise OSError(f"{path} is not owned by the current user")
         with os.fdopen(fd, "rb") as handle:
             fd = -1
             data = handle.read(MAX_CONFIG_BYTES + 1)
@@ -125,16 +144,40 @@ def _script_command(path: Path, python: str) -> list[str]:
     return [str(path)]
 
 
+def _is_safe_parent_dir(parent: Path, uid: int) -> bool:
+    """Return True when *parent* itself is a non-link dir private to *uid* (or root).
+
+    Checks only the script's immediate parent directory (not higher ancestors such as
+    shared system roots or sticky temp dirs) so a script inside a user-private folder
+    cannot be swapped via directory rename.
+    """
+    try:
+        info = parent.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    if info.st_uid not in (uid, 0):
+        return False
+    return not (stat.S_IMODE(info.st_mode) & _GROUP_WORLD_WRITE)
+
+
 def _is_safe_script(path: Path) -> bool:
-    """Return True when *path* is a non-symlink regular file not writable by others."""
+    """Return True when *path* is a non-link regular file private to this POSIX user."""
     try:
         info = path.lstat()
     except OSError:
         return False
     if not stat.S_ISREG(info.st_mode):
         return False
-    if os.name == "posix" and (stat.S_IMODE(info.st_mode) & _GROUP_WORLD_WRITE):
-        return False
+    if os.name == "posix":
+        uid = _current_uid()
+        if info.st_uid != uid:
+            return False
+        if stat.S_IMODE(info.st_mode) & _GROUP_WORLD_WRITE:
+            return False
+        if not _is_safe_parent_dir(path.parent, uid):
+            return False
     return True
 
 
@@ -157,11 +200,16 @@ def find_tag_refresh(
     on_path = which("tag_refresh")
     if on_path:
         return [on_path]
-    root = Path(__file__).resolve().parent if search_root is None else search_root
+    root = DEFAULT_SEARCH_ROOT if search_root is None else search_root
     sibling = _discover_sibling_script(root)
     if sibling is not None:
         return [python, str(sibling)]
     return None
+
+
+def _child_environment(environ: Mapping[str, str]) -> dict[str, str]:
+    """Return a copy of *environ* without ``GENIUS_ACCESS_TOKEN``."""
+    return {name: value for name, value in environ.items() if name != GENIUS_TOKEN_ENV}
 
 
 def _run_subprocess(
@@ -171,7 +219,11 @@ def _run_subprocess(
     import bounded_run
 
     try:
-        done = bounded_run.run_bounded(argv, timeout=TAG_REFRESH_TIMEOUT_S)
+        done = bounded_run.run_bounded(
+            argv,
+            timeout=TAG_REFRESH_TIMEOUT_S,
+            env=_child_environment(os.environ),
+        )
     except (subprocess.TimeoutExpired, OSError) as error:
         print(
             f"auto tag_refresh: failed to run tag_refresh ({type(error).__name__})",
@@ -227,13 +279,15 @@ def refresh_if_enabled(
     *,
     environ: Mapping[str, str] | None = None,
     python: str = sys.executable,
+    script_override: Path | None = None,
     runner: Callable[[list[str]], int] = _run_subprocess,
     notice: Callable[[str], None] = _default_notice,
 ) -> int:
     """Discover ``tag_refresh`` using *environ* config and run it on *changed_list*."""
     env = os.environ if environ is None else environ
     config = read_tag_refresh_config(env)
-    prefix = find_tag_refresh(config.script, python=python)
+    chosen = script_override if script_override is not None else config.script
+    prefix = find_tag_refresh(chosen, python=python)
     return run_tag_refresh(
         changed_list, command_prefix=prefix, runner=runner, notice=notice
     )

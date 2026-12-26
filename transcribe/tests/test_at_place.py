@@ -98,7 +98,8 @@ class PlaceTest(IsolatedCase):
         ttml.write_bytes(wt.sealed("1.0", wt.digest(b"old\n"), b"<tt/>\n"))
         with self.assertRaises(at_place.TxtNotPlacedError) as caught:
             self.place(workdir, "NEW\n")
-        self.assertIn("No such file", str(caught.exception))
+        self.assertIsInstance(caught.exception.__cause__, FileNotFoundError)
+        self.assertIn("out.txt", str(caught.exception))
         self.assertEqual(
             caught.exception.notes,
             ("removed one.ttml: its word times were of an earlier .lrc",),

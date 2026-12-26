@@ -128,12 +128,12 @@ class SyncDockLinesTest(SyncRunCase):
         code, out = self.run_sync()
         self.assertEqual(code, 0, out)
         self.assertIn("embedded: ", out)
-        self.assertEqual(self.render(out, code), "2 tracks timed")
+        self.assertEqual(self.render(out, code), "2 tracks timed, 0 need a look")
 
     def test_one_track_timed_reads_track(self) -> None:
         self.audio[1].with_suffix(".txt").unlink()
         code, out = self.run_sync()
-        self.assertEqual(self.render(out, code), "1 track timed")
+        self.assertEqual(self.render(out, code), "1 track timed, 0 need a look")
 
     def test_a_row_naming_a_timed_track_is_never_the_count(self) -> None:
         _, out = self.run_sync()
@@ -146,7 +146,7 @@ class SyncDockLinesTest(SyncRunCase):
             audio.with_suffix(".txt").unlink()
         code, out = self.run_sync()
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.render(out, code), "0 tracks timed")
+        self.assertEqual(self.render(out, code), "0 tracks timed, 0 need a look")
 
     def test_a_stopped_run_keeps_its_count_and_its_exit(self) -> None:
         timed = sy_cases.fake_child(sy_cases.reply_for(LINES))
@@ -161,7 +161,9 @@ class SyncDockLinesTest(SyncRunCase):
 
         code, out = self.run_sync(dataclasses.replace(self.seams(), run=child))
         self.assertEqual(code, EXIT_INTERRUPTED)
-        self.assertEqual(self.render(out, code), "1 track timed, exit 130")
+        self.assertEqual(
+            self.render(out, code), "1 track timed, 0 need a look, exit 130"
+        )
 
     def test_progress_lines_count_each_finished_track(self) -> None:
         code, out = self.run_sync(progress_lines=True)
@@ -200,7 +202,7 @@ class SyncDockLinesTest(SyncRunCase):
 
     def test_the_summary_still_renders_with_progress_lines(self) -> None:
         code, out = self.run_sync(progress_lines=True)
-        self.assertEqual(self.render(out, code), "2 tracks timed")
+        self.assertEqual(self.render(out, code), "2 tracks timed, 0 need a look")
 
     def test_the_sync_record_rule_finds_the_written_record(self) -> None:
         code, out = self.run_sync()
@@ -235,28 +237,35 @@ class SyncCountLineTest(sy_cases.IsolatedCase):
 
     def test_one_track_timed(self) -> None:
         line = self.counted(Outcome.TIMED, Outcome.SKIP_NOT_SUNG, Outcome.SKIP_NOT_SUNG)
-        self.assertEqual(line, "1 track timed")
+        self.assertEqual(line, "1 track timed, 0 need a look")
 
     def test_none_timed_reads_zero(self) -> None:
         line = self.counted(Outcome.SKIP_NOT_SUNG, Outcome.SKIP_NOT_SUNG)
-        self.assertEqual(line, "0 tracks timed")
+        self.assertEqual(line, "0 tracks timed, 0 need a look")
 
     def test_nothing_to_time_reads_zero(self) -> None:
-        self.assertEqual(self.counted(), "0 tracks timed")
+        self.assertEqual(self.counted(), "0 tracks timed, 0 need a look")
 
     def test_each_outcome_alone(self) -> None:
         for outcome in Outcome:
-            expected = "1 track timed" if outcome is Outcome.TIMED else "0 tracks timed"
+            timed = 1 if outcome is Outcome.TIMED else 0
+            noun = "track" if timed == 1 else "tracks"
+            look = 1 if outcome in (Outcome.LOW_CONFIDENCE, Outcome.NOT_SUNG) else 0
+            verb = "needs" if look == 1 else "need"
+            expected = f"{timed} {noun} timed, {look} {verb} a look"
             with self.subTest(outcome=outcome.value):
                 self.assertEqual(self.counted(outcome), expected)
 
     def test_every_outcome_at_once(self) -> None:
-        self.assertEqual(self.counted(*Outcome, Outcome.TIMED), "2 tracks timed")
+        self.assertEqual(
+            self.counted(*Outcome, Outcome.TIMED), "2 tracks timed, 2 need a look"
+        )
 
     def test_a_stopped_run_keeps_its_exit(self) -> None:
         line = sy_summary.count_line(results_of(Outcome.SKIP_LINKED))
         self.assertEqual(
-            self.render(line, EXIT_INTERRUPTED), "0 tracks timed, exit 130"
+            self.render(line, EXIT_INTERRUPTED),
+            "0 tracks timed, 0 need a look, exit 130",
         )
 
     def test_only_the_count_line_of_a_whole_footer_counts(self) -> None:
@@ -273,7 +282,9 @@ class SyncCountLineTest(sy_cases.IsolatedCase):
         footer += sy_summary.by_hand_lines(2, ROOT / "by-hand.tsv")
         footer.append(sy_summary.interrupted_line(3))
         rows = [line for row in results for line in sy_summary.result_lines(row, ROOT)]
-        self.assertEqual(self.render("\n".join([*rows, *footer])), "2 tracks timed")
+        self.assertEqual(
+            self.render("\n".join([*rows, *footer])), "2 tracks timed, 2 need a look"
+        )
 
     def test_rows_alone_are_never_the_count(self) -> None:
         for outcome in Outcome:
@@ -316,16 +327,19 @@ class WordsDockLinesTest(SyncRunCase):
     def test_each_press_counts_what_it_timed_and_what_it_filled_in(self) -> None:
         words = [audio.with_suffix(".ttml") for audio in self.audio]
         self.assertEqual(
-            self.run_words(), "2 tracks timed, word times added to 0 timed before"
+            self.run_words(),
+            "2 tracks timed, word times added to 0 timed before, 0 need a look",
         )
         for path in words:
             path.unlink()
         self.assertEqual(
-            self.run_words(), "0 tracks timed, word times added to 2 timed before"
+            self.run_words(),
+            "0 tracks timed, word times added to 2 timed before, 0 need a look",
         )
         self.assertTrue(all(path.is_file() for path in words))
         self.assertEqual(
-            self.run_words(), "0 tracks timed, word times added to 0 timed before"
+            self.run_words(),
+            "0 tracks timed, word times added to 0 timed before, 0 need a look",
         )
 
     def test_one_run_can_do_both(self) -> None:
@@ -334,7 +348,8 @@ class WordsDockLinesTest(SyncRunCase):
         self.audio[0].with_suffix(".ttml").unlink()
         self.audio[1].with_suffix(".ttml").unlink()
         self.assertEqual(
-            self.run_words(), "1 track timed, word times added to 1 timed before"
+            self.run_words(),
+            "1 track timed, word times added to 1 timed before, 0 need a look",
         )
 
 
@@ -356,18 +371,23 @@ class WordsCountLineTest(sy_cases.IsolatedCase):
 
     def test_nothing_to_time_reads_zero(self) -> None:
         self.assertEqual(
-            self.counted(), "0 tracks timed, word times added to 0 timed before"
+            self.counted(),
+            "0 tracks timed, word times added to 0 timed before, 0 need a look",
         )
 
     def test_each_outcome_alone(self) -> None:
-        expected = {
-            Outcome.TIMED: "1 track timed, word times added to 0 timed before",
-            Outcome.WORDS_ADDED: "0 tracks timed, word times added to 1 timed before",
-        }
-        neither = "0 tracks timed, word times added to 0 timed before"
         for outcome in Outcome:
+            timed = 1 if outcome is Outcome.TIMED else 0
+            added = 1 if outcome is Outcome.WORDS_ADDED else 0
+            look = 1 if outcome in (Outcome.LOW_CONFIDENCE, Outcome.NOT_SUNG) else 0
+            noun = "track" if timed == 1 else "tracks"
+            verb = "needs" if look == 1 else "need"
+            expected = (
+                f"{timed} {noun} timed, word times added to {added} timed before, "
+                f"{look} {verb} a look"
+            )
             with self.subTest(outcome=outcome.value):
-                self.assertEqual(self.counted(outcome), expected.get(outcome, neither))
+                self.assertEqual(self.counted(outcome), expected)
 
     def test_each_count_beside_every_other_outcome(self) -> None:
         for absent in (None, Outcome.TIMED, Outcome.WORDS_ADDED):
@@ -377,14 +397,17 @@ class WordsCountLineTest(sy_cases.IsolatedCase):
             with self.subTest(absent=absent):
                 self.assertEqual(
                     self.counted(*seen),
-                    f"{timed} timed, word times added to {added} timed before",
+                    f"{timed} timed, word times added to {added} timed before, 2 need a look",
                 )
 
     def test_counts_of_more_than_one_digit(self) -> None:
         line = self.counted(
             *[Outcome.TIMED] * 12, Outcome.RETIMED, *[Outcome.WORDS_ADDED] * 10
         )
-        self.assertEqual(line, "12 tracks timed, word times added to 10 timed before")
+        self.assertEqual(
+            line,
+            "12 tracks timed, word times added to 10 timed before, 0 need a look",
+        )
 
     def test_rows_and_later_footer_lines_are_never_the_count(self) -> None:
         for outcome in Outcome:

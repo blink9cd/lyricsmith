@@ -33,11 +33,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+import lyrics_files
 from lyrics_model import ConfigError
 from lyrics_records import KeyOrigin, KeyResolution, Secret
 
 #: The Genius library's own variable for its client access token.
 GENIUS_TOKEN_ENV = "GENIUS_ACCESS_TOKEN"
+#: Maximum bytes read from a config file to bound memory use.
+MAX_CONFIG_BYTES = 1_048_576
 #: The XDG base directory for configuration; relative or empty values are ignored.
 XDG_CONFIG_ENV = "XDG_CONFIG_HOME"
 #: The default file's place under the configuration base directory.
@@ -111,10 +114,15 @@ def _token_in(document: Mapping[str, object]) -> str | None:
     return token.strip()
 
 
-def _read_document(path: Path) -> Mapping[str, object]:
-    """The parsed file at *path*; `ConfigError` naming the path and the error's type alone."""
+def _read_document(path: Path) -> tuple[Mapping[str, object], int]:
+    """The parsed file and permission mode at *path* from one open; `ConfigError` on error."""
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
+        raw, mode = lyrics_files.read_regular_with_mode(
+            path, MAX_CONFIG_BYTES + 1, follow=False
+        )
+        if len(raw) > MAX_CONFIG_BYTES:
+            raise OSError(f"{path} exceeds {MAX_CONFIG_BYTES} bytes")
+        return tomllib.loads(raw.decode("utf-8")), mode
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ConfigError(f"{path}: cannot be read ({type(error).__name__})") from None
 
@@ -159,27 +167,30 @@ def _genres_in(document: Mapping[str, object], path: Path) -> tuple[str, ...] | 
     return tuple(genres)
 
 
+def _load_token_with_mode(path: Path) -> tuple[Secret | None, int]:
+    """The key and permission mode from one open of *path*."""
+    document, mode = _read_document(path)
+    _require_a_table(document, path)
+    token = _token_in(document)
+    return (Secret(token) if token is not None else None), mode
+
+
 def load_token(path: Path) -> Secret | None:
     """The key in the config file at *path*, or None when it holds only ``[no_lyrics]``.
 
     Raise `ConfigError` naming the path and what was wrong, never the value: a parse
     error is reported by its type alone, since its message may quote the line.
     """
-    document = _read_document(path)
-    _require_a_table(document, path)
-    token = _token_in(document)
-    return Secret(token) if token is not None else None
+    secret, _ = _load_token_with_mode(path)
+    return secret
 
 
-def permission_warnings(path: Path, *, posix: bool = _IS_POSIX) -> tuple[str, ...]:
-    """One warning when the key file at *path* is readable by group or others.
-
-    Off POSIX the bits do not describe who can read the file, so nothing is said.
-    """
-    if not posix:
-        return ()
-    mode = stat.S_IMODE(path.stat().st_mode)
-    if not mode & _SHARED_READ_BITS:
+def _warnings_for_mode(
+    path: Path, mode: int, *, posix: bool | None = None
+) -> tuple[str, ...]:
+    """One warning when *mode* lets group or others read *path* on POSIX."""
+    on_posix = _IS_POSIX if posix is None else posix
+    if not on_posix or not mode & _SHARED_READ_BITS:
         return ()
     return (
         f"{path} is readable by other users (mode {mode:o}); "
@@ -187,20 +198,35 @@ def permission_warnings(path: Path, *, posix: bool = _IS_POSIX) -> tuple[str, ..
     )
 
 
-def _resolved(secret: Secret | None, origin: KeyOrigin, path: Path) -> KeyResolution:
+def permission_warnings(path: Path, *, posix: bool | None = None) -> tuple[str, ...]:
+    """One warning when the key file at *path* is readable by group or others.
+
+    Off POSIX the bits do not describe who can read the file, so nothing is said.
+    """
+    on_posix = _IS_POSIX if posix is None else posix
+    if not on_posix:
+        return ()
+    info = lyrics_files.stat_regular(path, follow=False)
+    return _warnings_for_mode(path, stat.S_IMODE(info.st_mode), posix=True)
+
+
+def _resolved(
+    secret: Secret | None, origin: KeyOrigin, path: Path, mode: int
+) -> KeyResolution:
     """*secret* from the file at *path* as a resolution.
 
-    It is absent with no warning when *secret* is None, else carrying the file's
-    permission warnings.
+    It is absent with no warning when *secret* is None, else carrying the permission
+    warnings for *mode* read from the same opened descriptor.
     """
     if secret is None:
         return KeyResolution(None, KeyOrigin.ABSENT, path)
-    return KeyResolution(secret, origin, path, permission_warnings(path))
+    return KeyResolution(secret, origin, path, _warnings_for_mode(path, mode))
 
 
 def _from_explicit(config: Path) -> KeyResolution:
     """Step 1: the named file, the only source once named."""
-    return _resolved(load_token(config), KeyOrigin.ARGUMENT, config)
+    secret, mode = _load_token_with_mode(config)
+    return _resolved(secret, KeyOrigin.ARGUMENT, config, mode)
 
 
 def _from_default_file(path: Path) -> KeyResolution:
@@ -208,10 +234,10 @@ def _from_default_file(path: Path) -> KeyResolution:
     if not path.exists():
         return KeyResolution(None, KeyOrigin.ABSENT, path)
     try:
-        secret = load_token(path)
+        secret, mode = _load_token_with_mode(path)
     except ConfigError as error:
         return KeyResolution(None, KeyOrigin.ABSENT, path, (str(error),))
-    return _resolved(secret, KeyOrigin.CONFIG_FILE, path)
+    return _resolved(secret, KeyOrigin.CONFIG_FILE, path, mode)
 
 
 class ResolveGeniusKey(Protocol):
@@ -253,14 +279,15 @@ def _from_files[T](
     A named file holding no table is refused; the default file's problems are warnings.
     """
     if config is not None:
-        document = _read_document(config)
+        document, _ = _read_document(config)
         _require_a_table(document, config)
         return read(document, config), ()
     path = default_config_path(environ)
     if not path.exists():
         return None, ()
     try:
-        return read(_read_document(path), path), ()
+        document, _ = _read_document(path)
+        return read(document, path), ()
     except ConfigError as error:
         return None, (str(error),)
 

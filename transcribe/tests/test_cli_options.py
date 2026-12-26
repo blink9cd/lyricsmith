@@ -124,14 +124,14 @@ class OptionsTest(IsolatedCase):
         self.assertIn("does not exist", err.getvalue())
 
     def test_a_sidecar_as_the_path_is_refused_in_any_case(self) -> None:
-        # A .lrc or .txt named by --path would be its own output.
-        for name in ("a.lrc", "a.txt", "A.LRC", "b.Txt"):
+        # A .lrc, .txt, or .ttml named by --path is a sidecar, not audio.
+        for name in ("a.lrc", "a.txt", "a.ttml", "A.LRC", "b.Txt", "C.TTML"):
             with self.subTest(name=name):
                 sidecar = self.root / name
                 sidecar.write_text("", encoding="utf-8", newline="\n")
                 with self.assertRaises(at_types.SetupError) as caught:
                     self.resolve("--path", str(sidecar))
-                self.assertIn("is a .lrc or .txt", str(caught.exception))
+                self.assertIn("sidecar", str(caught.exception))
 
     def test_a_folder_named_like_a_sidecar_is_walked(self) -> None:
         folder = self.root / "odd.lrc"

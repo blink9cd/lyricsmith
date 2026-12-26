@@ -283,3 +283,16 @@ class NetrcTest(fixtures.IsolatedCase):
             self.assertTrue(session.trust_env)
             request = requests.PreparedRequest()
             self.assertIs(lh.send_unchanged(request), request)
+
+    def test_deeply_nested_json_recursion_error_is_provider_error(self) -> None:
+        def answer(request: requests.PreparedRequest) -> requests.Response:
+            return http_fakes.response(request, 200, b"{}")
+
+        with (
+            lh.new_session() as session,
+            http_fakes.transport(answer),
+            mock.patch.object(lh.json, "loads", side_effect=RecursionError("depth")),
+            self.assertRaises(lp.ProviderError) as raised,
+        ):
+            lh.get_json(session, URL, {}, lm.Source.LRCLIB)
+        self.assertEqual(raised.exception.detail, lh.REPLY_NOT_JSON)

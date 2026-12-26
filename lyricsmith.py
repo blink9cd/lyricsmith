@@ -37,7 +37,13 @@ import stdio_utf8  # noqa: E402 - import follows the sys.path bootstrap above
 
 #: Each command, and the tool folder (and entry module) that answers it.
 COMMANDS: Final[Mapping[str, str]] = MappingProxyType(
-    {"album": "album", "sweep": "sweep", "transcribe": "transcribe", "sync": "sync"}
+    {
+        "album": "album",
+        "sweep": "sweep",
+        "transcribe": "transcribe",
+        "sync": "sync",
+        "fetch": "fetch",
+    }
 )
 #: Each command's one line in the dispatcher's help; the tool's own --help says the rest.
 _SUMMARIES: Final[Mapping[str, str]] = MappingProxyType(
@@ -48,6 +54,7 @@ _SUMMARIES: Final[Mapping[str, str]] = MappingProxyType(
         "without synced lyrics",
         "transcribe": "transcribe audio offline into a timed .lrc and a plain .txt",
         "sync": "time a track's untimed lyrics against its audio, offline, into a .lrc",
+        "fetch": "look up one track's lyrics read-only and print JSON on stdout",
     }
 )
 #: The program name the dispatcher hands a tool is this word, then the command's: the

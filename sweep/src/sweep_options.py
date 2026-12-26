@@ -40,7 +40,7 @@ import sweep_child
 import sweep_report
 import sweep_run
 from lyrics_exit import EXIT_OK, EXIT_RECORD_NOT_WRITTEN
-from sweep_more_modes import MODE_PASTE, OptionSpec
+from sweep_more_modes import MODE_PASTE, MODE_RESCAN, OptionSpec
 
 MODE_SURVEY, MODE_RUN, MODE_ACCEPT = "survey", "run", "accept"
 MODE_SILENCE, MODE_FIX_TEXT = "silence", "fix-text"
@@ -223,7 +223,7 @@ def refuse_misplaced(parser: argparse.ArgumentParser, args: argparse.Namespace) 
     )
     if args.mode == MODE_SURVEY:
         _refuse_set(parser, args, _RUN_ONLY)
-    if args.mode not in CHILD_MODES:
+    if args.mode not in (*CHILD_MODES, MODE_RESCAN):
         _refuse_defaulted(parser, args)
     if args.mode in _REFUSED_BY:
         _refuse_set(parser, args, _REFUSED_BY[args.mode])

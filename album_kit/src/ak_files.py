@@ -164,7 +164,7 @@ def _refuse_unless_regular(
     *,
     block: bool = False,
     looked: os.stat_result | None = None,
-) -> None:
+) -> os.stat_result:
     """Raise `NotRegularFileError` unless *descriptor* is a regular file; close it on error.
 
     Told by the opened descriptor's own `fstat`, so a file swapped since it was looked
@@ -173,7 +173,8 @@ def _refuse_unless_regular(
     and file number), else `SwappedFileError`: a link swapped in between the look and
     an open that followed it (Windows has no ``O_NOFOLLOW``) leads to another file.
     With *block*, blocking is then turned back on. Any error raised here, a refusal
-    or a failed reset alike, closes *descriptor* first, so one never leaks.
+    or a failed reset alike, closes *descriptor* first, so one never leaks. Returns the
+    opened descriptor's ``os.fstat`` result.
     """
     try:
         opened = os.fstat(descriptor)
@@ -183,6 +184,7 @@ def _refuse_unless_regular(
             raise SwappedFileError(f"{path.name} changed while it was opened")
         if block:
             _turn_blocking_on(descriptor)
+        return opened
     except BaseException:
         os.close(descriptor)
         raise
@@ -191,9 +193,40 @@ def _refuse_unless_regular(
 def _turn_blocking_on(descriptor: int) -> None:
     """Make *descriptor*, opened without blocking, block as a plain open's would."""
     # Windows has no O_NONBLOCK, so it has nothing to turn back off.
-    if sys.platform == "win32":
+    if sys.platform == "win32":  # pragma: only-on win32
         return
-    os.set_blocking(descriptor, True)
+    else:  # pragma: only-on posix
+        os.set_blocking(descriptor, True)
+
+
+def read_regular_with_mode(
+    path: Path, limit: int = _WHOLE, *, follow: bool = True
+) -> tuple[bytes, int]:
+    """Return ``(data, mode)`` from one open of the regular file at *path*.
+
+    Enforces the same look, non-blocking open, regular-file check, and optional
+    no-follow identity guard as `read_regular`, and reads ``stat.S_IMODE`` from the
+    same opened descriptor so callers inspecting permissions never re-open *path*.
+    """
+    looked = _look(path, follow=follow)
+    descriptor = os.open(path, read_flags() | (0 if follow else _NO_FOLLOW))
+    # Told before `fdopen`, which itself refuses a folder with an error of its own.
+    opened = _refuse_unless_regular(descriptor, path, looked=None if follow else looked)
+    with os.fdopen(descriptor, "rb") as handle:
+        return handle.read(limit), stat.S_IMODE(opened.st_mode)
+
+
+def stat_regular(path: Path, *, follow: bool = True) -> os.stat_result:
+    """Return ``os.fstat`` for the regular file at *path*, closing it immediately.
+
+    Enforces the same look, non-blocking open, regular-file check, and optional
+    no-follow identity guard as `read_regular`.
+    """
+    looked = _look(path, follow=follow)
+    descriptor = os.open(path, read_flags() | (0 if follow else _NO_FOLLOW))
+    opened = _refuse_unless_regular(descriptor, path, looked=None if follow else looked)
+    os.close(descriptor)
+    return opened
 
 
 def read_regular(path: Path, limit: int = _WHOLE, *, follow: bool = True) -> bytes:
@@ -216,12 +249,8 @@ def read_regular(path: Path, limit: int = _WHOLE, *, follow: bool = True) -> byt
     it leads to (a named pipe, a share) before the check refuses it; nothing is read
     from it. Binary mode, so the bytes are the file's own on every platform.
     """
-    looked = _look(path, follow=follow)
-    descriptor = os.open(path, read_flags() | (0 if follow else _NO_FOLLOW))
-    # Told before `fdopen`, which itself refuses a folder with an error of its own.
-    _refuse_unless_regular(descriptor, path, looked=None if follow else looked)
-    with os.fdopen(descriptor, "rb") as handle:
-        return handle.read(limit)
+    data, _ = read_regular_with_mode(path, limit, follow=follow)
+    return data
 
 
 def open_regular(path: Path, mode: OpenMode) -> BinaryIO:

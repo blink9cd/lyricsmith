@@ -247,6 +247,43 @@ class TracksFromTest(IsolatedCase):
             with self.assertRaisesRegex(SetupError, "more than 5 bytes"):
                 at_tracks.read_tracks_from(good)
 
+    def test_containment_error_rejects_ntfs_junction_file_and_parent(self) -> None:
+        import os
+        import stat
+        from types import SimpleNamespace
+
+        lib = self.root / "lib"
+        sub = lib / "junc"
+        sub.mkdir(parents=True)
+        track = sub / "01.mp3"
+        track.write_bytes(b"")
+        junction_stat = SimpleNamespace(
+            st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0xA0000003
+        )
+        real_lstat = os.lstat
+
+        def lstat_file_junction(p: object) -> object:
+            return junction_stat if Path(str(p)) == track else real_lstat(str(p))
+
+        with mock.patch.object(
+            at_tracks.album_kit.ak_run_folders, "lstat", side_effect=lstat_file_junction
+        ):
+            self.assertEqual(
+                at_tracks.containment_error(track, lib), "is a symbolic link"
+            )
+
+        def lstat_parent_junction(p: object) -> object:
+            return junction_stat if Path(str(p)) == sub else real_lstat(str(p))
+
+        with mock.patch.object(
+            at_tracks.album_kit.ak_run_folders,
+            "lstat",
+            side_effect=lstat_parent_junction,
+        ):
+            self.assertEqual(
+                at_tracks.containment_error(track, lib), "is inside a symbolic link"
+            )
+
 
 if __name__ == "__main__":  # pragma: no cover - direct test run
     unittest.main()

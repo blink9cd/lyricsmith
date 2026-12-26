@@ -359,7 +359,7 @@ class DeferredInterruptTest(unittest.TestCase):
         completed = False
         with self.assertRaises(KeyboardInterrupt):
             with ak_album.deferred_interrupt():
-                os.kill(os.getpid(), signal.SIGINT)
+                signal.raise_signal(signal.SIGINT)
                 completed = True
         self.assertTrue(completed)
         self.assertIs(signal.getsignal(signal.SIGINT), before)

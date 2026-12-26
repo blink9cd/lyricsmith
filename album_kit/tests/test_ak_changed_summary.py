@@ -59,46 +59,60 @@ class ChangedCodecTest(_TempCase):
 
     def test_format_normalizes_deduplicates_and_refuses_bad_paths(self) -> None:
         self.assertEqual(ac.format_changed_list([]), (b"", ()))
+        root = os.path.abspath(os.sep + "m")
+        p_b = os.path.normpath(os.path.join(root, "b.flac"))
+        p_a = os.path.normpath(os.path.join(root, "a.flac"))
+        p_cr = os.path.normpath(os.path.join(root, "a\rb.flac"))
+        p_lf = os.path.join(root, "a\nb.flac")
+        p_end_cr = os.path.join(root, "a.flac\r")
+        p_nul = os.path.join(root, "a\x00.flac")
+        p_bad_utf8 = os.path.join(root, "\udcff.flac")
         paths = [
-            "/m/./b.flac",
-            "/m/a.flac",
-            "/m/x/../b.flac",
-            "/m/a\rb.flac",
-            "/m/a\nb.flac",
-            "/m/a.flac\r",
-            "/m/a\x00.flac",
-            "/m/\udcff.flac",
+            os.path.join(root, ".", "b.flac"),
+            p_a,
+            os.path.join(root, "x", "..", "b.flac"),
+            p_cr,
+            p_lf,
+            p_end_cr,
+            p_nul,
+            p_bad_utf8,
             "rel.flac",
             "rel.flac",
         ]
         data, left = ac.format_changed_list(paths)
-        self.assertEqual(data, b"/m/b.flac\n/m/a.flac\n/m/a\rb.flac\n")
+        self.assertEqual(data, f"{p_b}\n{p_a}\n{p_cr}\n".encode("utf-8"))
         self.assertEqual(
             left,
             (
-                ac.LeftOut("/m/a\nb.flac", ac.REASON_LINEFEED),
-                ac.LeftOut("/m/a.flac\r", ac.REASON_CR),
-                ac.LeftOut("/m/a\x00.flac", ac.REASON_NUL),
-                ac.LeftOut("/m/\udcff.flac", ac.REASON_NOT_UTF8),
+                ac.LeftOut(p_lf, ac.REASON_LINEFEED),
+                ac.LeftOut(p_end_cr, ac.REASON_CR),
+                ac.LeftOut(p_nul, ac.REASON_NUL),
+                ac.LeftOut(p_bad_utf8, ac.REASON_NOT_UTF8),
                 ac.LeftOut("rel.flac", ac.REASON_RELATIVE),
             ),
         )
 
     def test_parse_strict_rules(self) -> None:
         self.assertEqual(ac.parse_changed_list(b""), ())
+        root = os.path.abspath(os.sep + "m")
+        p_a = os.path.normpath(os.path.join(root, "a.flac"))
+        p_b = os.path.normpath(os.path.join(root, "b.flac"))
+        p_b_dot = os.path.join(root, ".", "b.flac")
+        p_ok = os.path.normpath(os.path.join(root, "ok.flac"))
         self.assertEqual(
-            ac.parse_changed_list(b"/m/a.flac\n\n/m/./b.flac\n"),
-            ("/m/a.flac", "/m/b.flac"),
+            ac.parse_changed_list(f"{p_a}\n\n{p_b_dot}\n".encode("utf-8")),
+            (p_a, p_b),
         )
+        ok_prefix = f"{p_ok}\n".encode("utf-8")
         for bad in (
-            b"/m/a.flac",
-            b"/m/a.flac\r\n",
-            b"/m/a\x00.flac\n",
-            b"/m/\xff.flac\n",
+            p_a.encode("utf-8"),
+            f"{p_a}\r\n".encode("utf-8"),
+            f"{os.path.join(root, 'a\x00.flac')}\n".encode("utf-8"),
+            root.encode("utf-8") + b"/\xff.flac\n",
             b"rel.flac\n",
         ):
             with self.subTest(bad=bad):
-                self.assertIsNone(ac.parse_changed_list(b"/m/ok.flac\n" + bad))
+                self.assertIsNone(ac.parse_changed_list(ok_prefix + bad))
 
     @given(st.binary())
     def test_fuzz_parse_changed_list(self, data: bytes) -> None:
@@ -126,28 +140,32 @@ class ChangedCodecTest(_TempCase):
         self.assertEqual(seen, ["first", "second"])
 
     def test_save_write_and_joined(self) -> None:
+        root = os.path.abspath(os.sep + "m")
+        p_a = os.path.normpath(os.path.join(root, "a.flac"))
+        p_b = os.path.normpath(os.path.join(root, "b.flac"))
+        p_c = os.path.normpath(os.path.join(root, "c.flac"))
         seen: list[str] = []
-        self.assertIsNone(ac.save_changed_list(None, ["/m/a.flac"], seen.append))
+        self.assertIsNone(ac.save_changed_list(None, [p_a], seen.append))
         target = self.tmp / "changed.list"
-        err = ac.save_changed_list(target, ["/m/a.flac", "rel.flac"], seen.append)
+        err = ac.save_changed_list(target, [p_a, "rel.flac"], seen.append)
         self.assertIsNone(err)
-        self.assertEqual(target.read_bytes(), b"/m/a.flac\n")
+        self.assertEqual(target.read_bytes(), f"{p_a}\n".encode("utf-8"))
         self.assertEqual(len(seen), 1)
 
         with mock.patch.object(
             ak_files, "replace_atomically", side_effect=OSError("disk full")
         ):
-            fail = ac.save_changed_list(target, ["/m/a.flac"], seen.append)
+            fail = ac.save_changed_list(target, [p_a], seen.append)
         self.assertIsNotNone(fail)
         self.assertIn("disk full", fail or "")
 
         # write_changed_list: normal and retry-once on KeyboardInterrupt.
         seen.clear()
         self.assertEqual(
-            ac.write_changed_list(target, lambda: ["/m/b.flac"], seen.append),
+            ac.write_changed_list(target, lambda: [p_b], seen.append),
             (None, False),
         )
-        self.assertEqual(target.read_bytes(), b"/m/b.flac\n")
+        self.assertEqual(target.read_bytes(), f"{p_b}\n".encode("utf-8"))
 
         calls = 0
 
@@ -156,14 +174,14 @@ class ChangedCodecTest(_TempCase):
             calls += 1
             if calls == 1:
                 raise KeyboardInterrupt
-            return ["/m/c.flac", "rel.flac"]
+            return [p_c, "rel.flac"]
 
         seen.clear()
         self.assertEqual(
             ac.write_changed_list(target, _interrupt_first, seen.append),
             (None, True),
         )
-        self.assertEqual(target.read_bytes(), b"/m/c.flac\n")
+        self.assertEqual(target.read_bytes(), f"{p_c}\n".encode("utf-8"))
         self.assertEqual(len(seen), 1)
 
         self.assertEqual(ac.joined((None, False), (None, False)), (None, False))
@@ -177,6 +195,9 @@ class ExistingPathsAndUnionTest(_TempCase):
     """`existing_paths`, `ChangedUnion`, `changed_union`, and `list_errors`."""
 
     def test_existing_paths_handles_missing_valid_and_refused(self) -> None:
+        root = os.path.abspath(os.sep + "m")
+        p_1 = os.path.normpath(os.path.join(root, "1.flac"))
+        p_2 = os.path.normpath(os.path.join(root, "2.flac"))
         missing = self.tmp / "nope.list"
         self.assertEqual(ac.existing_paths(missing), ())
 
@@ -185,11 +206,11 @@ class ExistingPathsAndUnionTest(_TempCase):
         self.assertEqual(ac.existing_paths(as_file / "child"), ())
 
         valid = self.tmp / "valid.list"
-        valid.write_bytes(b"/m/1.flac\n/m/2.flac\n")
-        self.assertEqual(ac.existing_paths(valid), ("/m/1.flac", "/m/2.flac"))
+        valid.write_bytes(f"{p_1}\n{p_2}\n".encode("utf-8"))
+        self.assertEqual(ac.existing_paths(valid), (p_1, p_2))
 
         bad = self.tmp / "bad.list"
-        bad.write_bytes(b"/m/1.flac")
+        bad.write_bytes(p_1.encode("utf-8"))
         with self.assertRaisesRegex(ac.ExistingListError, "not a readable list"):
             ac.existing_paths(bad)
 
@@ -214,8 +235,11 @@ class ExistingPathsAndUnionTest(_TempCase):
                     pass
 
     def test_changed_union_prefix_resume_restart_and_absorb(self) -> None:
+        root = os.path.abspath(os.sep + "m")
+        p_prev = os.path.normpath(os.path.join(root, "prev.flac"))
+        p_new = os.path.normpath(os.path.join(root, "new.flac"))
         target = self.tmp / "union.list"
-        target.write_bytes(b"/m/prev.flac\n")
+        target.write_bytes(f"{p_prev}\n".encode("utf-8"))
         seen: list[str] = []
         album = self.tmp / "alb"
         album.mkdir()
@@ -225,11 +249,13 @@ class ExistingPathsAndUnionTest(_TempCase):
             self.assertTrue(union.folder.name.startswith("sample_tool-sweep-changed-"))
             scratch = union.folder
             child = union.child_list(album, "alb")
-            child.write_bytes(b"/m/new.flac\n")
+            child.write_bytes(f"{p_new}\n".encode("utf-8"))
             union.absorb(album)
             # Re-absorbing a non-pending album is a no-op.
             union.absorb(album)
-            self.assertEqual(target.read_bytes(), b"/m/prev.flac\n/m/new.flac\n")
+            self.assertEqual(
+                target.read_bytes(), f"{p_prev}\n{p_new}\n".encode("utf-8")
+            )
             self.assertFalse(child.exists())
         self.assertFalse(scratch.exists())
 

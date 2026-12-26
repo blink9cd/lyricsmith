@@ -65,7 +65,7 @@ class Action(enum.Enum):
     FILL = "add word times"
     SKIP_TIMED = "skip: already timed"
     SKIP_NO_TEXT = "skip: no untimed text"
-    SKIP_UNTIMED_LRC = "skip: untimed .lrc (run album first)"
+    SKIP_UNTIMED_LRC = "skip: untimed .lrc (fetch lyrics first)"
     SKIP_LINKED = "skip: linked"
     SKIP_BY_HAND = "skip: listed for timing by hand"
     SKIP_NOT_SUNG = "skip: listed as not sung"
@@ -118,8 +118,8 @@ UNTIMED_OUTCOMES: Final[Mapping[Action, Outcome]] = MappingProxyType(
 )
 #: The outcomes that wrote a .lrc.
 WRITTEN: Final = frozenset({Outcome.TIMED, Outcome.RETIMED})
-#: The outcomes that make the run exit 1. A low-confidence track is a planned outcome,
-#: and so is a text not sung.
+#: The outcomes that make the run exit 1. A low-confidence track and a text not sung
+#: stay exit 0 on the CLI; the Dock manifest maps both to its ``look`` count and badge.
 FAILED: Final = frozenset(
     {Outcome.ERROR_TEXT, Outcome.ERROR_AUDIO, Outcome.ERROR_ALIGN, Outcome.ERROR_WRITE}
 )
@@ -222,6 +222,8 @@ class Options:
     word_times: bool = False
     #: The --changed-list file, absolute; None when the option is not given.
     changed_list: Path | None = None
+    #: Optional whisper-cli executable path overriding PATH lookup.
+    whisper_cli: Path | None = None
 
 
 @dataclass(frozen=True)

@@ -85,6 +85,7 @@ mismatched one is exit `2`, naming `--mode fetch-models`.
 | `--dry-run` | run, hear | off | print the setup check and each track's planned action; time or hear nothing |
 | `--model-dir` | all | lyricsmith's model folder, then `sync` | where `fetch-models` writes and a run reads; made absolute against the working folder |
 | `--whisper-model-dir` | run, hear | lyricsmith's model folder, the transcribe tool's | where a run reads the whisper models that hear each track's vocals; made absolute against the working folder |
+| `--whisper-cli` | run, hear | found on `PATH` | the `whisper-cli` executable; made absolute against the working folder |
 | `--hearing-log` | hear | required there | the folder each hearing's verdict is logged in, made absolute against the working folder; *Hearing without timing* below |
 | `--kinds` | hear | `provider-timed` | comma-separated, the kinds of text heard: any of `provider-timed`, `machine-timed` and `untimed` |
 | `--tracks-from` | hear | every track the walk finds | a list file, one absolute track path a line as album's changed list writes it, naming the only tracks under `--path` heard |
@@ -134,7 +135,7 @@ decode is, its detail carrying ffmpeg's `Format not on whitelist`.
 | a `.lrc` carrying this tool's by-line and no current `.ttml`, under `--word-times` without `--overwrite` | `add word times`; `skip: already timed` when the `.ttml` there is not this tool's |
 | a timed `.lrc` without that by-line and no current `.ttml`, under `--word-times`, with or without `--overwrite` | `add word times`; `skip: already timed` when the `.ttml` there is not this tool's, when the `.lrc` holds word times of its own (`its .lrc has word times already`), or when the `.lrc` is a link |
 | any other timed `.lrc` | `skip: already timed` |
-| an untimed `.lrc` | `skip: untimed .lrc (run album first)` |
+| an untimed `.lrc` | `skip: untimed .lrc (fetch lyrics first)` |
 | no `.txt`, or one with nothing to align | `skip: no untimed text` |
 | a sidecar that cannot be read | `ERROR text` |
 | a symlink the walk found | `skip: linked` |

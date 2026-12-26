@@ -8,9 +8,9 @@ test writes the library. Every name and word here is invented.
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
+from unittest import mock
 
 _HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(_HERE), str(_HERE.parent)]
@@ -158,11 +158,10 @@ class ExpandRunTest(ef.ExpandCase):
     def test_a_track_that_cannot_be_copied_fails(self) -> None:
         track = self.song("01 Kettle.mp3", ef.SUNG_TWICE)
         self.listing(track)
-        os.chmod(track, 0)
-        try:
+        with mock.patch.object(
+            se.shutil, "copyfile", side_effect=PermissionError("permission denied")
+        ):
             result = self.expand()
-        finally:
-            os.chmod(track, 0o644)
         self.assertEqual(result.code, 1, result.stderr)
         self.assertIn(f"failed {track}: it could not be staged", result.stdout)
         self.assertEqual(self.children.calls, [])
@@ -269,11 +268,10 @@ class SetupTest(ef.ExpandCase):
         self.assertIn("--out cannot be written", result.stderr)
 
     def test_a_log_that_cannot_be_listed_is_refused(self) -> None:
-        os.chmod(self.log, 0)
-        try:
+        with mock.patch.object(
+            se, "list_hearings", side_effect=PermissionError("cannot list")
+        ):
             result = self.expand()
-        finally:
-            os.chmod(self.log, 0o755)
         self.assertEqual(result.code, 2)
         self.assertIn("cannot be read", result.stderr)
 
@@ -367,12 +365,12 @@ class ArgvTest(sf.IsolatedCase):
             argv[2:],
             [
                 "--album",
-                "/a",
+                str(Path("/a")),
                 "--mode",
                 "expand",
                 "--track",
-                "/a/t.mp3",
+                str(Path("/a/t.mp3")),
                 "--lrc-from",
-                "/s/t.lrc",
+                str(Path("/s/t.lrc")),
             ],
         )

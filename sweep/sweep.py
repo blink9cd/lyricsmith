@@ -181,6 +181,10 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     parser.add_argument("--tracks-from", **sweep_more_modes.TRACKS_FROM)
     parser.add_argument("--from", dest="from_list", **sweep_more_modes.FROM)
     parser.add_argument("--resume", type=Path, help=sweep_silence.RESUME_HELP)
+    parser.add_argument("--since", **sweep_more_modes.SINCE)
+    parser.add_argument("--rescan-kinds", **sweep_more_modes.RESCAN_KINDS)
+    parser.add_argument("--ignore-history", **sweep_more_modes.IGNORE_HISTORY)
+    parser.add_argument("--dry-run", **sweep_more_modes.DRY_RUN)
     return parser
 
 

@@ -265,6 +265,11 @@ def build_parser(
         help="the transcribe tool's model folder, where a run reads the whisper "
         "models that hear each track's vocals [run, hear]",
     )
+    parser.add_argument(
+        "--whisper-cli",
+        type=Path,
+        help="the whisper-cli executable; when omitted, found on PATH [run, hear]",
+    )
     return parser
 
 
@@ -315,6 +320,8 @@ def resolve_options(namespace: argparse.Namespace) -> Options:
     heard = namespace.heard_dir
     if namespace.mode == MODE_FETCH and heard is not None:
         raise SetupError("--heard-dir is for --mode run or hear only")
+    if namespace.mode == MODE_FETCH and namespace.whisper_cli is not None:
+        raise SetupError("--whisper-cli is for --mode run or hear only")
     if heard is not None and by_hand is None:
         # A not-sung row and its record go together: the row is what skips the track.
         raise SetupError("--heard-dir needs --by-hand-list")
@@ -340,6 +347,9 @@ def resolve_options(namespace: argparse.Namespace) -> Options:
         record=bool(namespace.record),
         word_times=bool(namespace.word_times),
         changed_list=None if changed is None else changed.absolute(),
+        whisper_cli=(
+            None if namespace.whisper_cli is None else namespace.whisper_cli.absolute()
+        ),
     )
 
 

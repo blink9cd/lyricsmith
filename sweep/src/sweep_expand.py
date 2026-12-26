@@ -194,10 +194,10 @@ class Walk:
     def _stage(self, number: int, track: Path, expansion: Expansion) -> TrackEnd:
         """Stage *track*'s *expansion*, then time it and hand it on unless previewing."""
         listed, copied = str(track), _copied(expansion.copies)
-        folder = Path(tempfile.mkdtemp(prefix=f"{number:04d}-", dir=self.out))
-        staged = folder / track.name
         text = "".join(f"{line}\n" for line in expansion.lines)
         try:
+            folder = Path(tempfile.mkdtemp(prefix=f"{number:04d}-", dir=self.out))
+            staged = folder / track.name
             staged.with_suffix(".txt").write_text(text, ENCODING, newline="")
             if self.preview:
                 return TrackEnd(listed, End.PREVIEWED, f"{copied}: {folder}")

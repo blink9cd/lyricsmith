@@ -334,11 +334,18 @@ class TranscribeTest(CliCase):
         self.log.unlink()
         upper = self.lib / "a" / "ONE.TXT"
         upper.write_text("hand words\n", encoding="utf-8", newline="\n")
-        for named in (self.lib / "a" / "one.lrc", self.lib / "a" / "one.txt", upper):
+        ttml = self.lib / "a" / "one.ttml"
+        ttml.write_text("<tt/>\n", encoding="utf-8", newline="\n")
+        for named in (
+            self.lib / "a" / "one.lrc",
+            self.lib / "a" / "one.txt",
+            upper,
+            ttml,
+        ):
             with self.subTest(named=named.name):
                 code, _, err = self.run_main("--path", str(named), "--overwrite")
                 self.assertEqual(code, EXIT_SETUP)
-                self.assertIn("is a .lrc or .txt", err)
+                self.assertIn("is a .lrc, .txt, or .ttml sidecar", err)
         self.assertEqual(self.calls(), [])
         self.assertEqual(
             (self.lib / "a" / "one.lrc").read_text(encoding="utf-8"), before

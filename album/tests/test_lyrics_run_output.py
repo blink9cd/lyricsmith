@@ -156,13 +156,8 @@ class GeniusTest(cli_fakes.CliCase):
     def test_a_key_file_warning_reaches_stderr_on_any_host(self) -> None:
         # The bits read as POSIX reads them on every host: NTFS reports a writable file
         # as 0o666, so the warning is drawn there too, and its path to stderr is held.
-        real = lyrics_config.permission_warnings
-
-        def as_on_posix(path: Path) -> tuple[str, ...]:
-            return real(path, posix=True)
-
         config = self.write_shared_key_file()
-        with mock.patch.object(lyrics_config, "permission_warnings", as_on_posix):
+        with mock.patch.object(lyrics_config, "_IS_POSIX", True):
             result = self.run_album("--config", str(config))
         self.assertIn("readable by other users", result.stderr)
 

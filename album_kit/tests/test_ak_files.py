@@ -120,6 +120,24 @@ class ReadAndOpenRegularTest(_TempCase):
             ak_files.read_regular(target, follow=False)
         self.assertIn("swap.bin", str(ctx.exception))
 
+    def test_read_regular_with_mode_and_stat_regular(self) -> None:
+        target = self.tmp / "mode.bin"
+        target.write_bytes(b"hello")
+        real = os.lstat(target)
+        reported = os.stat_result((stat.S_IFREG | 0o640, *real[1:]))
+        with mock.patch.object(os, "fstat", return_value=reported):
+            data, mode = ak_files.read_regular_with_mode(target, 4, follow=False)
+            info = ak_files.stat_regular(target, follow=False)
+        self.assertEqual(data, b"hell")
+        self.assertEqual(mode, 0o640)
+        self.assertEqual(stat.S_IMODE(info.st_mode), 0o640)
+        fifo = os.stat_result((stat.S_IFIFO | 0o600, *real[1:]))
+        with (
+            mock.patch.object(os, "fstat", return_value=fifo),
+            self.assertRaises(ak_files.NotRegularFileError),
+        ):
+            ak_files.stat_regular(target, follow=False)
+
     def test_open_regular_read_and_update_and_missing(self) -> None:
         target = self.tmp / "track.bin"
         target.write_bytes(b"hello")
@@ -231,13 +249,24 @@ class AtomicWritesAndLinksTest(_TempCase):
         ak_files.sync_folder(self.tmp)
         with mock.patch.object(ak_files, "FOLDERS_SYNC", False):
             ak_files.sync_folder(self.tmp)
-        with mock.patch.object(os, "open", side_effect=PermissionError("no")):
-            ak_files.sync_folder(self.tmp)
-        with mock.patch.object(
-            os, "fsync", side_effect=OSError(errno.EINVAL, "unsupported")
+        with (
+            mock.patch.object(ak_files, "FOLDERS_SYNC", True),
+            mock.patch.object(os, "open", side_effect=PermissionError("no")),
         ):
             ak_files.sync_folder(self.tmp)
         with (
+            mock.patch.object(ak_files, "FOLDERS_SYNC", True),
+            mock.patch.object(os, "open", return_value=42),
+            mock.patch.object(os, "close"),
+            mock.patch.object(
+                os, "fsync", side_effect=OSError(errno.EINVAL, "unsupported")
+            ),
+        ):
+            ak_files.sync_folder(self.tmp)
+        with (
+            mock.patch.object(ak_files, "FOLDERS_SYNC", True),
+            mock.patch.object(os, "open", return_value=42),
+            mock.patch.object(os, "close"),
             mock.patch.object(os, "fsync", side_effect=OSError(errno.EIO, "io")),
             self.assertRaises(OSError),
         ):
@@ -299,10 +328,13 @@ class WriteStateFileTest(_TempCase):
         path = self.tmp / "state" / "nested" / "record.json"
         ak_state.write_state_file(path, b'{"ok": true}\n')
         self.assertEqual(path.read_bytes(), b'{"ok": true}\n')
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), ak_state.STATE_FILE_MODE)
-        self.assertEqual(
-            stat.S_IMODE(path.parent.stat().st_mode), ak_state.STATE_FOLDER_MODE
-        )
+        if os.name == "posix":
+            self.assertEqual(
+                stat.S_IMODE(path.stat().st_mode), ak_state.STATE_FILE_MODE
+            )
+            self.assertEqual(
+                stat.S_IMODE(path.parent.stat().st_mode), ak_state.STATE_FOLDER_MODE
+            )
 
     def test_write_state_file_propagates_readback_error(self) -> None:
         path = self.tmp / "state" / "record.json"

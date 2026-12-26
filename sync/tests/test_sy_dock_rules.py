@@ -32,7 +32,7 @@ DOCK_MANIFEST = (
 #: A record line as sync prints it, for an invented run id.
 _RECORD_LINE = "record: .lyricsmith/sync/20261209T120000Z/"
 #: The outcomes that are neither timed nor a failure but still need a look.
-_LOOK_UNFAILED = frozenset({Outcome.LOW_CONFIDENCE})
+_LOOK_UNFAILED = frozenset({Outcome.LOW_CONFIDENCE, Outcome.NOT_SUNG})
 #: The outcomes that wrote a .lrc or a .ttml.
 _DONE = frozenset({Outcome.TIMED, Outcome.RETIMED, Outcome.WORDS_ADDED})
 

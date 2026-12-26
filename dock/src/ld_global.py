@@ -1,48 +1,107 @@
-"""Global Dock app actions: setup-models, library sweep, and low-confidence triage.
+"""Global Dock app actions: setup-models, fetch-large-model, sweep modes, rescan, triage.
 
-Each action runs without a dropped item (``scope: "global"`` in ``lyricsmith.dock.json``)
-and emits a deterministic summary line on stdout matching its manifest rule.
-
-Entry point assumptions: importable alone; subprocess and filesystem helpers accept
-injectable seams so unit tests exercise every branch without hitting the network or host.
+Child-process lifecycle helpers live in ``ld_child`` and triage scanning lives in
+``ld_triage``; both are re-exported here so existing importers keep working unchanged.
 """
 
 from __future__ import annotations
 
-import json
-import os
-import subprocess
+import re
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Final, TextIO
 
-import ld_tag_refresh
+_READER_DIR = str(Path(__file__).resolve().parents[2] / "lyricsmith_project")
+sys.path[:] = [_READER_DIR, *(entry for entry in sys.path if entry != _READER_DIR)]
+
+import lyricsmith_project  # noqa: E402 - import follows the sys.path bootstrap above
+
+lyricsmith_project.add_shared_libraries()
+
+import ld_child  # noqa: E402 - sibling src/ module
+import ld_record  # noqa: E402 - sibling src/ module
+import ld_sweep_record  # noqa: E402 - sibling src/ module
+import ld_tag_refresh  # noqa: E402 - sibling src/ module
+import ld_triage  # noqa: E402 - sibling src/ module
+
+# Re-exported child and triage helpers keep existing callers and tests compatible.
+CAN_FORWARD_SIGNALS = ld_child.CAN_FORWARD_SIGNALS
+STOP_GRACE_S: Final = ld_child.STOP_GRACE_S
+KILL_WAIT_S: Final = ld_child.KILL_WAIT_S
+EXIT_INTERRUPTED: Final = ld_child.EXIT_INTERRUPTED
+run_streaming_child = ld_child.run_streaming_child
+_kill_process_tree = ld_child._kill_process_tree
+MAX_TRIAGE_JSON_BYTES: Final = ld_triage.MAX_TRIAGE_JSON_BYTES
+_newest_json = ld_triage._newest_json
+
+
+def run_graceful_child(
+    argv: Sequence[str],
+    *,
+    timeout: float,
+    stop_grace_s: float = STOP_GRACE_S,
+    kill_wait_s: float = KILL_WAIT_S,
+    popen: Callable[[list[str]], ld_child._Process] = ld_child._spawn_in_group,
+    kill_tree: Callable[[int], None] = ld_child._kill_process_tree,
+    err_stream: TextIO | None = None,
+) -> int:
+    """Delegate to ``ld_child.run_graceful_child`` honoring ``CAN_FORWARD_SIGNALS``."""
+    return ld_child.run_graceful_child(
+        argv,
+        timeout=timeout,
+        stop_grace_s=stop_grace_s,
+        kill_wait_s=kill_wait_s,
+        can_forward=CAN_FORWARD_SIGNALS,
+        popen=popen,
+        kill_tree=kill_tree,
+        err_stream=err_stream,
+    )
+
+
+def run_triage(
+    *,
+    library: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+    stream: TextIO | None = None,
+    err_stream: TextIO | None = None,
+) -> int:
+    """Delegate library triage to ``ld_triage.run_triage`` honoring ``MAX_TRIAGE_JSON_BYTES``."""
+    return ld_triage.run_triage(
+        library=library,
+        environ=environ,
+        stream=stream,
+        err_stream=err_stream,
+        max_json_bytes=MAX_TRIAGE_JSON_BYTES,
+    )
+
 
 #: The project's main CLI dispatcher.
 LYRICSMITH_SCRIPT: Final = Path(__file__).resolve().parents[2] / "lyricsmith.py"
 #: Default timeout for one ``fetch-models`` step (1 hour).
 FETCH_TIMEOUT_S: Final = 3600.0
+#: Timeout for downloading ``ggml-large-v3.bin`` (4 hours, matching the manifest).
+LARGE_FETCH_TIMEOUT_S: Final = 14400.0
 #: Default timeout for a library sweep child process (4 hours).
 SWEEP_TIMEOUT_S: Final = 14400.0
-#: Run folder name created inside each album by ``lyricsmith album`` and ``sync``.
-_RUN_DIR_NAME: Final = ".lyricsmith"
-#: Outcome label written by ``sync`` when alignment confidence is too low.
-_LOW_CONFIDENCE_OUTCOME: Final = "low confidence: time by hand"
-#: Default music library location matching ``library_walk.DEFAULT_LIBRARY``.
-_DEFAULT_LIBRARY_RELPATH: Final = Path("Music") / "Albums"
+#: Full large-v3 Whisper model name for optional ``fetch-large-model`` action.
+LARGE_MODEL_NAME: Final = "ggml-large-v3.bin"
+
+_RESCAN_SUMMARY_RE: Final = re.compile(
+    r"^rescan: (\d+) synced · (\d+) unsynced · (\d+) missing · (\d+) skipped · (\d+) errors$"
+)
 
 
 def _run_capture_subprocess(
-    argv: list[str],
+    argv: list[str], *, timeout: float = FETCH_TIMEOUT_S
 ) -> tuple[int, str]:  # pragma: no cover - live subprocess seam
     """Run *argv* via ``bounded_run``; forward stderr and return ``(returncode, stdout)``."""
     import bounded_run
+    import subprocess
 
     try:
-        done = bounded_run.run_bounded(argv, timeout=FETCH_TIMEOUT_S)
+        done = bounded_run.run_bounded(argv, timeout=timeout)
     except (subprocess.TimeoutExpired, OSError) as error:
         print(
             f"setup-models: command failed ({type(error).__name__})",
@@ -57,245 +116,266 @@ def _run_capture_subprocess(
 
 def _run_passthrough_subprocess(
     argv: list[str],
-) -> int:  # pragma: no cover - live subprocess seam
-    """Run *argv* inheriting stdout and stderr; return ``returncode``."""
-    completed = subprocess.run(argv, check=False, timeout=SWEEP_TIMEOUT_S)
-    return completed.returncode
+) -> tuple[int, list[str]]:  # pragma: no cover - live subprocess seam
+    """Run *argv* streaming stdout live and returning ``(returncode, stdout_lines)``."""
+    code, lines, _stderr = ld_child.run_streaming_child(argv, timeout=SWEEP_TIMEOUT_S)
+    return code, lines
 
 
-def _tally_fetch_output(output: str, returncode: int) -> tuple[int, int]:
-    """Count ready (``present``/``downloaded``) and ``failed`` rows in ``fetch-models`` output.
-
-    Matches unindented rows emitted by ``at_models.fetch_lines`` so 4-space indented
-    failure detail lines are never miscounted as status rows.
-    """
+def _parse_fetch_rows(
+    tool: str, output: str, returncode: int, retry_action: str
+) -> tuple[int, int, list[ld_record.ItemDict]]:
+    """Parse ``fetch-models`` stdout into counts and schema-1 record rows."""
     ready = 0
     failed = 0
+    items: list[ld_record.ItemDict] = []
+    pending_name: str | None = None
+    pending_status: str | None = None
+    pending_details: list[str] = []
+
+    def _flush() -> None:
+        nonlocal pending_name, pending_status, pending_details
+        if pending_name is None or pending_status is None:
+            return
+        if pending_status in ("present", "downloaded"):
+            items.append(
+                ld_record.make_item(
+                    pending_name,
+                    "ok",
+                    badge=pending_status,
+                    detail=f"{tool}: {pending_status}",
+                )
+            )
+        else:
+            items.append(
+                ld_record.make_item(
+                    pending_name,
+                    "fail",
+                    badge="failed",
+                    detail="; ".join(pending_details) or f"{tool}: download failed",
+                    action=ld_record.run_global("Retry setup", retry_action),
+                )
+            )
+        pending_name = None
+        pending_status = None
+        pending_details = []
+
     for line in output.splitlines():
-        if not line or line[0].isspace():
+        if not line:
             continue
-        word = line.split(None, 1)[0]
-        if word in ("present", "downloaded"):
-            ready += 1
-        elif word == "failed":
-            failed += 1
+        if line[0].isspace():
+            if pending_name is not None:
+                pending_details.append(line.strip())
+            continue
+        parts = line.split(None, 1)
+        word = parts[0]
+        if word in ("present", "downloaded", "failed"):
+            _flush()
+            pending_status = word
+            pending_name = parts[1].strip() if len(parts) > 1 else tool
+            if word in ("present", "downloaded"):
+                ready += 1
+            else:
+                failed += 1
+    _flush()
     if returncode != 0 and failed == 0:
         failed = 1
-    return ready, failed
+        items.append(
+            ld_record.make_item(
+                tool,
+                "fail",
+                badge=f"exit {returncode}",
+                detail=f"{tool} fetch-models exited {returncode}",
+                action=ld_record.run_global("Retry setup", retry_action),
+            )
+        )
+    return ready, failed, items
 
 
 def run_setup_models(
     *,
+    whisper_model: str | None = None,
     python: str = sys.executable,
     script: Path = LYRICSMITH_SCRIPT,
-    run_capture: Callable[[list[str]], tuple[int, str]] = _run_capture_subprocess,
+    run_capture: Callable[[list[str]], tuple[int, str]] | None = None,
     stream: TextIO | None = None,
 ) -> int:
-    """Fetch pinned models for both ``transcribe`` and ``sync`` and emit a summary line."""
+    """Fetch pinned models (or one named *whisper_model*) and emit a ``dock-record:``."""
     out = sys.stdout if stream is None else stream
+    retry_action = "fetch-large-model" if whisper_model else "setup-models"
+    title = f"Fetch {whisper_model}" if whisper_model else "Setup models"
+    timeout = LARGE_FETCH_TIMEOUT_S if whisper_model else FETCH_TIMEOUT_S
+    tools: tuple[tuple[str, list[str]], ...] = (
+        (
+            (
+                "transcribe",
+                [
+                    python,
+                    str(script),
+                    "transcribe",
+                    "--mode",
+                    "fetch-models",
+                    "--whisper-model",
+                    whisper_model,
+                ],
+            ),
+        )
+        if whisper_model
+        else (
+            (
+                "transcribe",
+                [python, str(script), "transcribe", "--mode", "fetch-models"],
+            ),
+            ("sync", [python, str(script), "sync", "--mode", "fetch-models"]),
+        )
+    )
     total_ready = 0
     total_failed = 0
-    for tool in ("transcribe", "sync"):
-        argv = [python, str(script), tool, "--mode", "fetch-models"]
-        code, output = run_capture(argv)
+    items: list[ld_record.ItemDict] = []
+    for tool, argv in tools:
+        if run_capture is None:
+            code, output = _run_capture_subprocess(argv, timeout=timeout)
+        else:
+            code, output = run_capture(argv)
         if output:
             print(
                 output, end="" if output.endswith("\n") else "\n", file=out, flush=True
             )
-        ready, failed = _tally_fetch_output(output, code)
+        ready, failed, parsed = _parse_fetch_rows(tool, output, code, retry_action)
         total_ready += ready
         total_failed += failed
-    print(
-        f"models: {total_ready} ready · {total_failed} failed",
-        file=out,
-        flush=True,
-    )
+        items.extend(parsed)
+    summary = f"models: {total_ready} ready · {total_failed} failed"
+    print(summary, file=out, flush=True)
+    print(ld_record.format_record(title, summary, items), file=out, flush=True)
     return 1 if total_failed else 0
+
+
+_sweep_record_and_summary = ld_sweep_record.sweep_record_and_summary
 
 
 def run_sweep(
     *,
+    mode: str = "run",
     library: Path | None = None,
     auto_tag_refresh: bool = False,
+    lang: str | None = None,
+    refetch_untimed: bool = False,
+    refetch_implausible: bool = False,
+    offline: bool = False,
+    skip_flags: Sequence[str] = (),
     python: str = sys.executable,
     script: Path = LYRICSMITH_SCRIPT,
-    runner: Callable[[list[str]], int] = _run_passthrough_subprocess,
+    runner: Callable[
+        [list[str]], int | tuple[int, list[str]]
+    ] = _run_passthrough_subprocess,
     refresh_fn: Callable[[Path], int] = ld_tag_refresh.refresh_if_enabled,
+    stream: TextIO | None = None,
 ) -> int:
-    """Run ``lyricsmith sweep --mode run``, optionally followed by ``tag_refresh``."""
-    argv = [python, str(script), "sweep", "--mode", "run"]
+    """Run ``lyricsmith sweep --mode <mode>``, emit summary line and ``dock-record:``."""
+    out = sys.stdout if stream is None else stream
+    argv = [python, str(script), "sweep", "--mode", mode]
     if library is not None:
         argv.extend(["--library", str(library)])
-    if not auto_tag_refresh:
-        return runner(argv)
-    with tempfile.TemporaryDirectory(prefix="lyricsmith-sweep-") as tmp:
-        changed_list = Path(tmp) / "changed.txt"
-        sweep_code = runner([*argv, "--changed-list", str(changed_list)])
-        refresh_code = refresh_fn(changed_list)
-    return sweep_code if sweep_code != 0 else refresh_code
+    if mode in ("run", "survey"):
+        if lang:
+            argv.extend(["--lang", lang])
+        if refetch_untimed:
+            argv.append("--refetch-untimed")
+        if refetch_implausible:
+            argv.append("--refetch-implausible")
+    if mode == "run":
+        if offline:
+            argv.append("--offline")
+        argv.extend(skip_flags)
+    if mode == "run" and auto_tag_refresh:
+        with tempfile.TemporaryDirectory(prefix="lyricsmith-sweep-") as tmp:
+            changed_list = Path(tmp) / "changed.txt"
+            raw = runner([*argv, "--changed-list", str(changed_list)])
+            sweep_code, lines = raw if isinstance(raw, tuple) else (raw, [])
+            refresh_code = refresh_fn(changed_list)
+        code = sweep_code if sweep_code != 0 else refresh_code
+    else:
+        raw = runner(argv)
+        code, lines = raw if isinstance(raw, tuple) else (raw, [])
+    summary, record = _sweep_record_and_summary(mode, lines, library, code=code)
+    print(summary, file=out, flush=True)
+    print(record, file=out, flush=True)
+    return code
 
 
-@dataclass(frozen=True)
-class _TriageItem:
-    """One track needing manual review during library triage."""
-
-    category: str
-    album: str
-    track: str
-    detail: str
-
-
-def _newest_json(folder: Path, filename: str) -> Path | None:
-    """Return the lexicographically newest ``<run_id>/<filename>`` under *folder*."""
-    if not folder.is_dir():
-        return None
-    try:
-        entries = list(folder.iterdir())
-    except OSError:
-        return None
-    candidates = sorted(
-        entry / filename
-        for entry in entries
-        if entry.is_dir() and (entry / filename).is_file()
-    )
-    return candidates[-1] if candidates else None
-
-
-def _load_schema1(path: Path) -> list[Mapping[str, object]]:
-    """Load a schema-1 record's ``tracks`` list, returning an empty list if unreadable."""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return []
-    if not isinstance(data, Mapping) or data.get("schema") != 1:
-        return []
-    tracks = data.get("tracks")
-    if not isinstance(tracks, list):
-        return []
-    return [entry for entry in tracks if isinstance(entry, Mapping)]
-
-
-def _triage_album_manifest(album_label: str, path: Path) -> list[_TriageItem]:
-    """Extract flagged and errored tracks from an album run's ``manifest.json``."""
-    items: list[_TriageItem] = []
-    for track in _load_schema1(path):
-        track_name = str(track.get("path", "<unknown>"))
-        after = track.get("after")
-        if not isinstance(after, Mapping):
-            continue
-        status = after.get("status")
-        if status == "error":
-            err = after.get("error")
-            if isinstance(err, Mapping) and err.get("exc_type") == "KeyboardInterrupt":
-                continue
-            detail = (
-                f"{err.get('stage', '?')}: {err.get('message', '?')}"
-                if isinstance(err, Mapping)
-                else "error"
-            )
-            items.append(_TriageItem("error", album_label, track_name, detail))
-            continue
-        check = after.get("check")
-        flags = check.get("flags") if isinstance(check, Mapping) else None
-        if isinstance(flags, list) and flags:
-            reasons = [
-                f"{flag.get('rule', '?')} ({flag.get('detail', '?')})"
-                for flag in flags
-                if isinstance(flag, Mapping)
-            ]
-            items.append(
-                _TriageItem("flagged", album_label, track_name, "; ".join(reasons))
-            )
-    return items
-
-
-def _triage_sync_record(album_label: str, path: Path) -> list[_TriageItem]:
-    """Extract low-confidence and errored tracks from a sync run's ``record.json``."""
-    items: list[_TriageItem] = []
-    for track in _load_schema1(path):
-        track_name = str(track.get("path", "<unknown>"))
-        outcome = str(track.get("outcome", ""))
-        reason_list = track.get("reason")
-        detail = ""
-        if isinstance(reason_list, list):
-            parts = [
-                str(entry.get("line", ""))
-                for entry in reason_list
-                if isinstance(entry, Mapping) and entry.get("line")
-            ]
-            detail = "; ".join(parts)
-        if outcome == _LOW_CONFIDENCE_OUTCOME:
-            items.append(
-                _TriageItem(
-                    "low_confidence", album_label, track_name, detail or outcome
-                )
-            )
-        elif outcome.startswith("ERROR"):
-            items.append(
-                _TriageItem("error", album_label, track_name, detail or outcome)
-            )
-    return items
-
-
-def _discover_run_roots(library: Path) -> list[Path]:
-    """Find every album directory under *library* containing a ``.lyricsmith`` folder."""
-    albums: list[Path] = []
-    for dirpath, dirnames, _filenames in os.walk(library):
-        current = Path(dirpath)
-        if _RUN_DIR_NAME in dirnames:
-            albums.append(current)
-            dirnames.remove(_RUN_DIR_NAME)
-        dirnames.sort()
-    return sorted(albums)
-
-
-def run_triage(
+def run_rescan(
     *,
     library: Path | None = None,
-    environ: Mapping[str, str] | None = None,
+    auto_tag_refresh: bool = False,
+    rescan_days: int | None = None,
+    rescan_kinds: str | None = None,
+    ignore_history: bool = False,
+    dry_run: bool = False,
+    lang: str | None = None,
+    skip_flags: Sequence[str] = (),
+    python: str = sys.executable,
+    script: Path = LYRICSMITH_SCRIPT,
+    runner: Callable[
+        [list[str]], int | tuple[int, list[str]]
+    ] = _run_passthrough_subprocess,
+    refresh_fn: Callable[[Path], int] = ld_tag_refresh.refresh_if_enabled,
     stream: TextIO | None = None,
-    err_stream: TextIO | None = None,
 ) -> int:
-    """Scan *library* for low-confidence sync tracks, flagged lyrics, and errors."""
-    env = os.environ if environ is None else environ
+    """Run ``lyricsmith sweep --mode rescan`` and emit a ``dock-record:``."""
     out = sys.stdout if stream is None else stream
-    err = sys.stderr if err_stream is None else err_stream
-    if library is None:
-        home = env.get("HOME")
-        base = Path(home) if home else Path.home()
-        root = base / _DEFAULT_LIBRARY_RELPATH
+    argv = [python, str(script), "sweep", "--mode", "rescan"]
+    if library is not None:
+        argv.extend(["--library", str(library)])
+    if rescan_days is not None:
+        argv.extend(["--since", str(rescan_days)])
+    if rescan_kinds is not None:
+        argv.extend(["--rescan-kinds", rescan_kinds])
+    if ignore_history:
+        argv.append("--ignore-history")
+    if dry_run:
+        argv.append("--dry-run")
+    if lang:
+        argv.extend(["--lang", lang])
+    argv.extend(skip_flags)
+    if auto_tag_refresh and not dry_run:
+        with tempfile.TemporaryDirectory(prefix="lyricsmith-rescan-") as tmp:
+            changed_list = Path(tmp) / "changed.txt"
+            raw = runner([*argv, "--changed-list", str(changed_list)])
+            rescan_code, lines = raw if isinstance(raw, tuple) else (raw, [])
+            refresh_code = refresh_fn(changed_list)
+        code = rescan_code if rescan_code != 0 else refresh_code
     else:
-        root = library.expanduser()
-    if not root.is_dir():
-        print(f"triage: library is not a folder: {root}", file=err, flush=True)
-        return 2
-
-    albums = _discover_run_roots(root)
-    items: list[_TriageItem] = []
-    for album_dir in albums:
-        label = album_dir.relative_to(root).as_posix()
-        run_root = album_dir / _RUN_DIR_NAME
-        manifest = _newest_json(run_root, "manifest.json")
-        if manifest is not None:
-            items.extend(_triage_album_manifest(label, manifest))
-        sync_record = _newest_json(run_root / "sync", "record.json")
-        if sync_record is not None:
-            items.extend(_triage_sync_record(label, sync_record))
-
-    for item in items:
-        print(
-            f"[{item.category}] {item.album} / {item.track}: {item.detail}",
-            file=out,
-            flush=True,
+        raw = runner(argv)
+        code, lines = raw if isinstance(raw, tuple) else (raw, [])
+    items: list[ld_record.ItemDict] = []
+    summary = "rescan complete" if code == 0 else f"exited {code}"
+    for line in lines:
+        if line.startswith("due: "):
+            target = line.removeprefix("due: ")
+            items.append(
+                ld_record.make_item(
+                    Path(target).name,
+                    "info",
+                    badge="due",
+                    detail=target,
+                    action=ld_record.reveal("Reveal", target),
+                )
+            )
+        elif _RESCAN_SUMMARY_RE.match(line):
+            summary = line
+    if not items:
+        items.append(
+            ld_record.make_item(
+                "Rescan result",
+                "fail" if code != 0 else "ok",
+                badge=f"exit {code}",
+                detail=summary,
+            )
         )
-
-    low_count = sum(1 for item in items if item.category == "low_confidence")
-    flagged_count = sum(1 for item in items if item.category == "flagged")
-    error_count = sum(1 for item in items if item.category == "error")
     print(
-        f"triage: {len(albums)} albums · {low_count} low confidence · "
-        f"{flagged_count} flagged · {error_count} errors",
+        ld_record.format_record("Rescan missing", summary, items),
         file=out,
         flush=True,
     )
-    return 0
+    return code

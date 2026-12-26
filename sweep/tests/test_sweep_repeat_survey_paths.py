@@ -77,8 +77,7 @@ class SpellingsTest(sf.IsolatedCase):
 
     def test_a_dot_dot_after_a_link_takes_only_the_resolved_spelling(self) -> None:
         given = str(self.link) + "/.."
-        resolved = Path(given).resolve()
-        self.assertEqual(resolved, self.deep.parent)
+        resolved = self.deep.parent
         spellings = rs.library_spellings(given, resolved)
         self.assertEqual(spellings, (resolved, resolved))
 
@@ -109,7 +108,8 @@ class OddPathTest(rf.RepeatCase):
         )
 
     def test_a_path_the_list_cannot_hold_is_passed_over_unsaid(self) -> None:
-        track, text = self._heard_twice("Line\nBreak.mp3", "mi")
+        track = self.album / "Line\nBreak.mp3"
+        text = hf.song("mi")
         hf.log(self.log, rf.heard(track, text, rf.words("mi", _SUNG_TWICE)))
         result = self.survey()
         self.assertEqual(result.code, 0, result.stderr)

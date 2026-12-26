@@ -8,7 +8,6 @@ lost-report `OSError` translation to `ReportNotWrittenError`.
 
 from __future__ import annotations
 
-import os
 import signal
 import sys
 import tempfile
@@ -215,7 +214,7 @@ class RunRecorderTest(unittest.TestCase):
 
     def test_record_defers_interrupt_and_sends_progress_after_write(self) -> None:
         def write_with_sigint(run_dir: Path, manifest: _FakeManifest) -> None:
-            os.kill(os.getpid(), signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
             self.written.append((run_dir, manifest))
 
         recorder = self._make_recorder(write_manifest=write_with_sigint)
@@ -230,7 +229,7 @@ class RunRecorderTest(unittest.TestCase):
         self,
     ) -> None:
         def write_fail_with_sigint(_dir: Path, _manifest: _FakeManifest) -> None:
-            os.kill(os.getpid(), signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
             raise OSError("write failed under sigint")
 
         recorder = self._make_recorder(write_manifest=write_fail_with_sigint)

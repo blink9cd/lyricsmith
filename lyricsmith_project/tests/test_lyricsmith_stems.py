@@ -102,6 +102,37 @@ class DecodeTest(unittest.TestCase):
         ):
             ls.decoded_bytes(TRACK)
 
+    def test_decoded_bytes_strips_genius_access_token(self) -> None:
+        import os
+
+        seen_env: list[dict[str, str] | None] = []
+        ok = subprocess.CompletedProcess(["ffmpeg"], 0, b"\x00" * 8, b"")
+
+        def fake_run(
+            argv: list[str],
+            *,
+            timeout: float,
+            memory_limit: int | None = None,
+            env: dict[str, str] | None = None,
+        ) -> subprocess.CompletedProcess[bytes]:
+            seen_env.append(env)
+            return ok
+
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"GENIUS_ACCESS_TOKEN": "not-a-real-key", "LYRICSMITH_KEEP": "1"},
+            ),
+            mock.patch.object(bounded_run, "run_bounded_bytes", side_effect=fake_run),
+        ):
+            raw = ls.decoded_bytes(TRACK)
+        self.assertEqual(raw, b"\x00" * 8)
+        self.assertEqual(len(seen_env), 1)
+        self.assertIsNotNone(seen_env[0])
+        assert seen_env[0] is not None
+        self.assertNotIn("GENIUS_ACCESS_TOKEN", seen_env[0])
+        self.assertEqual(seen_env[0].get("LYRICSMITH_KEEP"), "1")
+
     def test_decode_rejects_empty_and_truncated_pcm(self) -> None:
         for raw, fragment in (
             (b"", "no audio samples"),
@@ -122,8 +153,10 @@ class HelpersTest(unittest.TestCase):
     """Network refusal, RNG seeding, WAV writing, and physical memory."""
 
     def test_refuse_network_blocks_every_socket_entry_point(self) -> None:
+        missing = object()
         saved = [
-            (target, name, getattr(target, name)) for target, name in SOCKET_POINTS
+            (target, name, getattr(target, name, missing))
+            for target, name in SOCKET_POINTS
         ]
         try:
             ls.refuse_network("blocked here")
@@ -133,7 +166,10 @@ class HelpersTest(unittest.TestCase):
                         getattr(target, name)()
         finally:
             for target, name, original in saved:
-                setattr(target, name, original)
+                if original is missing:
+                    delattr(target, name)
+                else:
+                    setattr(target, name, original)
 
     def test_seed_shift_fixes_random_draw(self) -> None:
         ls.seed_shift()

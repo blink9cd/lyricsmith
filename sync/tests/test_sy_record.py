@@ -339,3 +339,113 @@ class EntryTest(sy_cases.IsolatedCase):
         root = self.tmp / "Album"
         entry = sy_record.entry(root / "01 A.mp3", root, None)
         self.assertEqual(entry, {"path": "01 A.mp3", "outcome": None, "reason": None})
+
+
+class SkipCoalescingAndTranscriptTest(RecordCase):
+    """Instant skips coalesce record writes; NOT_SUNG transcripts are not retained in RAM."""
+
+    def test_skip_outcomes_coalesce_writes_and_flush_on_exit(self) -> None:
+        # Mark both tracks already timed so every planned track is an instant SKIP_TIMED.
+        for track in self.audio:
+            track.with_suffix(".lrc").write_text(
+                "[00:00.50] la la\n", encoding="utf-8", newline="\n"
+            )
+        real = sy_record.replace_atomically
+        writes: list[Path] = []
+
+        def spy_write(target: Path, data: bytes) -> None:
+            writes.append(target)
+            real(target, data)
+
+        with mock.patch.object(sy_record, "replace_atomically", spy_write):
+            code, out = self.run_sync()
+        self.assertEqual(code, 0, out)
+        # 1 initial plan write + 1 final flush on exit (not 1 + N per skip).
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(
+            [each["outcome"] for each in self.entries()],
+            [Outcome.SKIP_TIMED.value, Outcome.SKIP_TIMED.value],
+        )
+
+    def test_skip_coalescing_flushes_on_ctrl_c(self) -> None:
+        # Track 1 is SKIP_TIMED (coalesced); track 2 raises KeyboardInterrupt.
+        self.audio[0].with_suffix(".lrc").write_text(
+            "[00:00.50] la la\n", encoding="utf-8", newline="\n"
+        )
+        code, _out = self.run_sync(self.stopping_child())
+        self.assertEqual(code, EXIT_INTERRUPTED)
+        self.assertEqual(
+            [each["outcome"] for each in self.entries()],
+            [Outcome.SKIP_TIMED.value, None],
+        )
+
+    def test_log_flush_triggers_on_count_interval_and_non_skip(self) -> None:
+        record_file = self.tmp / "coalesce-record.json"
+        tracks = [self.album / f"0{i} T.mp3" for i in range(1, 5)]
+        entries = [sy_record.entry(t, self.album, None) for t in tracks]
+        log = sy_record.Log(record_file, self.album, entries)
+        writes: list[int] = []
+        with (
+            mock.patch.object(log, "write", side_effect=lambda: writes.append(1)),
+            mock.patch.object(sy_record, "SKIP_FLUSH_COUNT", 2),
+            mock.patch.object(sy_record, "SKIP_FLUSH_INTERVAL_S", 10.0),
+        ):
+            # First skip buffers without writing.
+            log.add(TrackResult(tracks[0], Outcome.SKIP_TIMED))
+            self.assertEqual(len(writes), 0)
+            # Second skip hits SKIP_FLUSH_COUNT=2 and flushes.
+            log.add(TrackResult(tracks[1], Outcome.SKIP_TIMED))
+            self.assertEqual(len(writes), 1)
+            # No-op flush when not dirty.
+            log.flush()
+            self.assertEqual(len(writes), 1)
+            # Non-skip outcome flushes immediately.
+            log.add(TrackResult(tracks[2], Outcome.TIMED))
+            self.assertEqual(len(writes), 2)
+            # Interval flush on skip when clock advanced past SKIP_FLUSH_INTERVAL_S.
+            log._last_write -= 20.0
+            log.add(TrackResult(tracks[3], Outcome.SKIP_TIMED))
+            self.assertEqual(len(writes), 3)
+
+    def test_not_sung_transcript_cleared_from_results_after_recording(self) -> None:
+        from sy_heard_dir import Keeper, Kept
+        from sy_types import Action, Planned
+
+        seen_transcripts: list[str | None] = []
+        planned = Planned(self.audio[0], Action.TIME, LINES)
+        unsung = TrackResult(
+            self.audio[0],
+            Outcome.NOT_SUNG,
+            transcript="big heard transcript " * 100,
+        )
+        kept = Kept(sy_by_hand.Recorder(None, ()), Keeper(None, ()), None)
+        orig_record = Kept.record
+
+        def spy_record(self_kept: Kept, p: Planned, r: TrackResult) -> TrackResult:
+            seen_transcripts.append(r.transcript)
+            return orig_record(self_kept, p, r)
+
+        opts = sy_modes.Options(
+            mode="run",
+            path=self.album,
+            extensions=frozenset({"mp3"}),
+            embed=False,
+            overwrite=False,
+            dry_run=False,
+            model_dir=self.models,
+            whisper_model_dir=self.whisper,
+        )
+        label = sy_modes.Label("0.8.0", "1.0", "2.0")
+        whisper = sy_modes.Whisper(Path("/usr/bin/whisper-cli"), self.whisper)
+        out = io.StringIO()
+        with (
+            mock.patch.object(sy_modes, "time_or_skip", return_value=unsung),
+            mock.patch.object(Kept, "record", spy_record),
+            contextlib.redirect_stdout(out),
+        ):
+            results, interrupted = sy_modes._time_each(
+                (planned,), opts, label, self.seams(), self.album, kept, whisper
+            )
+        self.assertFalse(interrupted)
+        self.assertEqual(seen_transcripts, [unsung.transcript])
+        self.assertIsNone(results[0].transcript)

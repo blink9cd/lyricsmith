@@ -396,6 +396,7 @@ def refuse_foreign_redirect(
         return
     location = response.headers.get("Location")
     if not location or not genius_url_allowed(urljoin(response.url, location)):
+        response.close()
         raise ProviderError(
             f"{Source.GENIUS} redirect refused", detail=REDIRECT_REFUSED
         )

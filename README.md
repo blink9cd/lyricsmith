@@ -1,9 +1,10 @@
 # lyricsmith
 
-Four tools for an album's lyrics, run through one command: `lyricsmith album` finds an
+Five tools for an album's lyrics, run through one command: `lyricsmith album` finds an
 album's lyrics, embeds them, and checks them, `lyricsmith sweep` runs `album` over a whole
-library, `lyricsmith transcribe` transcribes audio offline with whisper.cpp, and
-`lyricsmith sync` times a track's untimed lyrics against its own audio, offline.
+library, `lyricsmith transcribe` transcribes audio offline with whisper.cpp,
+`lyricsmith sync` times a track's untimed lyrics against its own audio, offline, and
+`lyricsmith fetch` looks up one track's lyrics read-only and prints JSON on stdout.
 
 ![Synced lyrics with the line currently being sung highlighted](docs/lyricsmith.webp)
 
@@ -32,6 +33,7 @@ file, as one shell word whatever its name holds.
 | `sweep` | `sweep/sweep.py` | Runs `album` over every album of a library holding a track without synced lyrics | `sweep/sweep.md` |
 | `transcribe` | `transcribe/transcribe.py` | Transcribes audio offline into a timed `.lrc` and a plain `.txt` with whisper.cpp | `transcribe/transcribe.md` |
 | `sync` | `sync/sync.py` | Times a track's untimed lyrics against its own audio, offline, into a labeled `.lrc` | `sync/sync.md` |
+| `fetch` | `fetch/fetch.py` | Looks up one track's lyrics read-only (LRCLIB, plus NetEase unless opted out) and prints JSON on stdout | `fetch/fetch.md` |
 
 `python lyricsmith.py COMMAND --help` prints that tool's own help: the same text its entry file
 prints, apart from the program name.
@@ -52,7 +54,7 @@ pip install .
 The commands below assume the venv is active, so `python`
 is the venv's interpreter.
 
-`pip install .` installs the pinned dependencies `album` and `sweep` need, listed under
+`pip install .` installs the pinned dependencies `album`, `sweep`, and `fetch` need, listed under
 `[project].dependencies` in `pyproject.toml`. To run the test suites as well, install the
 `test` extra, which adds the one test-only library:
 
@@ -158,16 +160,36 @@ notification per folder says how many tracks got lyrics and how many need a look
 one with `python lyricsmith.py album --album <the folder> --mode undo`. A drop never
 runs `sync`.
 
+![Lyricsmith macOS Dock app showing a completed album sync](docs/lyricsmith-dock.webp)
+
 The app's window shows the queue, the running folder's `track <n> of <total>`, and the history.
-A folder's newest finished run offers **Undo**, which undoes that run after asking, **Accept**
-(when applicable), which accepts the run's lyrics, and **Sync timing**, offered when the run
-wrote untimed lyrics, which runs `sync --mode run --extensions mp3,flac,m4a,ogg,opus --embed --progress-lines --record` on the
-folder. **Word times**, offered on a finished Find lyrics or Sync timing run, runs the same
-command with `--word-times`, so an album timed before gets its word times too, whoever timed it,
-unless sync finds a reason not to, such as line times that do not fit the singing. Most stopped
-Word times runs can be started again from their own row: tracks that have word times are
-skipped, and the others that sync can time are tried again. Both run in the interpreter that
-holds sync's PyTorch stack, named when the app is installed.
+A folder's newest finished run offers **Find lyrics again**, **Undo** (which undoes that run after
+asking), **Accept** (which archives manifests and removes `.lyricsmith/` backups after asking),
+and **Sync timing**, offered when the run wrote untimed lyrics, which runs
+`sync --mode run --extensions mp3,flac,m4a,ogg,opus --embed --progress-lines --record` on the
+folder. **Word times**, offered on a finished Find lyrics, Sync timing, or Word times run, runs
+the same command with `--word-times`, so an album timed before gets its word times too, whoever
+timed it, unless sync finds a reason not to, such as line times that do not fit the singing. Most
+stopped Word times runs can be started again from their own row: tracks that have word times are
+skipped, and the others that sync can time are tried again. Both run in the interpreter that holds
+sync's PyTorch stack, optionally named when the app is installed. Under **More**, finished rows also offer
+**Preview accept**, **Strip lyrics**, **Prune backups**, **Check lyrics**, **Compare sources**,
+and **Transcribe**.
+
+The toolbar adds global actions that run without dropping a file or folder, grouped under
+**Doctor**, **Setup** (**Setup models**, **Fetch large-v3**, **Fix config mode**, **Repair
+config**, **Apply sync Python**, **Save config settings**, and **Trim history**), and **Library**
+(**Sweep library**, **Survey library**, **Check silence**, **Rescan missing**, and **Triage
+low-confidence**). Each emits a schema-1 record with per-item rows and inline fix actions;
+**Doctor** and every **Setup** action stay runnable even when `library_path` is unset.
+**Rescan missing** runs `sweep --mode rescan` (with confirmation and optional `--ignore-history`
+and `--dry-run`) over tracks missing lyrics or untimed lyrics past the cooldown.
+
+The Settings window exposes 27 settings across six groups (**Library**, **Music.app**,
+**Providers**, **Fetching**, **Sync & Transcribe**, and **Rescan**), including **Rescan cooldown
+(days)** (`rescan_days`, default `90`) and **Tracks to rescan** (`rescan_kinds`: `missing` or
+`missing+untimed`), plus two native secret entries (Genius API access token and MusicBrainz
+contact) saved atomically to `~/.config/lyricsmith/config.toml` at mode `0600`.
 
 Install the Dock app from the repository root (`--python "sync=..."` is optional; omit it
 to use the app for `album` runs without installing sync's PyTorch stack, or pass it if you
@@ -216,6 +238,7 @@ python album/test_album.py
 python sweep/test_sweep.py
 python transcribe/test_transcribe.py
 python sync/test_sync.py
+python fetch/test_fetch.py
 python dock/test_dock.py
 ```
 

@@ -187,7 +187,7 @@ def track_selection(
 # --- The album lock ------------------------------------------------------------------
 
 
-class _PosixAlbumLock:
+class _PosixAlbumLock:  # pragma: only-on posix
     """POSIX ``flock`` handle returned by `acquire_album_lock`."""
 
     def __init__(self, fd: int) -> None:

@@ -31,8 +31,9 @@ made, says ``record: not kept: <why>`` and times without one; a rewrite that fai
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -48,7 +49,16 @@ from lyrics_run_folders import (
     make_exclusive_dir,
 )
 from sy_summary import DETAIL_INDENT, result_lines, shown_path
-from sy_types import Planned, TrackResult
+from sy_types import Outcome, Planned, TrackResult
+
+#: Instant skip outcomes whose record writes are coalesced to avoid O(N^2) rewrites.
+_SKIP_OUTCOMES: Final = frozenset(
+    outcome for outcome in Outcome if outcome.name.startswith("SKIP_")
+)
+#: Coalesced skip entries buffered before forcing an intermediate record flush.
+SKIP_FLUSH_COUNT = 200
+#: Seconds elapsed since the last write before a skip forces an intermediate flush.
+SKIP_FLUSH_INTERVAL_S = 2.0
 
 #: The folder every sync record's folder sits in, relative to the root.
 RECORD_DIR: Final = Path(RUN_FOLDER_NAME) / SYNC_RECORDS_NAME
@@ -94,18 +104,42 @@ class Log:
     reached: int = 0
     #: Whether a rewrite failed, after which nothing more is written.
     stopped: bool = False
+    #: Whether entries have changed since the last atomic write.
+    dirty: bool = False
+    #: Consecutive buffered skip entries since the last flush.
+    pending_skips: int = 0
+    #: Monotonic timestamp of the last record write.
+    _last_write: float = field(default_factory=time.monotonic)
 
     def add(self, result: TrackResult) -> None:
-        """Fill the next entry with *result* and rewrite the record, unless it stopped."""
+        """Fill the next entry with *result*; coalesce instant skips, flush others."""
         if self.stopped:
             return
         self.entries[self.reached] = entry(result.audio, self.root, result)
         self.reached += 1
+        self.dirty = True
+        if result.outcome in _SKIP_OUTCOMES:
+            self.pending_skips += 1
+            if (
+                self.pending_skips < SKIP_FLUSH_COUNT
+                and (time.monotonic() - self._last_write) < SKIP_FLUSH_INTERVAL_S
+            ):
+                return
+        self.flush()
+
+    def flush(self) -> None:
+        """Rewrite the record file if any buffered entries have not been written yet."""
+        if self.stopped or not self.dirty:
+            return
         try:
             self.write()
         except OSError as error:
             say(f"{LINE_PREFIX}stopped: {error}")
             self.stopped = True
+        else:
+            self.dirty = False
+            self.pending_skips = 0
+            self._last_write = time.monotonic()
 
     def write(self) -> None:
         """Replace the record file with the entries as they stand, atomically."""

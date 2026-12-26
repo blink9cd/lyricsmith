@@ -16,13 +16,15 @@ from __future__ import annotations
 import argparse
 import contextlib
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import lyrics_album
 import lyrics_breakers
 import lyrics_changed
+import lyrics_checked
 import lyrics_choices
 import lyrics_compare
 import lyrics_cooldown
@@ -37,7 +39,7 @@ from lyrics_fetch import PROVIDER_DEADLINE_S
 from lyrics_genre import NO_LYRICS_GENRES
 from lyrics_model import ProviderTable, Source
 from lyrics_options import DEFAULT_LANG
-from lyrics_records import GeniusState
+from lyrics_records import GeniusState, ManifestTrack
 from lyrics_wiring import Wiring
 
 #: The entry point's notice writer: one line to stderr, made printable.
@@ -243,6 +245,43 @@ def _stdout_line(text: str) -> None:
     print(text, file=sys.stdout, flush=True)
 
 
+#: CLI namespace attributes that opt out of individual providers.
+_OMIT_PROVIDER_ATTRS = (
+    "no_genius",
+    "no_netease",
+    "no_bandcamp",
+    "no_youtube_music",
+    "no_tekstowo",
+)
+
+
+def _has_omitted_providers(args: argparse.Namespace) -> bool:
+    """Whether *args* disables one or more providers via ``--no-*`` flags."""
+    return any(bool(getattr(args, attr, False)) for attr in _OMIT_PROVIDER_ATTRS)
+
+
+def _maybe_record_checked(
+    args: argparse.Namespace,
+    album: Path,
+    tracks: Sequence[ManifestTrack],
+    *,
+    now: datetime,
+    environ: Mapping[str, str],
+    notice: Notice,
+) -> None:
+    """Update ``checked.json`` for full live runs, skipping ``--only-providers``."""
+    if args.offline or args.only_providers:
+        return
+    lyrics_checked.record_album_run(
+        album,
+        tracks,
+        now=now,
+        environ=environ,
+        notice=notice,
+        record_not_found=not _has_omitted_providers(args),
+    )
+
+
 def run_mode(
     args: argparse.Namespace, wiring: Wiring, prog: str, notice: Notice
 ) -> int:
@@ -271,6 +310,14 @@ def run_mode(
             progress=notice,
             progress_out=_stdout_line if args.progress_lines else None,
         ),
+    )
+    _maybe_record_checked(
+        args,
+        album,
+        report.tracks,
+        now=wiring.now(),
+        environ=wiring.environ,
+        notice=notice,
     )
     silence = lyrics_silence.check_label(ffmpeg)
     return finish_run(args, album, report, asked, prog, notice, silence=silence)

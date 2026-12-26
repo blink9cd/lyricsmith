@@ -151,6 +151,25 @@ class ExplicitConfigErrorsTest(fixtures.IsolatedCase):
             lc.resolve_genius_key(path, {})
         self.assertNotIn(FAKE_TOKEN, str(caught.exception))
 
+    def test_a_symlink_config_is_refused(self) -> None:
+        path = _write_config(self.tmp / "link.toml", _token_body(FAKE_TOKEN))
+        link_stat = os.stat_result((stat.S_IFLNK | 0o777,) + (0,) * 9)
+        with (
+            mock.patch.object(os, "lstat", return_value=link_stat),
+            self.assertRaises(lm.ConfigError),
+        ):
+            lc.resolve_genius_key(path, {})
+
+    def test_an_oversized_config_is_refused(self) -> None:
+        path = _write_config(
+            self.tmp / "big.toml", _token_body(FAKE_TOKEN) + "#" * 64 + "\n"
+        )
+        with (
+            mock.patch.object(lc, "MAX_CONFIG_BYTES", 32),
+            self.assertRaises(lm.ConfigError),
+        ):
+            lc.resolve_genius_key(path, {})
+
 
 class DefaultFileProblemsTest(fixtures.IsolatedCase):
     """An unusable default file is absent with a warning, not an exit."""
@@ -205,12 +224,102 @@ class PermissionWarningTest(fixtures.IsolatedCase):
         # The bits a POSIX stat would report, handed in, so both answers are reached on
         # every host: NTFS reports every file as 0o666 and would only ever warn.
         path = _write_config(self.tmp / "key.toml", _token_body(FAKE_TOKEN))
+        real = os.lstat(path)
         for mode, warnings in ((PRIVATE, 0), (SHARED, 1)):
             with self.subTest(mode=oct(mode)):
-                reported = os.stat_result((stat.S_IFREG | mode,) + (0,) * 9)
-                with mock.patch.object(Path, "stat", return_value=reported):
+                reported = os.stat_result((stat.S_IFREG | mode, *real[1:]))
+                with mock.patch.object(os, "fstat", return_value=reported):
                     got = lc.permission_warnings(path, posix=True)
                 self.assertEqual([oct(mode)[2:] in w for w in got], [True] * warnings)
+
+    def test_permission_warnings_uses_fstat_not_path_stat(self) -> None:
+        path = _write_config(self.tmp / "key.toml", _token_body(FAKE_TOKEN))
+        real = os.lstat(path)
+        reported = os.stat_result((stat.S_IFREG | SHARED, *real[1:]))
+        with (
+            mock.patch.object(
+                Path, "stat", side_effect=AssertionError("must use os.fstat")
+            ),
+            mock.patch.object(os, "fstat", return_value=reported),
+        ):
+            got = lc.permission_warnings(path, posix=True)
+        self.assertEqual(len(got), 1)
+
+    def test_resolve_genius_key_opens_config_once_for_content_and_mode(self) -> None:
+        path = _write_config(self.tmp / "single.toml", _token_body(FAKE_TOKEN))
+        real = os.lstat(path)
+        reported = os.stat_result((stat.S_IFREG | SHARED, *real[1:]))
+        opens = 0
+        real_open = os.open
+
+        def counting_open(
+            target: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+            flags: int,
+            *args: int,
+        ) -> int:
+            nonlocal opens
+            raw = os.fspath(target)
+            if isinstance(raw, str) and Path(raw) == path:
+                opens += 1
+            return real_open(target, flags, *args)
+
+        with (
+            mock.patch.object(lc, "_IS_POSIX", True),
+            mock.patch.object(os, "open", side_effect=counting_open),
+            mock.patch.object(os, "fstat", return_value=reported),
+        ):
+            got = lc.resolve_genius_key(path, {})
+        self.assertEqual(opens, 1)
+        self.assertEqual(len(got.warnings), 1)
+        loaded = lc.load_token(path)
+        self.assertIsNotNone(loaded)
+        assert loaded is not None
+        self.assertEqual(loaded.reveal(), FAKE_TOKEN)
+
+    def test_permission_warnings_refuses_non_regular_descriptor(self) -> None:
+        import lyrics_files
+
+        path = _write_config(self.tmp / "fifo.toml", _token_body(FAKE_TOKEN))
+        real = os.lstat(path)
+        fifo = os.stat_result((stat.S_IFIFO | SHARED, *real[1:]))
+        with (
+            mock.patch.object(os, "fstat", return_value=fifo),
+            self.assertRaises(lyrics_files.NotRegularFileError),
+        ):
+            lc.permission_warnings(path, posix=True)
+
+    def test_default_file_handles_swap_error_as_warning_not_oserror(self) -> None:
+        environ = {lc.XDG_CONFIG_ENV: str(self.xdg["XDG_CONFIG_HOME"])}
+        path = _write_config(lc.default_config_path(environ), _token_body(FAKE_TOKEN))
+        real_open = os.open
+        opens = 0
+
+        def fail_second_open(
+            target: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+            flags: int,
+            *args: int,
+        ) -> int:
+            nonlocal opens
+            raw = os.fspath(target)
+            if isinstance(raw, str) and Path(raw) == path:
+                opens += 1
+                if opens > 1:
+                    raise OSError("swapped between opens")
+            return real_open(target, flags, *args)
+
+        with (
+            mock.patch.object(lc, "_IS_POSIX", True),
+            mock.patch.object(os, "open", side_effect=fail_second_open),
+        ):
+            got = lc.resolve_genius_key(None, environ)
+        self.assertIs(got.origin, lr.KeyOrigin.CONFIG_FILE)
+        self.assertEqual(opens, 1)
+
+        with mock.patch.object(os.path, "samestat", return_value=False):
+            swapped = lc.resolve_genius_key(None, environ)
+        self.assertIs(swapped.origin, lr.KeyOrigin.ABSENT)
+        self.assertEqual(len(swapped.warnings), 1)
+        self.assertIn("SwappedFileError", swapped.warnings[0])
 
 
 class SecretTest(fixtures.IsolatedCase):

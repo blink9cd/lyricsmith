@@ -48,6 +48,8 @@ DECODE_TIMEOUT_S: Final = 300
 GIB: Final = 1 << 30
 #: The memory ffmpeg's process tree may use while decoding.
 DECODE_MEMORY_LIMIT: Final = 1 << 30
+#: Genius token variable never forwarded to ffmpeg when decoding untrusted audio.
+GENIUS_TOKEN_ENV: Final = "GENIUS_ACCESS_TOKEN"
 #: ffmpeg's error lines a failed decode's message keeps.
 FFMPEG_ERROR_LINES: Final = 4
 #: Keeps a silent track's normalization from dividing by zero.
@@ -196,6 +198,11 @@ def _failure_message(returncode: int, stderr: bytes) -> str:
     return f"ffmpeg exit {returncode} decoding the track:\n{tail}"
 
 
+def _child_environment(environ: Mapping[str, str]) -> dict[str, str]:
+    """Return a copy of *environ* without ``GENIUS_ACCESS_TOKEN``."""
+    return {name: value for name, value in environ.items() if name != GENIUS_TOKEN_ENV}
+
+
 def decoded_bytes(audio: Path) -> bytes:
     """*audio* decoded by ffmpeg to raw stereo float samples at `MIX_RATE`.
 
@@ -206,7 +213,10 @@ def decoded_bytes(audio: Path) -> bytes:
     memory = lyricsmith_project.enforced_memory_limit(DECODE_MEMORY_LIMIT)
     try:
         done = bounded_run.run_bounded_bytes(
-            decode_argv(audio), timeout=DECODE_TIMEOUT_S, memory_limit=memory
+            decode_argv(audio),
+            timeout=DECODE_TIMEOUT_S,
+            env=_child_environment(os.environ),
+            memory_limit=memory,
         )
     except bounded_run.MemoryLimitExceeded as over:
         bound = f"{over.limit / GIB:.3g} GiB"

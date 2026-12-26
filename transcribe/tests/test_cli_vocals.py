@@ -363,18 +363,21 @@ class CliVocalsTest(CliCase):
 
         lrc = (self.lib / "a" / "note.LRC").resolve()
         txt = (self.lib / "a" / "note.txt").resolve()
+        ttml = (self.lib / "a" / "note.TTML").resolve()
         lrc.write_text("[00:01.00]hi\n", encoding="utf-8", newline="\n")
         txt.write_text("hi\n", encoding="utf-8", newline="\n")
-        sfile = self.root / "sidecars.txt"
-        sfile.write_text(f"{lrc}\n{txt}\n", encoding="utf-8", newline="\n")
-        code_sc, out_sc, _ = self._run_with(
-            "--tracks-from",
-            str(sfile),
-            run=self._make_runner(12),
-            seams=self._ok_seams(),
-        )
-        self.assertEqual(code_sc, EXIT_FILE_FAILED)
-        self.assertIn("sidecar", out_sc)
+        ttml.write_text("<tt/>\n", encoding="utf-8", newline="\n")
+        for sidecar_path in (lrc, txt, ttml):
+            sfile = self.root / f"sidecar_{sidecar_path.suffix.lstrip('.')}.txt"
+            sfile.write_text(f"{sidecar_path}\n", encoding="utf-8", newline="\n")
+            code_sc, out_sc, _ = self._run_with(
+                "--tracks-from",
+                str(sfile),
+                run=self._make_runner(12),
+                seams=self._ok_seams(),
+            )
+            self.assertEqual(code_sc, EXIT_FILE_FAILED, sidecar_path)
+            self.assertIn("sidecar", out_sc, sidecar_path)
 
         # Out-of-root path is refused even without --output-dir or --embed.
         code_plain, out_plain, _ = self._run_with(

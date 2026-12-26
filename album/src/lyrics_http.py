@@ -350,8 +350,9 @@ def _decoded(response: requests.Response, source: Source) -> Reply:
     raw = capped_body(response, source)
     try:
         body: object = json.loads(raw)
-    # A JSONDecodeError, and bytes undecodable as text, are both ValueErrors.
-    except ValueError as error:
+    # A JSONDecodeError, bytes undecodable as text (ValueError), or deeply nested
+    # JSON (RecursionError) are all unusable replies.
+    except (ValueError, RecursionError) as error:
         message = f"{source} answered a reply that is not JSON"
         raise ProviderError(message, detail=REPLY_NOT_JSON) from error
     return Reply(response.url, body)

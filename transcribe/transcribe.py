@@ -283,10 +283,11 @@ def _check_path(path: Path) -> Path:
     if is_dir and not os.access(path, os.R_OK | os.X_OK):
         # The walk would fail on its very first folder; that is setup, not one file.
         raise SetupError(f"--path {path} cannot be read: no permission to list it")
-    if not is_dir and path.suffix.lower() in SIDECAR_SUFFIXES:
-        # Its outputs would be the file itself, which --overwrite could then replace.
+    if not is_dir and path.suffix.lower() in (*SIDECAR_SUFFIXES, TTML_SUFFIX):
+        # Its outputs would be the file itself, or a sync .ttml sidecar, not audio.
         raise SetupError(
-            f"--path {path} is a .lrc or .txt: name the audio file it belongs to"
+            f"--path {path} is a .lrc, .txt, or .ttml sidecar: "
+            "name the audio file it belongs to"
         )
     return path
 

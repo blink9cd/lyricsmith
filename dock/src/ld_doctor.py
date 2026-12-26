@@ -1,15 +1,14 @@
 """In-app preflight doctor check for the lyricsmith Dock app.
 
-Checks Python runtime, core dependencies, ``~/.config/lyricsmith/config.toml`` syntax and
-permissions, Genius and MusicBrainz secret configuration, ``ffmpeg`` and ``whisper-cli``,
-pinned transcribe and sync models, the configured music library folder, and optional
-``tag_refresh`` discovery. Prints one status line per check and closes with a summary
-line matching ``lyricsmith.dock.json``'s ``doctor`` rule:
+Checks Python runtime, core dependencies, ``config.toml`` syntax, permissions, and
+``XDG_CONFIG_HOME`` alignment with the Dock Secret Entry Sheet, Genius and MusicBrainz
+secrets, ``roles.json`` and sync's PyTorch environment, ``ffmpeg`` and ``whisper-cli``,
+pinned transcribe (including size and SHA-256) and sync models, ``history.jsonl`` size,
+the music library folder, and optional ``tag_refresh`` discovery.
 
-    doctor: <ok> ok · <warn> warn · <fail> fail
-
-Entry point assumptions: importable alone; all external probes pass through `DoctorSeams`
-so tests exercise every branch deterministically without touching the real host.
+Prints one human-readable line per check, the summary line matching
+``lyricsmith.dock.json``'s ``doctor`` rule, and a schema-1 ``dock-record:`` JSON line
+with inline remediation actions.
 """
 
 from __future__ import annotations
@@ -25,7 +24,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal, TextIO
 
-import ld_tag_refresh
+_READER_DIR = str(Path(__file__).resolve().parents[2] / "lyricsmith_project")
+sys.path[:] = [_READER_DIR, *(entry for entry in sys.path if entry != _READER_DIR)]
+
+import lyricsmith_project  # noqa: E402 - import follows the sys.path bootstrap above
+
+lyricsmith_project.add_shared_libraries()
+
+import dock_kit  # noqa: E402, F401 - puts dock_kit/src on sys.path
+import dk_history  # noqa: E402 - dock_kit module
+import dk_roles  # noqa: E402 - dock_kit module
+import dk_spool  # noqa: E402 - dock_kit module
+import ld_config_admin  # noqa: E402 - sibling src/ module
+import ld_doctor_probes  # noqa: E402 - sibling src/ module
+import ld_record  # noqa: E402 - sibling src/ module
+import ld_tag_refresh  # noqa: E402 - sibling src/ module
+import stdio_utf8  # noqa: E402 - import follows add_shared_libraries above
 
 Status = Literal["ok", "warn", "fail"]
 
@@ -42,15 +56,18 @@ GENIUS_TOKEN_ENV: Final = "GENIUS_ACCESS_TOKEN"
 _SHARED_PERM_BITS: Final = stat.S_IRGRP | stat.S_IROTH | stat.S_IWGRP | stat.S_IWOTH
 #: Default music library location matching ``library_walk.DEFAULT_LIBRARY``.
 _DEFAULT_LIBRARY_RELPATH: Final = Path("Music") / "Albums"
+#: Warn before ``history.jsonl`` hits ``dk_history.MAX_HISTORY_BYTES``.
+_HISTORY_WARN_BYTES: Final = (dk_history.MAX_HISTORY_BYTES * 4) // 5
 
 
 @dataclass(frozen=True)
 class CheckResult:
-    """One doctor preflight finding."""
+    """One doctor preflight finding with an optional inline Dock remediation action."""
 
     status: Status
     name: str
     detail: str
+    action: ld_record.ActionDict | None = None
 
 
 @dataclass(frozen=True)
@@ -63,39 +80,11 @@ class DoctorSeams:
     transcribe_model_problems: Callable[[], tuple[str, ...]]
     sync_model_problems: Callable[[], tuple[str, ...]]
     find_tag_refresh: Callable[[Path | None], list[str] | None]
-
-
-def _default_transcribe_problems() -> tuple[
-    str, ...
-]:  # pragma: no cover - live model probe seam
-    """Check transcribe's pinned models on disk."""
-    project_dir = Path(__file__).resolve().parents[2]
-    src_dir = str(project_dir / "transcribe" / "src")
-    if src_dir not in sys.path:
-        sys.path.insert(0, src_dir)
-    import at_models
-
-    model_dir = at_models.default_model_dir(sys.platform, os.environ, Path.home())
-    problems: list[str] = []
-    for entry in at_models.run_models(at_models.WHISPER_MODEL_NAME):
-        if not (model_dir / entry.name).is_file():
-            problems.append(f"{entry.name} missing in {model_dir}")
-    return tuple(problems)
-
-
-def _default_sync_problems() -> tuple[
-    str, ...
-]:  # pragma: no cover - live model probe seam
-    """Check sync's pinned models on disk."""
-    project_dir = Path(__file__).resolve().parents[2]
-    for sub in ("transcribe", "sync"):
-        src_dir = str(project_dir / sub / "src")
-        if src_dir not in sys.path:
-            sys.path.insert(0, src_dir)
-    import sy_models
-
-    model_dir = sy_models.default_model_dir(sys.platform, os.environ, Path.home())
-    return tuple(sy_models.model_problems(model_dir, sy_models.MANIFEST))
+    read_roles: Callable[[Path], Mapping[str, str]] = dk_roles.read_roles
+    probe_sync_python: Callable[[str], tuple[str, ...]] = (
+        ld_config_admin.probe_sync_interpreter
+    )
+    large_model_problems: Callable[[], tuple[str, ...]] = lambda: ()
 
 
 def real_seams() -> DoctorSeams:  # pragma: no cover - live host seam
@@ -104,25 +93,42 @@ def real_seams() -> DoctorSeams:  # pragma: no cover - live host seam
         environ=os.environ,
         find_spec=importlib.util.find_spec,
         which=shutil.which,
-        transcribe_model_problems=_default_transcribe_problems,
-        sync_model_problems=_default_sync_problems,
+        transcribe_model_problems=ld_doctor_probes.default_transcribe_problems,
+        sync_model_problems=ld_doctor_probes.default_sync_problems,
         find_tag_refresh=ld_tag_refresh.find_tag_refresh,
+        read_roles=dk_roles.read_roles,
+        probe_sync_python=ld_config_admin.probe_sync_interpreter,
+        large_model_problems=ld_doctor_probes.default_large_model_problems,
     )
+
+
+def _home_dir(environ: Mapping[str, str]) -> Path:
+    """Resolve HOME from *environ*, falling back to ``Path.home()``."""
+    home = environ.get("HOME")
+    return Path(home) if home else Path.home()
 
 
 def _default_library(environ: Mapping[str, str]) -> Path:
     """Resolve the default Music library folder under *environ*'s ``HOME``."""
-    home = environ.get("HOME")
-    base = Path(home) if home else Path.home()
-    return base / _DEFAULT_LIBRARY_RELPATH
+    return _home_dir(environ) / _DEFAULT_LIBRARY_RELPATH
 
 
 def _check_config_and_secrets(
     environ: Mapping[str, str],
 ) -> tuple[list[CheckResult], Path | None]:
-    """Validate ``config.toml``, its permissions, Genius token, and MusicBrainz contact."""
+    """Validate ``config.toml``, XDG alignment, permissions, and secret entries."""
     results: list[CheckResult] = []
     config_path = ld_tag_refresh.default_config_path(environ)
+    home_config = _home_dir(environ) / ".config" / ld_tag_refresh.CONFIG_RELPATH
+    if config_path != home_config:
+        results.append(
+            CheckResult(
+                "warn",
+                "config.toml location",
+                f"XDG_CONFIG_HOME selects {config_path}, while Settings -> Secrets writes {home_config}",
+                ld_record.reveal("Reveal config dir", str(config_path.parent)),
+            )
+        )
     document: Mapping[str, object] = {}
     try:
         loaded = ld_tag_refresh.read_regular_config(config_path)
@@ -132,6 +138,7 @@ def _check_config_and_secrets(
                 "fail",
                 "config.toml",
                 f"{config_path} cannot be read ({type(error).__name__})",
+                ld_record.run_global("Repair config", "repair-config"),
             )
         )
         return results, None
@@ -145,16 +152,25 @@ def _check_config_and_secrets(
                     "fail",
                     "config.toml",
                     f"{config_path} cannot be parsed ({type(error).__name__})",
+                    ld_record.run_global("Repair config", "repair-config"),
                 )
             )
             return results, None
-        results.append(CheckResult("ok", "config.toml", f"readable at {config_path}"))
-        if os.name == "posix" and (mode & _SHARED_PERM_BITS):
+        results.append(
+            CheckResult(
+                "ok",
+                "config.toml",
+                f"readable at {config_path}",
+                ld_record.reveal("Reveal", str(config_path)),
+            )
+        )
+        if os.name == "posix" and (mode & _SHARED_PERM_BITS):  # pragma: only-on posix
             results.append(
                 CheckResult(
                     "warn",
                     "config.toml permissions",
-                    f"mode {mode:o} is accessible to other users; re-save in Settings to enforce 0600",
+                    f"mode {mode:o} is accessible to other users; use Fix config mode in Setup to enforce 0600",
+                    ld_record.run_global("Fix mode (0600)", "fix-config-permissions"),
                 )
             )
     else:
@@ -186,6 +202,7 @@ def _check_config_and_secrets(
                 "warn",
                 "Genius API access token",
                 "not configured (optional; set in Settings -> Secrets)",
+                ld_record.open_secret("Set token", "genius_access_token"),
             )
         )
 
@@ -201,6 +218,7 @@ def _check_config_and_secrets(
                 "warn",
                 "MusicBrainz contact",
                 "not configured (optional; set in Settings -> Secrets)",
+                ld_record.open_secret("Set contact", "musicbrainz_contact"),
             )
         )
 
@@ -223,46 +241,188 @@ def _check_dependencies(seams: DoctorSeams) -> list[CheckResult]:
     return results
 
 
-def _check_binaries_and_models(seams: DoctorSeams) -> list[CheckResult]:
+def _is_executable_file(path: Path) -> bool:
+    """Return True when *path* is an existing file executable on POSIX."""
+    if not path.is_file():
+        return False
+    if os.name == "posix":  # pragma: only-on posix
+        return os.access(path, os.X_OK)
+    return True
+
+
+def _check_sync_env(seams: DoctorSeams, sync_python: Path | None) -> list[CheckResult]:
+    """Validate ``roles.json``'s ``sync`` interpreter and its PyTorch stem stack."""
+    state = dk_spool.state_dir("lyricsmith", _home_dir(seams.environ))
+    try:
+        roles = seams.read_roles(state)
+    except dk_roles.RolesError as error:
+        return [
+            CheckResult(
+                "fail",
+                "sync interpreter",
+                f"roles.json is invalid ({error}); set Sync Python in Settings and run Apply sync Python",
+                ld_record.open_settings("Set sync Python", "sync_python"),
+            )
+        ]
+    sync_path = roles.get("sync")
+    if not sync_path:
+        action = (
+            ld_record.run_global("Apply sync Python", "apply-sync-python")
+            if sync_python is not None
+            else ld_record.open_settings("Set sync Python", "sync_python")
+        )
+        return [
+            CheckResult(
+                "warn",
+                "sync interpreter",
+                "sync role not set in roles.json (configure Sync Python in Settings)",
+                action,
+            )
+        ]
+    sync_role_path = Path(sync_path)
+    if not sync_role_path.is_file():
+        return [
+            CheckResult(
+                "warn",
+                "sync interpreter",
+                f"sync role points to missing file: {sync_path}",
+                ld_record.open_settings("Set sync Python", "sync_python"),
+            )
+        ]
+    if not _is_executable_file(sync_role_path):  # pragma: only-on posix
+        return [
+            CheckResult(
+                "warn",
+                "sync interpreter",
+                f"sync role is not executable: {sync_path}",
+                ld_record.open_settings("Set sync Python", "sync_python"),
+            )
+        ]
+    missing = seams.probe_sync_python(sync_path)
+    if missing:
+        return [
+            CheckResult(
+                "warn",
+                "sync interpreter",
+                f"sync environment issue ({', '.join(missing)}) at {sync_path}",
+                ld_record.open_settings("Set sync Python", "sync_python"),
+            )
+        ]
+    return [CheckResult("ok", "sync interpreter", f"ready at {sync_path}")]
+
+
+def _check_history_size(environ: Mapping[str, str]) -> list[CheckResult]:
+    """Warn or fail when ``history.jsonl`` approaches or exceeds the 256 MiB cap."""
+    state = dk_spool.state_dir("lyricsmith", _home_dir(environ))
+    history = state / "history.jsonl"
+    if not os.path.lexists(history):
+        return []
+    try:
+        info = history.lstat()
+    except OSError:
+        return []
+    if info.st_size > dk_history.MAX_HISTORY_BYTES:
+        mb = info.st_size / (1024 * 1024)
+        return [
+            CheckResult(
+                "fail",
+                "history.jsonl",
+                f"{mb:.1f} MiB exceeds 256 MiB limit; use Trim history in Setup",
+                ld_record.run_global("Trim history", "trim-history"),
+            )
+        ]
+    if info.st_size >= _HISTORY_WARN_BYTES:
+        mb = info.st_size / (1024 * 1024)
+        return [
+            CheckResult(
+                "warn",
+                "history.jsonl",
+                f"{mb:.1f} MiB is nearing the 256 MiB limit; consider Trim history in Setup",
+                ld_record.run_global("Trim history", "trim-history"),
+            )
+        ]
+    return []
+
+
+def _check_binaries_and_models(
+    seams: DoctorSeams, whisper_cli: Path | None
+) -> list[CheckResult]:
     """Check external binaries (``ffmpeg``, ``whisper-cli``) and pinned models."""
     results: list[CheckResult] = []
-    for binary, purpose in (
-        ("ffmpeg", "silence check and sync"),
-        ("whisper-cli", "transcribe and sync vocal hearing"),
-    ):
-        found = seams.which(binary)
-        if found:
-            results.append(CheckResult("ok", binary, found))
-        else:
-            results.append(
-                CheckResult("warn", binary, f"not on PATH (needed for {purpose})")
+    ffmpeg_found = seams.which("ffmpeg")
+    if ffmpeg_found:
+        results.append(CheckResult("ok", "ffmpeg", ffmpeg_found))
+    else:
+        results.append(
+            CheckResult(
+                "warn", "ffmpeg", "not on PATH (needed for silence check and sync)"
             )
+        )
+
+    if whisper_cli is not None and _is_executable_file(whisper_cli):
+        results.append(CheckResult("ok", "whisper-cli", str(whisper_cli)))
+    elif w_found := seams.which("whisper-cli"):
+        results.append(CheckResult("ok", "whisper-cli", w_found))
+    else:
+        results.append(
+            CheckResult(
+                "warn",
+                "whisper-cli",
+                "not on PATH (needed for transcribe and sync vocal hearing)",
+                ld_record.open_settings("Set whisper-cli path", "whisper_cli"),
+            )
+        )
 
     for label, problems in (
         ("transcribe models", seams.transcribe_model_problems()),
         ("sync models", seams.sync_model_problems()),
     ):
         if not problems:
-            results.append(CheckResult("ok", label, "present"))
+            results.append(CheckResult("ok", label, "present and verified"))
         else:
             results.append(
                 CheckResult(
                     "warn",
                     label,
-                    f"{len(problems)} missing (run Setup models in the toolbar)",
+                    f"{len(problems)} issue(s): {'; '.join(problems)} (use Setup models in Setup)",
+                    ld_record.run_global("Setup models", "setup-models"),
                 )
             )
+    large_issues = seams.large_model_problems()
+    if large_issues:
+        results.append(
+            CheckResult(
+                "warn",
+                "large-v3 model",
+                "; ".join(large_issues),
+                ld_record.run_global("Fetch large-v3", "fetch-large-model"),
+            )
+        )
     return results
+
+
+def _record_item(result: CheckResult) -> ld_record.ItemDict:
+    """Convert one `CheckResult` into a schema-1 record row."""
+    return ld_record.make_item(
+        result.name,
+        result.status,
+        badge=result.status,
+        detail=result.detail,
+        action=result.action,
+    )
 
 
 def run_doctor(
     *,
     library: Path | None = None,
     auto_tag_refresh: bool = False,
+    whisper_cli: Path | None = None,
+    tag_refresh_script: Path | None = None,
+    sync_python: Path | None = None,
     seams: DoctorSeams | None = None,
     stream: TextIO | None = None,
 ) -> int:
-    """Run all preflight checks, print findings and summary to *stream*, return 0 or 1."""
+    """Run all preflight checks, emit summary + ``dock-record:``, return 0 or 1."""
     active = real_seams() if seams is None else seams
     out = sys.stdout if stream is None else stream
     results: list[CheckResult] = [
@@ -275,21 +435,36 @@ def run_doctor(
     results.extend(_check_dependencies(active))
     config_results, configured_script = _check_config_and_secrets(active.environ)
     results.extend(config_results)
-    results.extend(_check_binaries_and_models(active))
+    results.extend(_check_sync_env(active, sync_python))
+    results.extend(_check_history_size(active.environ))
+    results.extend(_check_binaries_and_models(active, whisper_cli))
 
     lib_path = (
         _default_library(active.environ) if library is None else library.expanduser()
     )
     if lib_path.is_dir():
-        results.append(CheckResult("ok", "music library", str(lib_path)))
+        results.append(
+            CheckResult(
+                "ok",
+                "music library",
+                str(lib_path),
+                ld_record.reveal("Reveal", str(lib_path)),
+            )
+        )
     else:
         results.append(
-            CheckResult("fail", "music library", f"folder not found: {lib_path}")
+            CheckResult(
+                "fail",
+                "music library",
+                f"folder not found: {lib_path}",
+                ld_record.open_settings("Choose library", "library_path"),
+            )
         )
 
     tr_cfg = ld_tag_refresh.read_tag_refresh_config(active.environ)
     if ld_tag_refresh.should_auto_refresh(auto_tag_refresh, tr_cfg):
-        found_tr = active.find_tag_refresh(configured_script)
+        chosen_script = tag_refresh_script or configured_script
+        found_tr = active.find_tag_refresh(chosen_script)
         if found_tr:
             results.append(
                 CheckResult("ok", "auto tag_refresh", f"ready ({found_tr[-1]})")
@@ -299,19 +474,22 @@ def run_doctor(
                 CheckResult(
                     "warn",
                     "auto tag_refresh",
-                    "enabled, but tag_refresh was not found on PATH or beside this project",
+                    "enabled, but tag_refresh was not found in config.toml or on PATH",
+                    ld_record.open_settings("Set tag_refresh", "tag_refresh_script"),
                 )
             )
 
     for item in results:
-        print(f"{item.status:<4}  {item.name}: {item.detail}", file=out, flush=True)
+        safe_detail = stdio_utf8.printable(stdio_utf8.spell_unsafe(item.detail))
+        print(f"{item.status:<4}  {item.name}: {safe_detail}", file=out, flush=True)
 
     ok_count = sum(1 for item in results if item.status == "ok")
     warn_count = sum(1 for item in results if item.status == "warn")
     fail_count = sum(1 for item in results if item.status == "fail")
+    summary = f"doctor: {ok_count} ok · {warn_count} warn · {fail_count} fail"
+    print(summary, file=out, flush=True)
+    record_items = [_record_item(item) for item in results]
     print(
-        f"doctor: {ok_count} ok · {warn_count} warn · {fail_count} fail",
-        file=out,
-        flush=True,
+        ld_record.format_record("Doctor", summary, record_items), file=out, flush=True
     )
     return 1 if fail_count else 0

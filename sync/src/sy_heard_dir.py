@@ -324,7 +324,12 @@ class Kept:
         finally:
             if self.log is not None:
                 self.log.add(kept)
-        return kept
+        return replace(kept, transcript=None)
+
+    def flush(self) -> None:
+        """Flush any buffered skip entries in the run's record."""
+        if self.log is not None:
+            self.log.flush()
 
 
 def kept_lines(keeper: Keeper) -> list[str]:

@@ -124,6 +124,7 @@ def album_argv(
     mode: str = MODE_RUN,
     heard_dir: Path | None = None,
     hold_list: Path | None = None,
+    track: Path | None = None,
 ) -> list[str]:
     """The command running the album tool at *entry* on *album*, never ``--fresh``.
 
@@ -143,6 +144,8 @@ def album_argv(
     sweep's suite parses this command, every option on, with that real parser.
     """
     argv = [interpreter, str(entry), "--album", str(album), "--mode", mode]
+    if track is not None:
+        argv += ["--track", str(track)]
     if heard_dir is not None:
         argv += [HEARD_DIR_OPTION, str(heard_dir)]
     if lang is not None:

@@ -28,6 +28,10 @@ have (see "The Genius check").
 text the lines its transcript sings again, has `sync` time the expanded text on a staged
 copy, and hands that to `album --mode expand` (see "The expansion").
 
+`--mode rescan` checks per-track history in `<state_root>/lyricsmith/checked.json` and
+re-asks providers via `album --track` for tracks missing lyrics (or untimed when requested)
+past the cooldown (see "The rescan pass").
+
 ## Prerequisites
 
 `album` beside this tool, under the same project root, with the project's
@@ -72,7 +76,7 @@ Try it on a handful of albums before the whole library:
 ## Usage
 
 ```text
-sweep.py [--library <dir>] [--mode survey|run|accept|silence|fix-text|draw|hear-report|genius-check|paste|repeat-survey|expand]
+sweep.py [--library <dir>] [--mode survey|run|accept|silence|fix-text|draw|hear-report|genius-check|paste|repeat-survey|expand|rescan]
                 [--apply] [--lang <code>]
                 [--refetch-untimed] [--refetch-implausible] [--owe-earlier-runs] [--heard-dir <dir>]
                 [--hold-for-genius <file>]
@@ -83,12 +87,13 @@ sweep.py [--library <dir>] [--mode survey|run|accept|silence|fix-text|draw|hear-
                 [--hearing-log <dir>] [--strata <file>] [--model <file>] [--compare-model <file>]
                 [--multiple <n>] [--tracks-from <file>] [--from <file>]
                 [--match <n>] [--preview]
+                [--since <days>] [--rescan-kinds <kinds>] [--ignore-history] [--dry-run]
 ```
 
 | Option | Default | Description |
 | --- | --- | --- |
 | `--library` | `~/Music/Albums` | The library: a folder of `Artist/Album` folders. A leading `~` is expanded. |
-| `--mode` | `survey` | `survey` counts each album's tracks by the lyrics they hold and writes nothing. `run` runs `album` on each album a survey would visit. `accept` reports, by `album`'s accept rules, what dropping each album's runs and backups would remove, and removes them with `--apply` (see "Accept"). `silence` measures every track's peak and lists the silent ones, judged (see "The silence pass"). `fix-text` runs `album --mode fix-text` on each album holding a record in `--heard-dir` (see "The fix pass"). `draw` draws a sample of provider-timed tracks to hear into `--out`, reading only (see "The sample's draw"). `hear-report` reports each group of a drawn sample's `not sung` rate from the hearing log, reading only (see "The hearing's report"). `genius-check` splits the `--tracks-from` list into three lists in `--out` by what Genius's keyed API has, writing no track (see "The Genius check"). `paste` walks the `--from` has-it list at a terminal, opening each track's Genius page and pasting the copied lyrics in through `album --mode paste` (see "Pasting from Genius"). `repeat-survey` lists into `--out` each machine-timed track the hearing log heard sung with at least `--multiple` times its text's words, writing nothing else (see "The repeat survey"). `expand` copies into each `--tracks-from` track's machine-timed text the lines its transcript sings again, stages it in `--out`, times it with `sync` and writes it through `album --mode expand` (see "The expansion"). |
+| `--mode` | `survey` | `survey` counts each album's tracks by the lyrics they hold and writes nothing. `run` runs `album` on each album a survey would visit. `accept` reports, by `album`'s accept rules, what dropping each album's runs and backups would remove, and removes them with `--apply` (see "Accept"). `silence` measures every track's peak and lists the silent ones, judged (see "The silence pass"). `fix-text` runs `album --mode fix-text` on each album holding a record in `--heard-dir` (see "The fix pass"). `draw` draws a sample of provider-timed tracks to hear into `--out`, reading only (see "The sample's draw"). `hear-report` reports each group of a drawn sample's `not sung` rate from the hearing log, reading only (see "The hearing's report"). `genius-check` splits the `--tracks-from` list into three lists in `--out` by what Genius's keyed API has, writing no track (see "The Genius check"). `paste` walks the `--from` has-it list at a terminal, opening each track's Genius page and pasting the copied lyrics in through `album --mode paste` (see "Pasting from Genius"). `repeat-survey` lists into `--out` each machine-timed track the hearing log heard sung with at least `--multiple` times its text's words, writing nothing else (see "The repeat survey"). `expand` copies into each `--tracks-from` track's machine-timed text the lines its transcript sings again, stages it in `--out`, times it with `sync` and writes it through `album --mode expand` (see "The expansion"). `rescan` re-asks providers for tracks missing lyrics (or untimed-only tracks) whose last check in `<state_root>/lyricsmith/checked.json` is at least `--since` days old (see "The rescan pass"). |
 | `--apply` | off | `accept` only: record each album's manifests outside the library, then remove its `.lyricsmith` folder, every backup and undo with it. Without it, accept only reports. Refused by `survey` and `run`. |
 | `--lang` | `album`'s own, `eng` | The ISO 639-2 code `album` ranks a track's frames by and writes new frames in; the survey ranks frames by it too. Passed to `album` only when given, but by `paste`, which passes it to each track's paste always, `album`'s own when omitted, and judges each record by it too. |
 | `--refetch-untimed` | off | The refetch pass (see "Two passes"): a run passes `--refetch-untimed` to `album`, which asks the providers again for each track holding only untimed lyrics, and a survey lists the albums this pass would visit. Refused with `--offline`. |
@@ -97,16 +102,16 @@ sweep.py [--library <dir>] [--mode survey|run|accept|silence|fix-text|draw|hear-
 | `--heard-dir` | none | `fix-text` and `paste` only, and required by each: the transcript folder `sync --heard-dir` wrote, made absolute (a leading `~` expanded) and passed to each album's fix, or each track's paste, which only reads it. Every other mode refuses it. |
 | `--hold-for-genius` | no list, and such a text removed | `fix-text` only: pass `album`'s `--hold-for-genius` to each album's fix, which then never asks Genius and keeps, instead of removing, a wrong text every provider asked answered without singing; add each track so held to this file, one absolute path per line, rewritten after each album, and added to when the file already exists, unless `--restart`. Refused with `--no-genius`, and when it names the same file as `--changed-list`; every other mode refuses it. See "Holding for Genius" under "The fix pass". |
 | `--offline` | off | `run` only: pass `--offline` to `album`, which then asks no provider. For trying the sweep on a library, and for its samples. An offline visit never makes an album done. |
-| `--no-netease` | off | `run` and `fix-text` only: pass `--no-netease` to `album`, which then skips both NetEase steps. NetEase publishes no terms for the routes asked. See *Lyrics sources and their terms* in `../README.md`. |
-| `--no-bandcamp` | off | `run` and `fix-text` only: pass `--no-bandcamp` to `album`, which then skips its Bandcamp step. Bandcamp's terms allow personal, non-commercial use. See *Lyrics sources and their terms* in `../README.md`. |
-| `--no-youtube-music` | off | `run` and `fix-text` only: pass `--no-youtube-music` to `album`, which then skips its YouTube Music steps. YouTube's terms bar automated access. See *Lyrics sources and their terms* in `../README.md`. |
-| `--no-genius` | off | `run` and `fix-text` only: pass `--no-genius` to `album`, which then skips its Genius step. Genius's terms bar scraping, and its lyrics are read from the song page. See *Lyrics sources and their terms* in `../README.md`. |
-| `--no-tekstowo` | off | `run` and `fix-text` only: pass `--no-tekstowo` to `album`, which then skips its Tekstowo step. Tekstowo's terms allow home use only. See *Lyrics sources and their terms* in `../README.md`. |
-| `--pause-seconds` | `DEFAULT_PAUSE_S`, shown by `--help` | `run` and `fix-text` only: the pause between one album and the next. |
-| `--stop-after` | `DEFAULT_STOP_AFTER`, shown by `--help` | `run` and `fix-text` only: stop after this many consecutive refused albums (see "The stop rule"). |
-| `--limit` | every album left | `run`, `fix-text` and `silence` only: visit at most this many albums, for a first real run or a preview. An album dropped just before its visit takes no place in the count. |
+| `--no-netease` | off | `run`, `fix-text`, and `rescan` only: pass `--no-netease` to `album`, which then skips both NetEase steps. NetEase publishes no terms for the routes asked. See *Lyrics sources and their terms* in `../README.md`. |
+| `--no-bandcamp` | off | `run`, `fix-text`, and `rescan` only: pass `--no-bandcamp` to `album`, which then skips its Bandcamp step. Bandcamp's terms allow personal, non-commercial use. See *Lyrics sources and their terms* in `../README.md`. |
+| `--no-youtube-music` | off | `run`, `fix-text`, and `rescan` only: pass `--no-youtube-music` to `album`, which then skips its YouTube Music steps. YouTube's terms bar automated access. See *Lyrics sources and their terms* in `../README.md`. |
+| `--no-genius` | off | `run`, `fix-text`, and `rescan` only: pass `--no-genius` to `album`, which then skips its Genius step. Genius's terms bar scraping, and its lyrics are read from the song page. See *Lyrics sources and their terms* in `../README.md`. |
+| `--no-tekstowo` | off | `run`, `fix-text`, and `rescan` only: pass `--no-tekstowo` to `album`, which then skips its Tekstowo step. Tekstowo's terms allow home use only. See *Lyrics sources and their terms* in `../README.md`. |
+| `--pause-seconds` | `DEFAULT_PAUSE_S`, shown by `--help` | `run`, `fix-text`, and `rescan` only: the pause between one album (or due track in `rescan`) and the next. |
+| `--stop-after` | `DEFAULT_STOP_AFTER`, shown by `--help` | `run`, `fix-text`, and `rescan` only: stop after this many consecutive refused albums (or consecutive track failures and timeouts in `rescan`; see "The stop rule"). |
+| `--limit` | every album or track left | `run`, `fix-text`, `silence`, and `rescan` only: visit at most this many albums (or due tracks in `rescan`), for a first real run or a preview. An album dropped just before its visit takes no place in the count. |
 | `--restart` | off | `run` and `fix-text` only: visit the albums the ledger holds as done as well. |
-| `--changed-list` | no list | `run`, `fix-text` and `paste` only: write the absolute path of every MP3 the run's albums saved to this file, one per line, for a library app or script that rereads those files' tags; rewritten after each album or paste, and added to when the file already exists, unless a run's or fix's `--restart`. See "The changed list". |
+| `--changed-list` | no list | `run`, `fix-text`, `paste`, and `rescan` only: write the absolute path of every supported audio track saved to this file, one per line, for a library app or script that rereads those files' tags; rewritten after each album, paste, or track, and added to when the file already exists, unless a run's or fix's `--restart`. See "The changed list". |
 | `--resume` | a new list | `silence` only: append to this silence list, skipping the albums it marks done, after cutting off the lines of an album it did not finish (see "The silence pass"). |
 | `--seed` | none | `draw` only, and required there: the integer the sample is drawn by, written in the strata file's header. |
 | `--out` | none | `draw`, `genius-check`, `repeat-survey` and `expand` only, and required by each: made absolute (a leading `~` expanded), and refused inside the library by each. The draw writes `tracks.txt` and `strata.tsv` into this folder; the check writes `has-it.tsv`, `not-on-genius.txt` and `unsure.tsv`; the repeat survey writes its track list to this file; the expansion stages each track in a folder of its own under this folder, and writes `changed.txt` there. |
@@ -120,6 +125,10 @@ sweep.py [--library <dir>] [--mode survey|run|accept|silence|fix-text|draw|hear-
 | `--match` | `0.75`, shown by `--help` | `expand` only: the similarity, above `0` and at most `1`, at which a stretch of the transcript is a text line sung again (see "The expansion"). |
 | `--preview` | off | `expand` only: write each expanded text into `--out` and change nothing else: no copy, no `sync`, no `album`. |
 | `--from` | none | `paste` only, and required there: the `has-it.tsv` the Genius check wrote, made absolute (a leading `~` expanded); only read (see "Pasting from Genius"). |
+| `--since` | `90.0` | `rescan` only: skip tracks whose last-checked timestamp in `<state_root>/lyricsmith/checked.json` is newer than this many days. |
+| `--rescan-kinds` | `missing` | `rescan` only: comma- or `+`-separated track kinds to rescan, of `missing` (no lyrics) and `untimed` (untimed-only), such as `missing,untimed` or `missing+untimed`. |
+| `--ignore-history` | off | `rescan` only: ignore the last-checked cooldown and previously recorded `silent` / `no lyrics expected` statuses. |
+| `--dry-run` | off | `rescan` only: list due tracks without calling providers or writing anything. |
 
 The survey refuses `--offline`, the five `--no-*` options, `--limit`, `--restart` and
 `--changed-list` with exit `2` rather than ignoring them, and `--pause-seconds` and
@@ -158,7 +167,12 @@ given a value other than its default, and every mode but it, `hear-report` and `
 refuses `--hearing-log` and `--model`. `expand` takes only `--library`, `--mode`,
 `--tracks-from`, `--hearing-log`, `--out`, `--model`, `--match` and `--preview`, needs
 the first three of its own, and refuses every other option the same way; every mode but
-it refuses `--match` and `--preview` given a value other than their default.
+it refuses `--match` and `--preview` given a value other than their default. `rescan` takes
+only `--library`, `--mode`, `--since`, `--rescan-kinds`, `--ignore-history`, `--dry-run`,
+`--lang`, `--limit`, `--pause-seconds`, `--stop-after`, `--changed-list`, and the five
+`--no-*` options, and refuses every other option given a value other than its default;
+every other mode refuses `--since`, `--rescan-kinds`, `--ignore-history`, and `--dry-run`
+given a value other than their default.
 
 ## Which albums are visited
 
@@ -1759,15 +1773,66 @@ folder or cannot be listed, a `--tracks-from` that cannot be read or is not a tr
 list, or a `changed.txt` that cannot be written; `130` after Ctrl-C, which reaches the
 child too, the summary so far printed and `changed.txt` written.
 
+## The rescan pass
+
+`--mode rescan` revisits individual tracks that are still missing lyrics (or hold untimed
+lyrics only) once enough time has passed since their last check. Unlike `--mode run`,
+which skips albums the sweep ledger marks done, rescan reads the per-track history file
+`<state_root>/lyricsmith/checked.json` and runs `album --track` on each due track.
+
+```text
+sweep.py --mode rescan [--library <dir>] [--since <days>] [--rescan-kinds <kinds>]
+         [--ignore-history] [--dry-run] [--lang <code>] [--limit <n>]
+         [--pause-seconds <s>] [--stop-after <n>] [--changed-list <file>]
+         [--no-netease] [--no-bandcamp] [--no-youtube-music] [--no-genius] [--no-tekstowo]
+```
+
+**Candidate selection.** Rescan walks `--library` offline, dropping albums reached through
+a link (see "The two link rules") and skipping unusable albums and unreadable tracks without
+aborting the run. Each track is classified in `--lang` (`eng` when omitted). `--rescan-kinds`
+accepts a comma- or `+`-separated subset of `missing` (no lyrics) and `untimed`
+(untimed-only), case-insensitive with surrounding whitespace trimmed (for example, `missing`,
+`untimed`, `missing,untimed`, or `missing+untimed`).
+
+**History and cooldown.** `checked.json` (schema `1`, 16 MiB read cap, symlink-refusing)
+maps each track's resolved path (`os.path.realpath`) to its UTC `checked` timestamp and
+last status. A missing file means no tracks have history yet. Live `album` runs update
+`checked.json` atomically under a sibling `run_lock` file (unless `--only-providers` is
+used, and without recording `not found` when `--no-*` flags omit providers); tracks that
+reach synced lyrics are dropped from the file, while `written`/`unchanged` unsynced tracks
+and untimed tracks kept under `--refetch-untimed` are recorded as `untimed`, alongside
+`not found`, `silent`, and `no lyrics expected`. A track is skipped when its recorded status
+is `silent` or `no lyrics expected`, or when fewer than `--since` days (default `90.0`,
+finite and `>= 0`) have elapsed since `checked`. `--ignore-history` bypasses both the
+status skip and the cooldown.
+
+**Running due tracks.** `--limit` caps the due list before any track runs. With
+`--dry-run`, rescan prints `due: <path>` (control-escaped) for each due track and the
+summary line without taking the sweep lock, calling providers, or writing any files. Live
+runs hold the library's sweep lock (`ledger-<hash>.lock`), optionally union per-track
+changed lists into `--changed-list`, and invoke `album --track` on each due track (passing
+`--refetch-untimed` for untimed candidates, with a 600-second per-track timeout,
+`--pause-seconds` between tracks, and `--stop-after` stopping after consecutive failures
+or timeouts).
+
+**What it prints.** One summary line on stdout:
+`rescan: <n> synced · <n> unsynced · <n> missing · <n> skipped · <n> errors`.
+
+**Exit codes.** `0` when finished with no errors (and for `--dry-run`); `1` when any
+track failed, timed out, could not be re-classified afterward, or `--changed-list` unioning
+failed; `2` for invalid options, an unreadable or malformed `checked.json`, a held sweep
+lock, or an unusable `--changed-list`; `130` after Ctrl-C (including during the inter-track
+pause or a child exiting `130`).
+
 ## Exit codes
 
 | Code | When |
 | --- | --- |
-| `0` | The sweep finished, every album it visited `done` (or `offline`) with `album` exiting `0`. A survey exits `0`. An accept that finished exits `0`, every album cleared, holding no run, or skipped as a link. A silence pass exits `0` when every track was measured and its page written. A draw exits `0` once both its files are written, a hearing's report once it prints, and a Genius check once its three files are written and Genius answered every search it asked. A paste walk exits `0` once it ends, by its list's end or `q`, no child failing, and an expansion once every listed track ended, none failed. |
-| `1` | The sweep finished, but an album did not end `done` (or `offline`) with exit `0`: track errors (a fix's `track errors` among them), refused providers, an album still `owed` answers or passed over waiting on a cool-down or breaker, an album locked by another run or one the sweep could not run, a timeout, no record, a record `album` could not write (its exit `3`), an exit code `album` never gives, or a child left running (`abandoned`). For accept: an album refused, or one whose removal, or whose records, failed. For silence: a track not measured, an album that could not be read, or a page that could not be written. For genius-check: its three files written, but a track's search refused or a track not asked once Genius's breaker opened. For paste: a child that ended unexpectedly. For expand: a track whose staging, `sync` run or album run failed. |
-| `2` | A usage problem, a library that is missing or cannot be listed, a ledger that cannot be read or written (a run still prints its report so far; a survey prints nothing), its lock not taken (another sweep running on the library, or the lock unavailable), a `--heard-dir` that is not a folder or cannot be listed, a `--changed-list` or `--hold-for-genius` file whose last write failed (said on stderr after the report), an existing one it cannot read as a list, or its private folder not made. For silence: no `ffmpeg`, a `--resume` list that cannot be read, is malformed or was begun on another library, or a list that cannot be made or opened. For draw: an `--out` inside the library, or a file it cannot write. For hear-report: a strata file it cannot read or that names a track outside `--library`, or a hearing log that is not a folder or cannot be listed. For genius-check: an `--out` inside the library or one it cannot make or write to, no Genius key, a `--tracks-from` it cannot read or that is not a track list, or a file it cannot write. For paste: no terminal, `open` or `pbpaste` missing, or a `--from` that is not a has-it list. For repeat-survey: an `--out` inside the library or a list it cannot write, or a hearing log that is not a folder or cannot be listed. For expand: an `--out` inside the library or one it cannot make, a hearing log that is not a folder or cannot be listed, a `--tracks-from` it cannot read, or a `changed.txt` it cannot write. |
+| `0` | The sweep finished, every album it visited `done` (or `offline`) with `album` exiting `0`. A survey exits `0`. An accept that finished exits `0`, every album cleared, holding no run, or skipped as a link. A silence pass exits `0` when every track was measured and its page written. A draw exits `0` once both its files are written, a hearing's report once it prints, and a Genius check once its three files are written and Genius answered every search it asked. A paste walk exits `0` once it ends, by its list's end or `q`, no child failing, an expansion once every listed track ended, none failed, and a rescan on `--dry-run` or once every due track ended with no errors. |
+| `1` | The sweep finished, but an album did not end `done` (or `offline`) with exit `0`: track errors (a fix's `track errors` among them), refused providers, an album still `owed` answers or passed over waiting on a cool-down or breaker, an album locked by another run or one the sweep could not run, a timeout, no record, a record `album` could not write (its exit `3`), an exit code `album` never gives, or a child left running (`abandoned`). For accept: an album refused, or one whose removal, or whose records, failed. For silence: a track not measured, an album that could not be read, or a page that could not be written. For genius-check: its three files written, but a track's search refused or a track not asked once Genius's breaker opened. For paste: a child that ended unexpectedly. For expand: a track whose staging, `sync` run or album run failed. For rescan: any track failed, timed out, could not be re-classified, or `--changed-list` unioning failed. |
+| `2` | A usage problem, a library that is missing or cannot be listed, a ledger that cannot be read or written (a run still prints its report so far; a survey prints nothing), its lock not taken (another sweep running on the library, or the lock unavailable), a `--heard-dir` that is not a folder or cannot be listed, a `--changed-list` or `--hold-for-genius` file whose last write failed (said on stderr after the report), an existing one it cannot read as a list, or its private folder not made. For silence: no `ffmpeg`, a `--resume` list that cannot be read, is malformed or was begun on another library, or a list that cannot be made or opened. For draw: an `--out` inside the library, or a file it cannot write. For hear-report: a strata file it cannot read or that names a track outside `--library`, or a hearing log that is not a folder or cannot be listed. For genius-check: an `--out` inside the library or one it cannot make or write to, no Genius key, a `--tracks-from` it cannot read or that is not a track list, or a file it cannot write. For paste: no terminal, `open` or `pbpaste` missing, or a `--from` that is not a has-it list. For repeat-survey: an `--out` inside the library or a list it cannot write, or a hearing log that is not a folder or cannot be listed. For expand: an `--out` inside the library or one it cannot make, a hearing log that is not a folder or cannot be listed, a `--tracks-from` it cannot read, or a `changed.txt` it cannot write. For rescan: an unreadable or malformed `checked.json`, a held sweep lock, or an unusable `--changed-list`. |
 | `3` | Stopped after `--stop-after` consecutive refused albums; the resume command is printed. For accept: a report that could not be written, which ends the pass at that album. |
-| `130` | Interrupted with Ctrl-C; the album in hand, if any, is recorded (not done, unless its run was already read), and the resume command is printed. An accept prints no resume command and records nothing: run it again, and an album stopped after its rename has its `.lyricsmith.accepting` finished. A silence pass keeps every album it finished in its list, writes its page, and prints the resume command. A Genius check lists the track in hand and every one after it unsure, and writes its three files. A paste walk prints its summary and keeps its changed list. An expansion prints its summary so far and writes its `changed.txt`. |
+| `130` | Interrupted with Ctrl-C; the album in hand, if any, is recorded (not done, unless its run was already read), and the resume command is printed. An accept prints no resume command and records nothing: run it again, and an album stopped after its rename has its `.lyricsmith.accepting` finished. A silence pass keeps every album it finished in its list, writes its page, and prints the resume command. A Genius check lists the track in hand and every one after it unsure, and writes its three files. A paste walk prints its summary and keeps its changed list. An expansion prints its summary so far and writes its `changed.txt`. A rescan prints its summary so far (including after Ctrl-C during the inter-track pause or a child exiting `130`). |
 
 A shared library or a sibling tool's module that cannot be located, or that a same-named
 module would shadow, also exits `2`, before anything runs: see *Exit codes* in

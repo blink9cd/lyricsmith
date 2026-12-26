@@ -190,6 +190,18 @@ class ReplyCapTest(fixtures.IsolatedCase):
             lg.read_capped(over)
         close.assert_called_once_with()
 
+    def test_a_refused_foreign_redirect_is_closed(self) -> None:
+        request = requests.Request("GET", SONG_URL).prepare()
+        redirect = http_fakes.response(
+            request, 302, headers={"Location": "https://elsewhere.invalid/x"}
+        )
+        with (
+            mock.patch.object(redirect, "close", wraps=redirect.close) as close,
+            self.assertRaises(lp.ProviderError),
+        ):
+            lg.refuse_foreign_redirect(redirect)
+        close.assert_called_once_with()
+
     def test_a_challenge_is_still_its_status_with_its_body_unread(self) -> None:
         huge = Hop(
             [lambda r: http_fakes.response(r, 429, b" " * (2 * lh.MAX_REPLY_BYTES))]

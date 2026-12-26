@@ -150,7 +150,7 @@ class EmbedTest(unittest.TestCase):
             ok,
             build_argv=lambda e, f, c: ["custom", str(e), str(f), str(c)],
         )
-        self.assertEqual(seen, [["custom", "/a.py", str(LIB), "None"]])
+        self.assertEqual(seen, [["custom", str(Path("/a.py")), str(LIB), "None"]])
 
     def test_embed_lines_and_album_command(self) -> None:
         cmd = le.album_command(("lyricsmith", "album"), LIB / "A", LIB / "A" / "1.mp3")

@@ -92,7 +92,7 @@ class RunLinesTest(DockLinesCase):
 
     def test_the_counts_line_renders_the_notification(self) -> None:
         summary = dk_manifest.render_summary(self.manifest, self.found.stdout, 0)
-        self.assertEqual(summary, "2 got lyrics, 2 need a look")
+        self.assertEqual(summary, "2 got lyrics, 0 removed, 0 kept, 2 need a look")
 
     def test_the_counts_line_gives_sync_its_unsynced_count(self) -> None:
         values = dk_manifest.summary_values(self.manifest, self.found.stdout)

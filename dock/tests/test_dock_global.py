@@ -14,7 +14,22 @@ _DOCK_DIR = Path(__file__).resolve().parents[1]
 if str(_DOCK_DIR / "src") not in sys.path:
     sys.path.insert(0, str(_DOCK_DIR / "src"))
 
+import dock_kit  # noqa: E402, F401 - puts dock_kit/src on sys.path
+import dk_global_record  # noqa: E402 - dock_kit module
 import ld_global  # noqa: E402 - sibling src/ inserted above
+
+
+def _parse_record(output: str) -> dict[str, object]:
+    """Parse and validate the final ``dock-record:`` line in *output*."""
+    lines = [
+        line.removeprefix(dk_global_record.GLOBAL_RECORD_PREFIX)
+        for line in output.splitlines()
+        if line.startswith(dk_global_record.GLOBAL_RECORD_PREFIX)
+    ]
+    assert lines, f"no dock-record line in:\n{output}"
+    parsed = dk_global_record.parse_global_record(lines[-1])
+    assert parsed is not None, f"invalid dock-record:\n{lines[-1]}"
+    return parsed
 
 
 class SetupModelsTest(unittest.TestCase):
@@ -32,10 +47,11 @@ class SetupModelsTest(unittest.TestCase):
                 )
             return 0, "present     htdemucs.th\n"
 
+        script = Path("/proj/lyricsmith.py")
         buf = io.StringIO()
         code = ld_global.run_setup_models(
             python="py",
-            script=Path("/proj/lyricsmith.py"),
+            script=script,
             run_capture=fake_run,
             stream=buf,
         )
@@ -43,11 +59,13 @@ class SetupModelsTest(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                ["py", "/proj/lyricsmith.py", "transcribe", "--mode", "fetch-models"],
-                ["py", "/proj/lyricsmith.py", "sync", "--mode", "fetch-models"],
+                ["py", str(script), "transcribe", "--mode", "fetch-models"],
+                ["py", str(script), "sync", "--mode", "fetch-models"],
             ],
         )
-        self.assertEqual(buf.getvalue().splitlines()[-1], "models: 3 ready · 0 failed")
+        self.assertEqual(buf.getvalue().splitlines()[-2], "models: 3 ready · 0 failed")
+        rec = _parse_record(buf.getvalue())
+        self.assertEqual(len(rec["items"]), 3)  # type: ignore[arg-type]
 
     def test_counts_failures_ignores_indented_detail_and_handles_empty_output(
         self,
@@ -71,7 +89,13 @@ class SetupModelsTest(unittest.TestCase):
             stream=buf,
         )
         self.assertEqual(code, 1)
-        self.assertEqual(buf.getvalue().splitlines()[-1], "models: 1 ready · 1 failed")
+        self.assertEqual(buf.getvalue().splitlines()[-2], "models: 1 ready · 1 failed")
+        rec = _parse_record(buf.getvalue())
+        items = rec["items"]
+        assert isinstance(items, list)
+        self.assertEqual(items[1]["status"], "fail")
+        self.assertIn("checksum mismatch", items[1]["detail"])
+        self.assertEqual(items[1]["action"]["target"], "setup-models")
 
     def test_nonzero_exit_without_failed_line_counts_one_failure(self) -> None:
         buf = io.StringIO()
@@ -82,7 +106,64 @@ class SetupModelsTest(unittest.TestCase):
             stream=buf,
         )
         self.assertEqual(code, 1)
-        self.assertEqual(buf.getvalue().splitlines()[-1], "models: 0 ready · 2 failed")
+        self.assertEqual(buf.getvalue().splitlines()[-2], "models: 0 ready · 2 failed")
+
+    def test_fetch_large_model_passes_whisper_model_and_retry_target(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_run(argv: list[str]) -> tuple[int, str]:
+            calls.append(argv)
+            return 1, "failed      ggml-large-v3.bin\n    network error\n"
+
+        buf = io.StringIO()
+        code = ld_global.run_setup_models(
+            whisper_model=ld_global.LARGE_MODEL_NAME,
+            python="py",
+            script=Path("/proj/lyricsmith.py"),
+            run_capture=fake_run,
+            stream=buf,
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            calls,
+            [
+                [
+                    "py",
+                    str(Path("/proj/lyricsmith.py")),
+                    "transcribe",
+                    "--mode",
+                    "fetch-models",
+                    "--whisper-model",
+                    "ggml-large-v3.bin",
+                ]
+            ],
+        )
+        rec = _parse_record(buf.getvalue())
+        self.assertEqual(rec["items"][0]["action"]["target"], "fetch-large-model")  # type: ignore[index]
+
+    def test_fetch_large_model_uses_four_hour_timeout(self) -> None:
+        with mock.patch.object(
+            ld_global, "_run_capture_subprocess", return_value=(0, "")
+        ) as mock_cap:
+            ld_global.run_setup_models(
+                whisper_model=ld_global.LARGE_MODEL_NAME,
+                python="py",
+                script=Path("/proj/lyricsmith.py"),
+                stream=io.StringIO(),
+            )
+            self.assertEqual(
+                mock_cap.call_args.kwargs["timeout"], ld_global.LARGE_FETCH_TIMEOUT_S
+            )
+            self.assertEqual(ld_global.LARGE_FETCH_TIMEOUT_S, 14400.0)
+            mock_cap.reset_mock()
+            ld_global.run_setup_models(
+                python="py",
+                script=Path("/proj/lyricsmith.py"),
+                stream=io.StringIO(),
+            )
+            self.assertEqual(
+                mock_cap.call_args.kwargs["timeout"], ld_global.FETCH_TIMEOUT_S
+            )
 
 
 class SweepGlobalTest(unittest.TestCase):
@@ -95,13 +176,16 @@ class SweepGlobalTest(unittest.TestCase):
             seen.append(argv)
             return 0
 
+        lib = Path("/Music")
+        script = Path("/proj/lyricsmith.py")
         code = ld_global.run_sweep(
-            library=Path("/Music"),
+            library=lib,
             auto_tag_refresh=False,
             python="py",
-            script=Path("/proj/lyricsmith.py"),
+            script=script,
             runner=record,
             refresh_fn=lambda _: 99,
+            stream=io.StringIO(),
         )
         self.assertEqual(code, 0)
         self.assertEqual(
@@ -109,12 +193,12 @@ class SweepGlobalTest(unittest.TestCase):
             [
                 [
                     "py",
-                    "/proj/lyricsmith.py",
+                    str(script),
                     "sweep",
                     "--mode",
                     "run",
                     "--library",
-                    "/Music",
+                    str(lib),
                 ]
             ],
         )
@@ -202,9 +286,11 @@ class TriageGlobalTest(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertEqual(
-            buf.getvalue().splitlines()[-1],
-            "triage: 0 albums · 0 low confidence · 0 flagged · 0 errors",
+            buf.getvalue().splitlines()[-2],
+            "triage: 0 albums · 0 low confidence · 0 not sung · 0 flagged · 0 errors",
         )
+        rec = _parse_record(buf.getvalue())
+        self.assertEqual(rec["items"][0]["status"], "ok")  # type: ignore[index]
 
     def test_collects_newest_album_and_sync_triage_items(self) -> None:
         album = self.library / "Artist" / "Album"
@@ -286,6 +372,49 @@ class TriageGlobalTest(unittest.TestCase):
                         "outcome": "timed",
                         "reason": [],
                     },
+                    {
+                        "path": "06 NotSung.mp3",
+                        "outcome": "not sung: left untimed",
+                        "reason": [{"line": "vocal mismatch"}],
+                    },
+                    "not-a-dict",
+                ],
+            },
+        )
+        # Undone album manifest must be ignored by triage.
+        undone_album = self.library / "Artist" / "Undone"
+        self._write_json(
+            undone_album / ".lyricsmith" / "20260204T000000Z" / "manifest.json",
+            {
+                "schema": 1,
+                "state": "undone",
+                "tracks": [
+                    {
+                        "path": "01 Undone.mp3",
+                        "after": {
+                            "status": "error",
+                            "error": {"stage": "fetch", "message": "gone"},
+                        },
+                    }
+                ],
+            },
+        )
+        # Manifest with one undone track and one active error.
+        partial_undone = self.library / "Artist" / "Partial"
+        self._write_json(
+            partial_undone / ".lyricsmith" / "20260204T000000Z" / "manifest.json",
+            {
+                "schema": 1,
+                "state": "complete",
+                "tracks": [
+                    {
+                        "path": "01 Reverted.mp3",
+                        "undone": True,
+                        "after": {
+                            "status": "error",
+                            "error": {"stage": "fetch", "message": "reverted"},
+                        },
+                    }
                 ],
             },
         )
@@ -316,10 +445,14 @@ class TriageGlobalTest(unittest.TestCase):
         self.assertNotIn("02b Stopped.mp3", output)
         self.assertIn("04 BadSync.mp3", output)
         self.assertNotIn("01 Old.mp3", output)
+        self.assertIn("06 NotSung.mp3", output)
+        self.assertNotIn("01 Undone.mp3", output)
+        self.assertNotIn("01 Reverted.mp3", output)
         self.assertEqual(
-            output.splitlines()[-1],
-            "triage: 4 albums · 1 low confidence · 1 flagged · 2 errors",
+            output.splitlines()[-2],
+            "triage: 6 albums · 1 low confidence · 1 not sung · 1 flagged · 2 errors",
         )
+        self.assertEqual(len(_parse_record(output)["items"]), 5)  # type: ignore[arg-type]
 
     def test_newest_json_returns_none_on_iterdir_oserror(self) -> None:
         folder = self.library / "unreadable"

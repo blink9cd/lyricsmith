@@ -2,6 +2,41 @@
 
 Notable changes to lyricsmith, newest first.
 
+## 0.9.0 - 2026-12-26
+
+### Added
+
+- Public README screenshot (`docs/lyricsmith-dock.webp`) of the optional macOS Dock app.
+
+- `sweep --mode rescan` re-asks configured providers for tracks still missing lyrics (or
+  untimed-only tracks with `--rescan-kinds missing,untimed`) whose last-checked timestamp in
+  `<state_root>/lyricsmith/checked.json` is older than `--since` days (default `90`). Live
+  `album` runs update that per-track history automatically, skipping tracks already marked
+  `silent` or `no lyrics expected` unless `--ignore-history` is passed.
+- The Dock app's **Rescan missing** toolbar button runs `sweep --mode rescan` (honoring
+  **Auto-refresh Music.app tags**), and Settings now exposes **Rescan cooldown (days)** and
+  **Tracks to rescan** (`missing` or `missing+untimed`).
+
+### Fixed
+
+- The Dock dispatcher (`ld_dispatch`, `ld_global`) now forwards `SIGINT` to child processes and
+  honors the 360 s graceful-stop window instead of killing children immediately under
+  `auto_tag_refresh`, handles timeouts without a traceback, and still refreshes tags for
+  already-saved tracks. Doctor's `tag_refresh` warning now matches `config.toml` and `PATH`
+  discovery.
+- `sweep --mode rescan` now skips empty or unusable albums and unreadable tracks without
+  crashing, acquires the library sweep lock on live runs, treats child exit `130` as
+  interrupted, counts provider outage exits (`1`) toward `--stop-after`, handles `Ctrl-C`
+  during the inter-track pause, and marks unreaped timed-out children as started when absorbing
+  changed lists.
+- Live `album` runs now guard `checked.json` read-modify-write updates with a sibling
+  `run_lock` lock file, record `"untimed"` when `--refetch-untimed` keeps existing untimed
+  lyrics, skip `checked.json` updates under `--only-providers`, and avoid stamping
+  `"not found"` when `--no-*` flags omit providers.
+- `sync --record` now coalesces instant `SKIP_*` record writes while still flushing on
+  non-skip outcomes, exit, and `Ctrl-C`, and clears `NOT_SUNG` transcripts after recording so
+  long runs do not retain them in memory.
+
 ## 0.8.0 - 2026-12-23
 
 ### Added

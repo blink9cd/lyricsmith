@@ -32,9 +32,11 @@ from ak_files import plain_target as plain_target
 from ak_files import read_flags as read_flags
 from ak_files import read_link as read_link
 from ak_files import read_regular as read_regular
+from ak_files import read_regular_with_mode as read_regular_with_mode
 from ak_files import refuse_unless_pinned as refuse_unless_pinned
 from ak_files import replace_atomically as replace_atomically
 from ak_files import replace_with_link as replace_with_link
+from ak_files import stat_regular as stat_regular
 from ak_files import sync_folder as sync_folder
 from ak_files import truncate_utf8 as truncate_utf8
 from ak_files import write_confirmed as write_confirmed

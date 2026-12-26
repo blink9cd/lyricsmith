@@ -25,13 +25,49 @@ import dk_argv  # noqa: E402 - on sys.path once dock is imported
 import dk_manifest  # noqa: E402 - on sys.path once dock is imported
 
 _PYTHONS = {"": "python-x", "sync": "python-sync"}
-_ITEM_ACTIONS = ("run", "undo", "sync", "words", "accept")
+_GLOBAL_ACTIONS = (
+    "doctor",
+    "setup-models",
+    "fetch-large-model",
+    "fix-config-permissions",
+    "repair-config",
+    "apply-sync-python",
+    "apply-config-settings",
+    "trim-history",
+    "sweep",
+    "sweep-survey",
+    "sweep-silence",
+    "rescan",
+    "triage",
+)
+_SETTING_INDEPENDENT_GLOBALS = (
+    "doctor",
+    "setup-models",
+    "fetch-large-model",
+    "fix-config-permissions",
+    "repair-config",
+    "apply-sync-python",
+    "apply-config-settings",
+    "trim-history",
+)
+_ITEM_ACTIONS = (
+    "run",
+    "undo",
+    "sync",
+    "words",
+    "accept",
+    "accept-preview",
+    "strip",
+    "prune",
+    "check",
+    "compare",
+    "transcribe",
+)
 _ALBUM = Path("/Music/Some Artist/Some Album")
 #: Enough items to cost seconds of CPU when each can match two ways, and few enough that
 #: such a regression still ends; read one way, they cost well under a millisecond.
 _REPEATED_ITEMS = 22
 _MAX_MATCH_CPU_SECONDS = 0.5
-_GLOBAL_ACTIONS = ("doctor", "setup-models", "sweep", "triage")
 _APP_LIBRARIES = ("signed_app", "launchd_agent", "inkscape_locate", "swift_gate")
 _COVER_FILES = (
     "cover.jpg",
@@ -61,9 +97,36 @@ class ManifestGuiTest(unittest.TestCase):
                     dk_argv.action_argv(action, self.manifest.tool_dir, None, _PYTHONS),
                     ["python-x", str(_DOCK_DIR / "dock.py"), "--dispatch", name],
                 )
+        for name in _SETTING_INDEPENDENT_GLOBALS:
+            with self.subTest(requires_setting=name):
+                self.assertFalse(self.manifest.actions[name].requires_setting)
         for name in _ITEM_ACTIONS:
             with self.subTest(item_action=name):
                 self.assertEqual(self.manifest.actions[name].scope, "item")
+
+    def test_run_has_again_label_and_undo_accept_offer_after_followups(self) -> None:
+        self.assertEqual(self.manifest.actions["run"].again_label, "Find lyrics again")
+        self.assertIn("sync", self.manifest.actions["undo"].offered_on)
+        self.assertIn("words", self.manifest.actions["undo"].offered_on)
+        self.assertIn("undo", self.manifest.actions["undo"].offered_on)
+        self.assertIn("sync", self.manifest.actions["accept"].offered_on)
+        self.assertIn("words", self.manifest.actions["accept"].offered_on)
+        self.assertIn("undo", self.manifest.actions["accept"].offered_on)
+
+    def test_sync_and_words_surface_low_confidence_and_not_sung_as_look(self) -> None:
+        for action in ("sync", "words"):
+            with self.subTest(action=action):
+                action_def = self.manifest.actions[action]
+                self.assertIn("look", action_def.summary.sums)
+                self.assertIsNotNone(action_def.tracks)
+                assert action_def.tracks is not None
+                self.assertEqual(
+                    action_def.tracks.outcomes["not sung: left untimed"], "look"
+                )
+                self.assertIn(
+                    "skip: untimed .lrc (fetch lyrics first)",
+                    action_def.tracks.outcomes,
+                )
 
     def test_secrets_declare_genius_and_musicbrainz_in_config_toml(self) -> None:
         secrets = {secret.id: secret for secret in self.manifest.secrets}
@@ -79,12 +142,47 @@ class ManifestGuiTest(unittest.TestCase):
 
     def test_settings_declare_library_and_auto_tag_refresh(self) -> None:
         settings = {setting.key: setting for setting in self.manifest.settings}
-        self.assertEqual(set(settings), {"library_path", "auto_tag_refresh"})
+        expected = {
+            "library_path",
+            "auto_tag_refresh",
+            "tag_refresh_script",
+            "no_genius",
+            "no_netease",
+            "no_bandcamp",
+            "no_youtube_music",
+            "no_tekstowo",
+            "only_providers",
+            "no_lyrics_genres",
+            "refetch_untimed",
+            "refetch_implausible",
+            "fresh",
+            "album_lang",
+            "offline",
+            "sync_python",
+            "whisper_cli",
+            "sync_overwrite",
+            "sync_by_hand_list",
+            "sync_heard_dir",
+            "whisper_model",
+            "transcribe_language",
+            "transcribe_vocals",
+            "rescan_days",
+            "rescan_kinds",
+            "rescan_ignore_history",
+            "rescan_dry_run",
+        }
+        self.assertEqual(set(settings), expected)
         self.assertEqual(settings["library_path"].kind, "folder")
         self.assertEqual(
             settings["library_path"].default_hint, library_walk.DEFAULT_LIBRARY
         )
         self.assertEqual(settings["auto_tag_refresh"].kind, "switch")
+        self.assertEqual(settings["rescan_days"].kind, "number")
+        self.assertEqual(settings["rescan_kinds"].kind, "choice")
+        self.assertEqual(
+            settings["whisper_model"].choices,
+            ("ggml-large-v3-turbo.bin", "ggml-large-v3.bin"),
+        )
 
     def test_global_action_summary_patterns_render(self) -> None:
         self.assertEqual(
@@ -95,25 +193,86 @@ class ManifestGuiTest(unittest.TestCase):
         )
         self.assertEqual(
             dk_manifest.render_summary(
+                self.manifest,
+                "rescan: 2 synced · 1 unsynced · 4 missing · 9 skipped · 2 errors",
+                0,
+                action="rescan",
+            ),
+            "3 got lyrics, 4 still missing, 9 skipped, 2 errors",
+        )
+        self.assertEqual(
+            dk_manifest.render_summary(
                 self.manifest, "models: 3 ready · 0 failed", 0, action="setup-models"
             ),
             "3 models ready, 0 failed",
         )
         self.assertEqual(
             dk_manifest.render_summary(
+                self.manifest,
+                "sweep: 4 done · 1 errors · 2 left",
+                0,
+                action="sweep",
+            ),
+            "4 done, 1 error, 2 albums left",
+        )
+        self.assertEqual(
+            dk_manifest.render_summary(
                 self.manifest, "finished; albums left: 0", 0, action="sweep"
             ),
-            "0 albums left",
+            "0 done, 0 errors, 0 albums left",
         )
         self.assertEqual(
             dk_manifest.render_summary(
                 self.manifest,
-                "triage: 2 albums · 1 low confidence · 3 flagged · 1 errors",
+                "triage: 2 albums · 1 low confidence · 2 not sung · 3 flagged · 1 errors",
                 0,
                 action="triage",
             ),
-            "1 low confidence, 3 flagged, 1 error across 2 albums",
+            "1 low confidence, 2 not sung, 3 flagged, 1 error across 2 albums",
         )
+        self.assertEqual(
+            dk_manifest.render_summary(
+                self.manifest,
+                "lyricsmith album accept: /Music/A has no run",
+                0,
+                action="accept",
+            ),
+            "0 runs accepted, 0 at risk, 0 errors",
+        )
+        self.assertEqual(
+            dk_manifest.render_summary(
+                self.manifest,
+                "lyricsmith album accept: /Music/A has no run",
+                0,
+                action="accept-preview",
+            ),
+            "0 runs to accept, 0 at risk, 0 errors",
+        )
+        self.assertEqual(
+            dk_manifest.render_summary(
+                self.manifest,
+                "lyricsmith album prune: no run folders under /Music/A",
+                0,
+                action="prune",
+            ),
+            "0 pruned, 0 kept, 0 errors",
+        )
+
+    def test_absolute_path_text_settings_declare_posix_root_pattern(self) -> None:
+        settings = {setting.key: setting for setting in self.manifest.settings}
+        for key in (
+            "tag_refresh_script",
+            "sync_python",
+            "whisper_cli",
+            "sync_by_hand_list",
+            "sync_heard_dir",
+        ):
+            with self.subTest(setting=key):
+                pattern = settings[key].pattern
+                self.assertIsNotNone(pattern)
+                assert pattern is not None
+                self.assertIsNotNone(pattern.fullmatch("/usr/local/bin/tool"))
+                self.assertIsNone(pattern.fullmatch("-bad-flag"))
 
 
 class WordTimesTest(unittest.TestCase):

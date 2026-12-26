@@ -262,15 +262,15 @@ class NoWorkingFolderTest(StaleWordsCase):
     """The working folder a relative --album is read from was removed."""
 
     def gone(self) -> mock._patch[mock.MagicMock]:
-        """`os.getcwd` raising once the `.ttml` is gone, as its folder's removal does."""
-        real = os.getcwd
+        """`os.path.realpath` raising on relative paths once `.ttml` is gone."""
+        real = os.path.realpath
 
-        def getcwd() -> str:
-            if self.ttml.exists():
-                return real()
+        def realpath(path: os.PathLike[str] | str) -> str:
+            if self.ttml.exists() or os.path.isabs(path):
+                return real(path)
             raise FileNotFoundError(2, "No such file or directory")
 
-        return mock.patch.object(os, "getcwd", side_effect=getcwd)
+        return mock.patch.object(os.path, "realpath", side_effect=realpath)
 
     def test_the_run_keeps_its_exit_code_and_its_lines(self) -> None:
         self.seal()

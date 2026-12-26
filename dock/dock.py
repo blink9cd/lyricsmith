@@ -3,8 +3,8 @@
 The entry point of the tool folder: the queue, the runs, the history, and the notifications
 are the dock kit's, and what lyricsmith runs for each dropped folder, audio track, or global
 toolbar action is the manifest beside this file (``lyricsmith.dock.json``). When invoked with
-``--dispatch <run|undo|accept|sync|words|doctor|setup-models|sweep|triage>``, this script delegates to
-``ld_dispatch`` in ``src/``; every other invocation goes straight to ``dock_kit.main``.
+``--dispatch <mode>``, this script delegates to ``ld_dispatch`` in ``src/``; every other
+invocation goes straight to ``dock_kit.main``.
 
 Entry point assumptions: run as a script by Python 3.12 or later, with the project's
 folder layout intact; ``dock.md`` beside it covers installing the Quick Action and Dock app.

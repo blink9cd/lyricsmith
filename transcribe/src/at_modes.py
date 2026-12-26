@@ -45,6 +45,7 @@ from at_types import (
     Planned,
     SetupError,
 )
+from lyricsmith_word_times import TTML_SUFFIX
 from stdio_utf8 import spell_unsafe
 
 WHISPER_CLI = "whisper-cli"
@@ -352,8 +353,8 @@ def _plan(
         items: list[Item] = []
         for audio in listed:
             item_root = audio.parent if root is None else root
-            if audio.suffix.lower() in SIDECAR_SUFFIXES:
-                detail = ("is a .lrc or .txt sidecar, not audio",)
+            if audio.suffix.lower() in (*SIDECAR_SUFFIXES, TTML_SUFFIX):
+                detail = ("is a .lrc, .txt, or .ttml sidecar, not audio",)
                 items.append(FileResult(audio, Outcome.FAILED, detail))
             elif root is not None and (
                 reason := at_tracks.containment_error(audio, root)

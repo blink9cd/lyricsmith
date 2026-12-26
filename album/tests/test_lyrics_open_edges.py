@@ -49,8 +49,8 @@ _TEXT_MODE_BAIT = b"A first line\r\nA second\x1a line after the stop\n"
 _OLD = "An older verse the backup kept\n"
 #: Invented words a swapped-in link leads to, inside the album.
 _SWAPPED = "Words a link swapped in after the check leads to\n"
-#: Windows' ERROR_FILE_NOT_FOUND: what opening through a link to itself raises there.
-_WINDOWS_NOT_FOUND = 2
+#: Windows' ERROR_FILE_NOT_FOUND (2) / ERROR_PATH_NOT_FOUND (3): what opening through a link to itself raises there.
+_WINDOWS_NOT_FOUND = (2, 3)
 
 
 @contextmanager
@@ -117,7 +117,7 @@ class IntermediateLoopTest(rb.UndoCase):
             # Windows resolves a link to itself as a name that is not there, so the
             # open fails as a missing file (ERROR_FILE_NOT_FOUND), not as a loop.
             error = caught.exception  # pragma: only-on win32
-            self.assertEqual(  # pragma: only-on win32
+            self.assertIn(  # pragma: only-on win32
                 getattr(error, "winerror", None), _WINDOWS_NOT_FOUND, error
             )
             undo_type = "FileNotFoundError"  # pragma: only-on win32
