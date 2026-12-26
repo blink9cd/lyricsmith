@@ -422,6 +422,20 @@ class DispatchExtraTest(unittest.TestCase):
         base.whisper_cli = "-evil"
         with self.assertRaises(ValueError):
             ld_argv.transcribe_argv(self.track, parsed=base)
+        base.whisper_cli = None
+        for bad_model in (
+            "../evil.bin",
+            "sub/model.bin",
+            "sub\\model.bin",
+            ".",
+            "..",
+            "bad\x00.bin",
+            "C:evil.bin",
+            "   ",
+        ):
+            base.whisper_model = bad_model
+            with self.assertRaises(ValueError):
+                ld_argv.transcribe_argv(self.track, parsed=base)
 
 
 if __name__ == "__main__":  # pragma: no cover - direct test entry point

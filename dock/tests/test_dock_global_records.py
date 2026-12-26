@@ -8,6 +8,12 @@ import unittest
 from pathlib import Path
 
 _DOCK_DIR = Path(__file__).resolve().parents[1]
+_READER_DIR = str(_DOCK_DIR.parent / "lyricsmith_project")
+sys.path[:] = [_READER_DIR, *(e for e in sys.path if e != _READER_DIR)]
+import lyricsmith_project  # noqa: E402 - project manifest bootstrap
+
+lyricsmith_project.add_shared_libraries()
+
 if str(_DOCK_DIR / "src") not in sys.path:
     sys.path.insert(0, str(_DOCK_DIR / "src"))
 

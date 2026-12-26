@@ -49,6 +49,21 @@ def _append_option(argv: list[str], flag: str, value: str) -> None:
     argv.extend([flag, value])
 
 
+def _validate_whisper_model_name(name: str) -> str:
+    """Validate *name* is a bare filename with no path separators, NULs, colons, or ``..``."""
+    if (
+        not name.strip()
+        or "\x00" in name
+        or ":" in name
+        or "/" in name
+        or "\\" in name
+        or ".." in name
+        or name == "."
+    ):
+        raise ValueError(f"invalid value for --whisper-model: {name!r}")
+    return name
+
+
 def album_argv(
     mode: str,
     item: Path,
@@ -182,9 +197,10 @@ def transcribe_argv(
         if parsed.whisper_cli:
             _append_option(argv, "--whisper-cli", str(parsed.whisper_cli))
         if parsed.whisper_model:
+            model_name = _validate_whisper_model_name(str(parsed.whisper_model))
             lookup = default_whisper_model_dir if model_dir_fn is None else model_dir_fn
             model_dir = lookup()  # type: ignore[operator]
-            argv.extend(["--model", str(model_dir / parsed.whisper_model)])
+            argv.extend(["--model", str(model_dir / model_name)])
         if parsed.vocals:
             argv.append("--vocals")
     if changed_list is not None:

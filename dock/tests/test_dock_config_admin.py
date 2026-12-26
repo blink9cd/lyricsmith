@@ -477,6 +477,23 @@ class ConfigAdminActionsTest(unittest.TestCase):
         self.assertTrue(history.is_dir())
         self.assertIn("trim-history: 0 moved · 1 failed", buf.getvalue())
 
+    def test_fchmod_private_and_valid_sync_path_platform_branches(self) -> None:
+        sample = self.home / "sample.toml"
+        sample.write_text("k = 'v'\n", encoding="utf-8", newline="\n")
+        if sys.platform != "win32":
+            with mock.patch.object(
+                ld_config_admin.os, "getuid", return_value=os.getuid() + 1
+            ):
+                ok, detail = ld_config_admin._fchmod_private(sample)
+            self.assertFalse(ok)
+            self.assertEqual(detail, "not owned by current user")
+        with mock.patch.object(ld_config_admin.sys, "platform", "win32"):
+            ok, detail = ld_config_admin._fchmod_private(sample)
+        self.assertTrue(ok)
+        self.assertEqual(detail, "mode set to 0600")
+        with mock.patch.object(ld_config_admin.os, "name", "nt"):
+            self.assertTrue(ld_config_admin._is_valid_sync_path(sample))
+
 
 if __name__ == "__main__":  # pragma: no cover - direct test entry point
     unittest.main()

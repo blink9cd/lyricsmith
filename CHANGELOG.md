@@ -2,11 +2,21 @@
 
 Notable changes to lyricsmith, newest first.
 
+## 0.9.1 - 2026-12-26
+
+### Fixed
+
+- `dock/src/ld_argv.py` now validates that `--whisper-model` is a bare filename with no path
+  separators or parent-directory traversal (`..`).
+- `dock/tests/` test modules now bootstrap `lyricsmith_project` before importing `dock_kit`
+  so standalone module imports succeed, and cover the POSIX UID mismatch and non-POSIX
+  branches in `ld_config_admin`, `ld_config_toml`, and `ld_doctor`.
+- Removed the mismatched dock screenshot pending a fresh finished-album capture, added
+  `fetch/samples/README.md`, and listed `fetch` in `lyricsmith.py` and the public manifest.
+
 ## 0.9.0 - 2026-12-26
 
 ### Added
-
-- Public README screenshot (`docs/lyricsmith-dock.webp`) of the optional macOS Dock app.
 
 - `sweep --mode rescan` re-asks configured providers for tracks still missing lyrics (or
   untimed-only tracks with `--rescan-kinds missing,untimed`) whose last-checked timestamp in

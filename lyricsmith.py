@@ -1,4 +1,4 @@
-"""lyricsmith: one command for the lyrics tools: album, sweep, transcribe and sync.
+"""lyricsmith: one command for the lyrics tools: album, sweep, transcribe, sync, and fetch.
 
 A thin dispatcher. Its parser knows only the command name and --version. Everything after
 the command goes untouched to that tool's main(), whose own parser and companion doc stay
@@ -89,7 +89,7 @@ def _parser() -> argparse.ArgumentParser:
     true whatever the entry file is called or run as.
     """
     parser = stdio_utf8.EscapingArgumentParser(
-        description="Find, check, transcribe and time an album's lyrics.",
+        description="Find, check, transcribe, time, and fetch an album's or track's lyrics.",
         epilog=(
             "Run `%(prog)s COMMAND --help` for a command's own options. "
             "Prerequisites: the Python release that requires-python names, and the "

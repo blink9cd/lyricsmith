@@ -160,8 +160,6 @@ notification per folder says how many tracks got lyrics and how many need a look
 one with `python lyricsmith.py album --album <the folder> --mode undo`. A drop never
 runs `sync`.
 
-![Lyricsmith macOS Dock app showing a completed album sync](docs/lyricsmith-dock.webp)
-
 The app's window shows the queue, the running folder's `track <n> of <total>`, and the history.
 A folder's newest finished run offers **Find lyrics again**, **Undo** (which undoes that run after
 asking), **Accept** (which archives manifests and removes `.lyricsmith/` backups after asking),

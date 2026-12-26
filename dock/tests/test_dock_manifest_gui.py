@@ -7,6 +7,7 @@ and the Word times button: its command, and where it is offered.
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 import time
 import tomllib
@@ -339,6 +340,35 @@ class CoverTest(unittest.TestCase):
         self.assertTrue(cover.embedded)
 
 
+def _type_check_dirs(project: Path, target: Path) -> set[Path]:
+    """Return mypy search dirs for *target*: explicit ``mypy_path`` or derived."""
+    with (project / "pyproject.toml").open("rb") as stream:
+        raw = tomllib.load(stream).get("tool", {}).get("mypy", {}).get("mypy_path")
+    if isinstance(raw, list):
+        return {
+            Path(entry.replace("$MYPY_CONFIG_FILE_DIR", str(project))).resolve()
+            for entry in raw
+        }
+    gate = next(
+        (
+            ancestor / "utilities" / "python_gate" / "python_gate.py"
+            for ancestor in project.resolve().parents[:4]
+            if (ancestor / "utilities" / "python_gate" / "python_gate.py").is_file()
+        ),
+        None,
+    )
+    assert gate is not None, "no mypy_path declared and utilities/python_gate not found"
+    mod_spec = importlib.util.spec_from_file_location("_pg_mypypath", gate)
+    assert mod_spec is not None and mod_spec.loader is not None
+    module = importlib.util.module_from_spec(mod_spec)
+    sys.modules[mod_spec.name] = module
+    try:
+        mod_spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(mod_spec.name, None)
+    return {Path(entry).resolve() for entry in module.resolve_mypy_paths(target, ())}
+
+
 class SharedLibrariesTest(unittest.TestCase):
     """The project's manifest names the kit and the libraries it needs beside the others."""
 
@@ -348,10 +378,9 @@ class SharedLibrariesTest(unittest.TestCase):
 
     def test_the_dock_folder_and_the_app_libraries_are_type_checked(self) -> None:
         # The project's pyproject.toml at the repository root.
-        with (_PROJECT / "pyproject.toml").open("rb") as stream:
-            mypy_path = tomllib.load(stream)["tool"]["mypy"]["mypy_path"]
-        self.assertIn("$MYPY_CONFIG_FILE_DIR/dock", mypy_path)
-        named = {Path(entry).name for entry in mypy_path}
+        dirs = _type_check_dirs(_PROJECT, _DOCK_DIR)
+        self.assertIn(_DOCK_DIR.resolve(), dirs)
+        named = {entry.name for entry in dirs}
         self.assertLessEqual(set(_APP_LIBRARIES) - {"swift_gate"}, named)
 
 

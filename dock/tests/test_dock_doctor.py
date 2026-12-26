@@ -10,6 +10,12 @@ import unittest
 from pathlib import Path
 
 _DOCK_DIR = Path(__file__).resolve().parents[1]
+_READER_DIR = str(_DOCK_DIR.parent / "lyricsmith_project")
+sys.path[:] = [_READER_DIR, *(e for e in sys.path if e != _READER_DIR)]
+import lyricsmith_project  # noqa: E402 - project manifest bootstrap
+
+lyricsmith_project.add_shared_libraries()
+
 if str(_DOCK_DIR / "src") not in sys.path:
     sys.path.insert(0, str(_DOCK_DIR / "src"))
 
@@ -388,6 +394,14 @@ class DoctorChecksTest(unittest.TestCase):
         with mock.patch.object(Path, "lstat", fail_history_lstat):
             ld_doctor.run_doctor(library=self.library, seams=self._seams(), stream=buf)
         self.assertNotIn("history.jsonl", buf.getvalue())
+
+    def test_is_executable_file_non_posix_branch(self) -> None:
+        from unittest import mock
+
+        probe = self.home / "tool.exe"
+        probe.write_text("", encoding="utf-8", newline="\n")
+        with mock.patch.object(ld_doctor.os, "name", "nt"):
+            self.assertTrue(ld_doctor._is_executable_file(probe))
 
 
 if __name__ == "__main__":  # pragma: no cover - direct test entry point

@@ -196,6 +196,23 @@ class UpdateTomlMultilineAndEscapingTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 ld_config_toml.ensure_private_parent(link)
 
+    def test_ensure_private_parent_uid_mismatch_and_win32_branch(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "priv"
+            if sys.platform != "win32":
+                with (
+                    mock.patch.object(
+                        ld_config_toml.os, "getuid", return_value=os.getuid() + 1
+                    ),
+                    self.assertRaises(OSError),
+                ):
+                    ld_config_toml.ensure_private_parent(target)
+            with mock.patch.object(ld_config_toml.sys, "platform", "win32"):
+                ld_config_toml.ensure_private_parent(target)
+            self.assertTrue(target.is_dir())
+
 
 if __name__ == "__main__":  # pragma: no cover - direct test entry point
     unittest.main()
