@@ -69,14 +69,14 @@ class SurveyAlbumTest(sf.IsolatedCase):
         album = self.library / "Artist" / "Odd"
         sf.add_track(album, "01.mp3", lrc=sf.SYNCED_LRC)
         sf.add_track(album, "02.mp3", lrc=sf.SYNCED_LRC)
-        real = sweep_survey.classify_track
+        real = sweep_survey.read_tags
 
-        def classify(mp3: Path, *, album: Path, lang: str) -> object:
+        def read_tags(mp3: Path) -> object:
             if mp3.name == "01.mp3":
                 raise ValueError("an error no reader names")
-            return real(mp3, album=album, lang=lang)
+            return real(mp3)
 
-        with mock.patch.object(sweep_survey, "classify_track", classify):
+        with mock.patch.object(sweep_survey, "read_tags", read_tags):
             survey = sweep_survey.survey_album(album, lang="eng")
         self.assertEqual(survey.unreadable, ("01.mp3 (ValueError)",))
         self.assertEqual(survey.synced, 1)
@@ -172,7 +172,7 @@ class LinkedFolderTest(sf.IsolatedCase):
     def test_a_linked_artist_folder_leading_outside_is_dropped(self) -> None:
         (self.library / "Linked Artist").symlink_to(self.outside / "Far Artist")
         self.assertEqual(self._names(), ["Artist/Home"])
-        self.assertEqual(self.dropped, ["Linked Artist/Far Album"])
+        self.assertEqual(self.dropped, ["Linked Artist"])
 
     def test_a_linked_album_folder_leading_outside_is_dropped(self) -> None:
         linked = self.library / "Artist" / "Linked"
@@ -244,3 +244,21 @@ class PlanVisitsTest(sf.IsolatedCase):
         last = frozenset({"Artist/A1"})
         plan = self._plan(frozenset({"Artist/A1"}), last=last)
         self.assertEqual(plan, [["Artist/A2"], ["Artist/A1"]])
+
+    def test_linked_uses_is_link_or_junction_and_linked_albums_handles_oserror(
+        self,
+    ) -> None:
+        from unittest import mock
+
+        album = self.library / "Artist" / "A1"
+        with mock.patch.object(
+            sweep_survey,
+            "is_link_or_junction",
+            side_effect=lambda p: p == album,
+        ):
+            self.assertTrue(sweep_survey.is_linked(album, self.library))
+
+        with mock.patch.object(
+            Path, "iterdir", side_effect=OSError("permission denied")
+        ):
+            self.assertEqual(sweep_survey._linked_albums(self.library), [])

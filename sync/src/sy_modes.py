@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import importlib.metadata
 import importlib.util
-import shlex
 import shutil
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -21,6 +20,7 @@ from types import MappingProxyType
 from typing import Final
 
 import sy_located  # noqa: F401 - puts the other tools and libraries on sys.path
+import ak_summary
 import at_discover
 import at_engine
 import at_models
@@ -113,14 +113,14 @@ def setup_problems(
         problems.append(f"--path does not exist: {path}")
     missing = [name for name in REQUIRED_MODULES if seams.find_spec(name) is None]
     if missing:
-        install = f"pip install -r {shlex.quote(str(REQUIREMENTS))}"
+        install = ak_summary.quote_command(["pip", "install", "-r", str(REQUIREMENTS)])
         problems.append(f"the sync install is missing {', '.join(missing)}: {install}")
     if seams.which(FFMPEG) is None:
         problems.append("ffmpeg is not on PATH")
     # Read at call time, not bound as a default, so the tests' stand-in manifest counts.
     models = sy_models.model_problems(options.model_dir, sy_models.MANIFEST)
     if models:
-        fetch = shlex.join(
+        fetch = ak_summary.quote_command(
             [*prog, "--mode", "fetch-models", "--model-dir", str(options.model_dir)]
         )
         problems += [*models, f"fetch them: {fetch}"]

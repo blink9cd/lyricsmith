@@ -167,7 +167,7 @@ class WalkTest(AcceptCase):
         before = tree_hashes(elsewhere)
         result = self.accept("--apply")
         self.assertEqual(result.code, 0, result.stderr)
-        self.assertIn("skipped album Linker/Linked", result.stderr)
+        self.assertIn("skipped album Linker", result.stderr)
         self.assertEqual(tree_hashes(elsewhere), before)
 
     def test_an_album_with_no_run_is_only_counted(self) -> None:

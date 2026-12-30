@@ -5,16 +5,17 @@ Full-mix runs never call anything here, and importing this module never imports 
 
 from __future__ import annotations
 
-import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 import at_located  # noqa: F401 - puts shared libraries on sys.path
+import album_kit  # noqa: F401 - puts album_kit/src on sys.path
+import ak_summary
 import at_engine
 import at_models
 import bounded_run
@@ -66,10 +67,9 @@ def separate_memory_limit(
     return formula if machine is None else min(formula, int(machine * CAP_FRACTION))
 
 
-def _sync_prog(prog: str) -> tuple[str, ...]:
-    """The sync tool's command words matching *prog*."""
-    parts = prog.split()
-    return ("sync.py",) if len(parts) < 2 else (*parts[:-1], "sync")
+def _sync_prog(words: Sequence[str]) -> tuple[str, ...]:
+    """The sync tool's command words matching *words*."""
+    return ("sync.py",) if len(words) < 2 else (*words[:-1], "sync")
 
 
 def demucs_model_problems(model_dir: Path) -> list[str]:
@@ -97,7 +97,7 @@ def demucs_model_problems(model_dir: Path) -> list[str]:
 def vocals_setup(
     sync_model_dir: Path,
     *,
-    prog: str,
+    prog: Sequence[str],
     find_spec: Callable[[str], object | None],
     which: Callable[[str], str | None],
 ) -> tuple[list[str], list[str]]:
@@ -107,7 +107,9 @@ def vocals_setup(
     missing = [name for name in REQUIRED_STEM_MODULES if find_spec(name) is None]
     if missing:
         lines.append(f"{'sync stack':<12} missing ({', '.join(missing)})")
-        install = f"pip install -r {shlex.quote(str(SYNC_REQUIREMENTS))}"
+        install = ak_summary.quote_command(
+            ["pip", "install", "-r", str(SYNC_REQUIREMENTS)]
+        )
         problems.append(
             f"the sync install is missing {', '.join(missing)}: run transcribe with "
             f"sync's interpreter (for example {SYNC_VENV_HINT}), or install with {install}"
@@ -123,7 +125,7 @@ def vocals_setup(
     models = demucs_model_problems(sync_model_dir)
     if models:
         lines.append(f"{'stem models':<12} {sync_model_dir} (incomplete)")
-        fetch = shlex.join(
+        fetch = ak_summary.quote_command(
             [
                 *_sync_prog(prog),
                 "--mode",

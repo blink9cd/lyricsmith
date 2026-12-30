@@ -5,13 +5,13 @@ Pure: it builds lines; the modes print them.
 
 from __future__ import annotations
 
-import shlex
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
 import sy_located  # noqa: F401 - puts album's modules on sys.path
+import ak_summary
 from lyrics_heard import MIN_HEARD_PAIRS
 from lyricsmith_word_times import TTML_SUFFIX
 from lyricsmith_embed import (
@@ -139,7 +139,7 @@ def written_tracks(results: Sequence[TrackResult]) -> tuple[Path, ...]:
 
 def _embed_words(album: Sequence[str]) -> str:
     """The album tool named by *album*'s words, then the embedding options, quoted."""
-    return shlex.join([*album, *EMBED_OPTIONS])
+    return ak_summary.quote_command([*album, *EMBED_OPTIONS])
 
 
 def first_line_fix(album: Sequence[str]) -> str:

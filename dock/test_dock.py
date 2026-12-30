@@ -44,47 +44,41 @@ _RUN_TIMEOUT_SECONDS = 60
 _ALBUM = Path("/Music/Some Artist/Some Album")
 #: The interpreters a test names for the default role and for sync's own environment.
 _PYTHONS = {"": "python-x", "sync": "python-sync"}
-#: The actions, in the order the window shows their buttons.
-_ACTIONS = [
-    "run",
-    "undo",
-    "sync",
-    "words",
-    "accept",
-    "accept-preview",
-    "strip",
-    "prune",
-    "check",
-    "compare",
-    "transcribe",
-    "doctor",
-    "setup-models",
-    "fetch-large-model",
-    "fix-config-permissions",
-    "repair-config",
-    "apply-sync-python",
-    "apply-config-settings",
-    "trim-history",
-    "sweep",
-    "sweep-survey",
-    "sweep-silence",
-    "rescan",
-    "triage",
-]
 #: The item-scoped actions that run on a dropped folder or track.
 _ITEM_ACTIONS = (
     "run",
-    "undo",
     "sync",
     "words",
-    "accept",
+    "transcribe",
+    "undo",
     "accept-preview",
-    "strip",
+    "accept",
     "prune",
     "check",
     "compare",
-    "transcribe",
+    "strip",
 )
+#: The actions, in the order the window shows their buttons.
+_ACTIONS = [
+    *_ITEM_ACTIONS,
+    "doctor",
+    "setup-models",
+    "fetch-large-model",
+    "apply-config-settings",
+    "clear-no-lyrics-genres",
+    "clear-tag-refresh-script",
+    "clear-auto-tag-refresh",
+    "apply-sync-python",
+    "fix-config-permissions",
+    "repair-config",
+    "trim-history",
+    "sweep-survey",
+    "sweep-silence",
+    "sweep",
+    "rescan",
+    "triage",
+    "sweep-accept",
+]
 #: How long album and sync are given to finish a save in hand once stopped.
 _GRACE_SECONDS = 360.0
 #: A backup line as album prints it at the end of a run.
@@ -150,29 +144,33 @@ class ManifestTest(unittest.TestCase):
         labels = [action.label for action in self.manifest.actions.values()]
         expected = [
             "Find lyrics",
-            "Undo",
             "Sync timing",
             "Word times",
-            "Accept",
+            "Transcribe",
+            "Undo",
             "Preview accept",
-            "Strip lyrics",
+            "Accept",
             "Prune backups",
             "Check lyrics",
             "Compare sources",
-            "Transcribe",
+            "Strip lyrics",
             "Doctor",
             "Setup models",
             "Fetch large-v3",
+            "Save config settings",
+            "Clear no-lyrics genres",
+            "Clear tag-refresh script",
+            "Clear auto tag refresh",
+            "Apply sync Python",
             "Fix config mode",
             "Repair config",
-            "Apply sync Python",
-            "Save config settings",
             "Trim history",
-            "Sweep library",
             "Survey library",
             "Check silence",
+            "Sweep library",
             "Rescan missing",
             "Triage low-confidence",
+            "Accept all backups",
         ]
         self.assertEqual(labels, expected)
 
@@ -267,7 +265,7 @@ class ManifestTest(unittest.TestCase):
     def test_sync_grayed_says_why_in_the_owners_words(self) -> None:
         # The window grays Sync timing when its rule fails, and shows this on hover.
         reason = self.manifest.actions["sync"].offer_reason
-        self.assertEqual(reason, "No track got lyrics in this run")
+        self.assertEqual(reason, "No track got untimed lyrics in this run")
 
     def test_each_follow_up_and_global_action_has_its_own_symbol(self) -> None:
         # Item follow-ups and global toolbar actions carry SF Symbols; run has none.
@@ -276,29 +274,33 @@ class ManifestTest(unittest.TestCase):
             symbols,
             {
                 "run": None,
-                "undo": "arrow.uturn.backward",
                 "sync": "metronome",
                 "words": "textformat.size",
-                "accept": "checkmark.circle",
+                "transcribe": "waveform",
+                "undo": "arrow.uturn.backward",
                 "accept-preview": "eye",
-                "strip": "trash",
+                "accept": "checkmark.circle",
                 "prune": "scissors",
                 "check": "checklist",
                 "compare": "arrow.left.arrow.right",
-                "transcribe": "waveform",
+                "strip": "trash",
                 "doctor": "stethoscope",
                 "setup-models": "arrow.down.circle",
                 "fetch-large-model": "arrow.down.doc",
+                "apply-config-settings": "square.and.arrow.down",
+                "clear-no-lyrics-genres": "xmark.circle",
+                "clear-tag-refresh-script": "xmark.circle",
+                "clear-auto-tag-refresh": "xmark.circle",
+                "apply-sync-python": "terminal",
                 "fix-config-permissions": "lock.shield",
                 "repair-config": "wrench.and.screwdriver",
-                "apply-sync-python": "terminal",
-                "apply-config-settings": "square.and.arrow.down",
                 "trim-history": "archivebox",
-                "sweep": "books.vertical",
                 "sweep-survey": "list.bullet.clipboard",
                 "sweep-silence": "speaker.slash",
+                "sweep": "books.vertical",
                 "rescan": "arrow.clockwise",
                 "triage": "exclamationmark.magnifyingglass",
+                "sweep-accept": "checkmark.circle",
             },
         )
 

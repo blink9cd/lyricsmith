@@ -154,15 +154,17 @@ class FindTagRefreshTest(unittest.TestCase):
         self.assertEqual(cmd, [str(exe)])
 
     def test_falls_back_to_path_binary(self) -> None:
+        exe = self.root / "tag_refresh"
+        exe.write_text("#!/bin/sh\n", encoding="utf-8", newline="\n")
+        if os.name == "posix":
+            exe.chmod(0o700)
         cmd = ld_tag_refresh.find_tag_refresh(
             None,
             python="py",
-            which=lambda name: (
-                "/usr/local/bin/tag_refresh" if name == "tag_refresh" else None
-            ),
+            which=lambda name: str(exe) if name == "tag_refresh" else None,
             search_root=self.root,
         )
-        self.assertEqual(cmd, ["/usr/local/bin/tag_refresh"])
+        self.assertEqual(cmd, [str(exe)])
 
     def test_discovers_direct_sibling_and_ignores_ancestors_or_unsafe_scripts(
         self,
@@ -400,9 +402,8 @@ class RunTagRefreshTest(unittest.TestCase):
         config.write_text(
             "[tag_refresh]\nauto = true\n", encoding="utf-8", newline="\n"
         )
-        foreign_stat = os.stat_result(
-            (stat.S_IFREG | 0o600, 0, 0, 0, 9999, 0, 25, 0, 0, 0)
-        )
+        st = config.stat()
+        foreign_stat = os.stat_result((*st[:4], 9999, *st[5:10]))
         with (
             mock.patch.object(os, "name", "posix"),
             mock.patch.object(ld_tag_refresh, "_current_uid", return_value=1000),
@@ -411,7 +412,7 @@ class RunTagRefreshTest(unittest.TestCase):
             ),
             mock.patch.object(os, "fstat", return_value=foreign_stat),
         ):
-            with self.assertRaises(OSError):
+            with self.assertRaisesRegex(OSError, "not owned by the current user"):
                 ld_tag_refresh.read_regular_config(config)
             cfg = ld_tag_refresh.read_tag_refresh_config({"HOME": str(self.root)})
         self.assertEqual(cfg, ld_tag_refresh.TagRefreshConfig())

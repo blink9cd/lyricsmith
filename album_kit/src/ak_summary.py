@@ -7,7 +7,9 @@ its row still lines up. Pure: this module builds strings and never prints.
 
 from __future__ import annotations
 
+import os
 import shlex
+import subprocess
 import sys
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -70,6 +72,13 @@ def counts_line(*pairs: tuple[str, int | str]) -> str:
     return DOT.join(f"{name} {value}" for name, value in pairs)
 
 
+def quote_command(words: Sequence[str]) -> str:
+    """Join *words* into a paste-back shell command for the host OS."""
+    if os.name == "nt":
+        return subprocess.list2cmdline(words)
+    return shlex.join(words)
+
+
 def command_prefix(display: str, given: str | None) -> str:
     """The words a printed command starts with, quoted for a shell.
 
@@ -77,4 +86,4 @@ def command_prefix(display: str, given: str | None) -> str:
     Given, it is a dispatcher's ``<dispatcher> <subcommand>``, split on its spaces.
     """
     words = (display,) if given is None else tuple(given.split(" "))
-    return shlex.join(words)
+    return quote_command(words)

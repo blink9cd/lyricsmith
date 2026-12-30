@@ -81,9 +81,10 @@ class _LdScripts(HTMLParser):
 class _MusicLinks(HTMLParser):
     """Gathers a /music page's albums by path, each under the first title found for it."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, host: str | None = None) -> None:
         super().__init__(convert_charrefs=True)
         self.found: dict[str, str] = {}
+        self._host = host
         self._path: str | None = None
         self._title: list[str] | None = None
         self._reading = False
@@ -92,12 +93,15 @@ class _MusicLinks(HTMLParser):
         named = dict(attrs)
         self._reading = False
         if tag == "a":
-            self._path, self._title = _album_path(named.get("href") or "") or None, None
+            self._path = _album_path(named.get("href") or "", host=self._host) or None
+            self._title = None
         elif self._path is not None and self._title is None:
             if "title" in (named.get("class") or "").split():
                 self._title, self._reading = [], True
         if tag in _CLIENT_ITEM_TAGS and named.get(_CLIENT_ITEMS) is not None:
-            for path, title in _client_items(named[_CLIENT_ITEMS] or ""):
+            for path, title in _client_items(
+                named[_CLIENT_ITEMS] or "", host=self._host
+            ):
                 self._add(path, title)
 
     def handle_data(self, data: str) -> None:
@@ -126,20 +130,27 @@ def _read[R: HTMLParser](reader: R, html: str) -> R:
     return reader
 
 
-def _album_path(url: str) -> str:
-    """*url*'s path when it is an album's, else empty; an unparsable URL is empty."""
+def _album_path(url: str, *, host: str | None = None) -> str:
+    """*url*'s path when it is an album's on a relative URL or *host*, else empty."""
     try:
-        path = urlsplit(url.strip()).path
+        parts = urlsplit(url.strip())
     except ValueError:
         return ""
-    return path if path.startswith(ALBUM_PATH) else ""
+    if parts.scheme or parts.netloc:
+        if (
+            parts.scheme != "https"
+            or host is None
+            or (parts.hostname or "").lower() != host.lower()
+        ):
+            return ""
+    return parts.path if parts.path.startswith(ALBUM_PATH) else ""
 
 
-def _client_items(text: str) -> list[tuple[str, str]]:
+def _client_items(text: str, *, host: str | None = None) -> list[tuple[str, str]]:
     """The (path, title) pairs a client-items attribute lists; anything else is skipped."""
     items = _json_of(text)
     return [
-        (_album_path(item["page_url"]), item["title"])
+        (_album_path(item["page_url"], host=host), item["title"])
         for item in (items if isinstance(items, list) else ())
         if isinstance(_at(item, "page_url"), str)
         and isinstance(_at(item, "title"), str)
@@ -205,9 +216,9 @@ def parse_album_page(html: str) -> BandcampAlbum | None:
 
 
 # fuzz-target
-def parse_music_page(html: str) -> tuple[MusicEntry, ...]:
+def parse_music_page(html: str, *, host: str | None = None) -> tuple[MusicEntry, ...]:
     """The albums a /music page lists, in page order, each path once under its first title."""
-    found = _read(_MusicLinks(), html).found
+    found = _read(_MusicLinks(host=host), html).found
     return tuple(MusicEntry(path, title) for path, title in found.items())
 
 

@@ -50,6 +50,7 @@ _MIN_GROUPED_TESTS_BY_FILE = {
     "test_at_vocals.py": 7,
     "test_at_vocals_live.py": 1,
     "test_cli_vocals.py": 6,
+    "test_at_pro_review_fixes.py": 4,
 }
 
 

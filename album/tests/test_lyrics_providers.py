@@ -98,6 +98,33 @@ class StatusHookTest(fixtures.IsolatedCase):
                     _get(status, hook)
                 self.assertEqual(raised.exception.status, status)
 
+    def test_not_modified_304_raises_even_when_redirects_allowed(self) -> None:
+        for refuse_redirects in (True, False):
+            with self.subTest(refuse_redirects=refuse_redirects):
+                hook = lp.status_hook(
+                    lm.Source.TEKSTOWO, refuse_redirects=refuse_redirects
+                )
+                with self.assertRaises(lp.HttpStatusError) as raised:
+                    _get(304, hook)
+                self.assertEqual(raised.exception.status, 304)
+        hook_absent = lp.status_hook(lm.Source.TEKSTOWO, absent=frozenset({304}))
+        self.assertEqual(_get(304, hook_absent).status_code, 304)
+
+    def test_hook_closes_response_before_raising_on_redirect_or_error(self) -> None:
+        from unittest import mock
+
+        hook = lp.status_hook(lm.Source.NETEASE)
+        for status in (302, 304, 429, 503):
+            with self.subTest(status=status):
+                response = requests.Response()
+                response.status_code = status
+                with (
+                    mock.patch.object(response, "close") as close,
+                    self.assertRaises(lp.HttpStatusError),
+                ):
+                    hook(response)
+                close.assert_called_once()
+
 
 class HookedSessionTest(fixtures.IsolatedCase):
     """A hooked session (Genius's) still follows a redirect, as its library expects."""

@@ -52,3 +52,16 @@ class ModelsTest(sy_cases.IsolatedCase):
                 "missing model gone.bin",
             ],
         )
+
+    def test_an_unreadable_model_is_reported_as_a_problem(self) -> None:
+        from unittest import mock
+
+        good = at_models.ModelFile("err.bin", "https://example.invalid/e", 7, "0" * 64)
+        (self.tmp / "err.bin").write_bytes(b"weights")
+        with mock.patch.object(
+            at_models, "file_digest", side_effect=OSError("permission denied")
+        ):
+            problems = sy_models.model_problems(self.tmp, (good,))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("err.bin", problems[0])
+        self.assertIn("permission denied", problems[0])

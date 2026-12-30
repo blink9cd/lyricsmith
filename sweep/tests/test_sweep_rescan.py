@@ -184,7 +184,7 @@ class RescanModeTest(sweep_fixtures.IsolatedCase):
         self.assertIn("--no-genius", seen[0])
         self.assertIn("--refetch-untimed", seen[1])
         self.assertIn(
-            "rescan: 1 synced · 1 unsynced · 0 missing · 1 skipped · 0 errors", out
+            "rescan: 1 synced · 0 unsynced · 0 missing · 2 skipped · 0 errors", out
         )
         self.assertEqual(
             [
@@ -208,19 +208,27 @@ class RescanModeTest(sweep_fixtures.IsolatedCase):
             self.assertEqual(code, 1)
             self.assertIn("1 errors", out)
 
-        # Unreadable track during collect_candidates is skipped cleanly.
+        # Unreadable track during collect_candidates is counted and reported with reason.
+        skip_notices: list[str] = []
         with mock.patch.object(
             lyrics_inventory, "classify_track", side_effect=OSError("bad")
         ):
-            self.assertEqual(
-                sweep_rescan.collect_candidates(
-                    self.lib, lang="eng", kinds=frozenset({"missing"})
-                ),
-                [],
+            found_cands, unreadable_count = sweep_rescan.collect_candidates(
+                self.lib,
+                lang="eng",
+                kinds=frozenset({"missing"}),
+                on_skip=skip_notices.append,
             )
-            self.assertIsNone(
-                sweep_rescan._classify_after(self.tracks[0], self.album, "eng")
-            )
+            self.assertEqual(found_cands, [])
+            self.assertEqual(unreadable_count, 4)
+            self.assertEqual(len(skip_notices), 4)
+            self.assertTrue(all("bad" in msg for msg in skip_notices))
+            after_err = io.StringIO()
+            with contextlib.redirect_stderr(after_err):
+                self.assertIsNone(
+                    sweep_rescan._classify_after(self.tracks[0], self.album, "eng")
+                )
+            self.assertIn("bad", after_err.getvalue())
 
         # Single failure below stop_after continues to the next track; reaching stop_after stops.
         outcomes = iter((ChildResult(2), ChildResult(0)))
@@ -299,28 +307,34 @@ class RescanModeTest(sweep_fixtures.IsolatedCase):
             "discover_tracks",
             side_effect=lyrics_album.AlbumUnusableError("no audio"),
         ):
-            found = sweep_rescan.collect_candidates(
+            found, unreadable = sweep_rescan.collect_candidates(
                 self.lib,
                 lang="eng",
                 kinds=frozenset({"missing"}),
                 on_skip=notices.append,
             )
         self.assertEqual(found, [])
+        self.assertEqual(unreadable, 0)
         self.assertEqual(len(notices), 1)
         self.assertIn("no audio", notices[0])
 
+        val_notices: list[str] = []
         with mock.patch.object(
             lyrics_inventory, "classify_track", side_effect=ValueError("bad tag")
         ):
-            self.assertEqual(
-                sweep_rescan.collect_candidates(
-                    self.lib, lang="eng", kinds=frozenset({"missing"})
-                ),
-                [],
+            val_found, val_unreadable = sweep_rescan.collect_candidates(
+                self.lib,
+                lang="eng",
+                kinds=frozenset({"missing"}),
+                on_skip=val_notices.append,
             )
-            self.assertIsNone(
-                sweep_rescan._classify_after(self.tracks[0], self.album, "eng")
-            )
+            self.assertEqual(val_found, [])
+            self.assertEqual(val_unreadable, 4)
+            self.assertTrue(all("bad tag" in msg for msg in val_notices))
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertIsNone(
+                    sweep_rescan._classify_after(self.tracks[0], self.album, "eng")
+                )
 
     def test_exit_130_without_flag_and_exit_1_outage_streak(self) -> None:
         # Child exiting 130 even without interrupted=True is treated as interrupted.
@@ -408,3 +422,73 @@ class RescanModeTest(sweep_fixtures.IsolatedCase):
             )
         self.assertEqual(code, 1)
         self.assertEqual(seen_started, [True])
+
+    def test_untimed_refetch_only_counts_unsynced_when_lyrics_changed(self) -> None:
+        # Missing track gaining untimed lyrics + untimed track whose lyrics change -> 2 unsynced.
+        def update_both(argv: Sequence[str], _timeout: float) -> ChildResult:
+            args = list(argv)
+            track_path = Path(args[args.index("--track") + 1])
+            if track_path.name == "01 Missing.mp3":
+                track_path.with_suffix(".txt").write_text(
+                    "new words\n", encoding="utf-8", newline="\n"
+                )
+            elif track_path.name == "03 Untimed.mp3":
+                track_path.with_suffix(".txt").write_text(
+                    "updated words\n", encoding="utf-8", newline="\n"
+                )
+            return ChildResult(0)
+
+        code, out, _err = self._run(
+            ["--rescan-kinds", "missing,untimed", "--pause-seconds", "0"],
+            runner=update_both,
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "rescan: 0 synced · 2 unsynced · 0 missing · 1 skipped · 0 errors", out
+        )
+
+    def test_rescan_reports_unreadable_tracks_in_errors_and_respects_lang_keys(
+        self,
+    ) -> None:
+        # Track 2 was checked recently for eng, so --lang fra sees it as due.
+        code_fra, out_fra, _err_fra = self._run(["--dry-run", "--lang", "fra"])
+        self.assertEqual(code_fra, 0)
+        self.assertIn("02 Recent.mp3", out_fra)
+        self.assertIn("0 skipped", out_fra)
+        # Unreadable track during rescan_mode increments errors and exits 1.
+        real_classify = lyrics_inventory.classify_track
+
+        def fail_one(mp3: Path, *, album: Path, lang: str) -> TrackLyricsKind:
+            if mp3.name == "01 Missing.mp3":
+                raise OSError("corrupt header")
+            return real_classify(mp3, album=album, lang=lang)
+
+        with mock.patch.object(
+            lyrics_inventory, "classify_track", side_effect=fail_one
+        ):
+            code, out, err = self._run(["--dry-run"])
+        self.assertEqual(code, 1)
+        self.assertIn("1 errors", out)
+        self.assertIn("corrupt header", err)
+
+    def test_help_strings_mention_rescan_for_shared_options(self) -> None:
+        parser = sweep.build_parser("sweep")
+        by_opt = {
+            opt: action.help or ""
+            for action in parser._actions
+            for opt in action.option_strings
+        }
+        for flag in (
+            "--lang",
+            "--no-netease",
+            "--no-bandcamp",
+            "--no-youtube-music",
+            "--no-genius",
+            "--no-tekstowo",
+            "--pause-seconds",
+            "--stop-after",
+            "--limit",
+            "--changed-list",
+        ):
+            with self.subTest(flag=flag):
+                self.assertIn("rescan", by_opt[flag])

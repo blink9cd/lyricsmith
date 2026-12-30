@@ -254,6 +254,7 @@ _APP_INSTALL_LIBRARIES = frozenset(
         "pyproject_config",
         "venv_prune",
         "nested_checkout",
+        "status_report",
         "tool_subdirs",
     }
 )

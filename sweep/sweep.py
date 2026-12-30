@@ -100,6 +100,8 @@ DEFAULT_PAUSE_S = 10.0
 DEFAULT_STOP_AFTER = 3
 #: How the help of an option both a run and the fix take opens.
 _BOTH = "run and fix-text only:"
+#: How the help of an option shared by run, fix-text, and rescan opens.
+_RESCAN_TOO = "run, fix-text, and rescan only:"
 
 
 # --- The options ---------------------------------------------------------------------
@@ -146,8 +148,8 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         type=album.iso_639_2,
         default=None,
         help="The ISO 639-2 code the album tool ranks and writes frames in; "
-        f"the album tool's own {album.DEFAULT_LANG} when omitted. Paste passes it "
-        "to every track's paste and judges each record by it.",
+        f"the album tool's own {album.DEFAULT_LANG} when omitted. Paste and rescan "
+        "pass it to every track and judge each record by it.",
     )
     parser.add_argument(
         "--refetch-untimed",
@@ -208,21 +210,21 @@ def _add_run_options(parser: argparse.ArgumentParser) -> None:
         "--no-netease",
         action="store_true",
         default=None,
-        help=f"{_BOTH} pass --no-netease to the album tool, which then skips both "
+        help=f"{_RESCAN_TOO} pass --no-netease to the album tool, which then skips both "
         "NetEase steps. " + lyrics_help.terms_note("--no-netease"),
     )
     parser.add_argument(
         "--no-bandcamp",
         action="store_true",
         default=None,
-        help=f"{_BOTH} pass --no-bandcamp to the album tool, which then skips its "
+        help=f"{_RESCAN_TOO} pass --no-bandcamp to the album tool, which then skips its "
         "Bandcamp step. " + lyrics_help.terms_note("--no-bandcamp"),
     )
     parser.add_argument(
         "--no-youtube-music",
         action="store_true",
         default=None,
-        help=f"{_BOTH} pass --no-youtube-music to the album tool, which then "
+        help=f"{_RESCAN_TOO} pass --no-youtube-music to the album tool, which then "
         "skips its YouTube Music steps. "
         + lyrics_help.terms_note("--no-youtube-music"),
     )
@@ -230,35 +232,35 @@ def _add_run_options(parser: argparse.ArgumentParser) -> None:
         "--no-genius",
         action="store_true",
         default=None,
-        help=f"{_BOTH} pass --no-genius to the album tool, which then skips its "
+        help=f"{_RESCAN_TOO} pass --no-genius to the album tool, which then skips its "
         "Genius step. " + lyrics_help.terms_note("--no-genius"),
     )
     parser.add_argument(
         "--no-tekstowo",
         action="store_true",
         default=None,
-        help=f"{_BOTH} pass --no-tekstowo to the album tool, which then skips its "
+        help=f"{_RESCAN_TOO} pass --no-tekstowo to the album tool, which then skips its "
         "Tekstowo step. " + lyrics_help.terms_note("--no-tekstowo"),
     )
     parser.add_argument(
         "--pause-seconds",
         type=seconds,
         default=DEFAULT_PAUSE_S,
-        help=f"{_BOTH} the pause between one album and the next.",
+        help=f"{_RESCAN_TOO} the pause between one album (or rescan track) and the next.",
     )
     parser.add_argument(
         "--stop-after",
         type=positive_int,
         default=DEFAULT_STOP_AFTER,
-        help=f"{_BOTH} stop after this many consecutive albums whose providers "
-        "only refused.",
+        help=f"{_RESCAN_TOO} stop after this many consecutive albums whose providers "
+        "only refused (or consecutive rescan failures).",
     )
     parser.add_argument(
         "--limit",
         type=positive_int,
         default=None,
-        help="run, fix-text and silence only: visit at most this many albums; "
-        "every album left when omitted.",
+        help="run, fix-text, silence, and rescan only: visit at most this many albums "
+        "(or rescan tracks); every one left when omitted.",
     )
     parser.add_argument(
         "--restart",
@@ -270,10 +272,10 @@ def _add_run_options(parser: argparse.ArgumentParser) -> None:
         "--changed-list",
         type=Path,
         default=None,
-        help="run, fix-text, and paste only: add the absolute path of every track saved "
-        "to this file, one per line, for an app that rereads their tags, rewritten "
-        "after each album or paste; a run's or fix's --restart starts it empty; no "
-        "list when omitted.",
+        help="run, fix-text, paste, and rescan only: add the absolute path of every track "
+        "saved to this file, one per line, for an app that rereads their tags, rewritten "
+        "after each album, paste, or rescan track; a run's or fix's --restart starts it "
+        "empty; no list when omitted.",
     )
 
 

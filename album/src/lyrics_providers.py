@@ -10,8 +10,9 @@ The LRC adapters (`lyrics_lrclib`, `lyrics_netease`) pass it with each request, 
 the statuses a caller falls back on rather than fails (`absent`): LRCLIB's exact lookup
 names its 404, no record matched, and any server error, and goes on to its search. Every
 other error status raises. Their requests follow no redirect, so the hook raises on a
-redirect status (300 to 399) too, whatever *absent* names: an unfollowed redirect is
-never a reply. lyricsgenius raises ``requests``' ``HTTPError`` on an error status, and
+redirect status (300 to 399, excluding 304) too, whatever *absent* names: an unfollowed
+redirect is never a reply, and 304 Not Modified raises as a non-OK status unless listed
+in *absent*. lyricsgenius raises ``requests``' ``HTTPError`` on an error status, and
 its song search catches a refused search's and tries the next, so a challenge would read
 as nothing found; `lyrics_genius` puts the hook on that client's session instead
 (`hook_status_errors`), naming the refusing host; the error is not an exception type the
@@ -38,8 +39,10 @@ from typing import Protocol
 
 from lyrics_model import Source
 
-#: The statuses of a redirect: the reply is elsewhere, so it is not this one.
-REDIRECT_STATUSES = range(300, 400)
+#: HTTP 304 Not Modified: not a redirect, and never an OK body for an unconditional GET.
+_NOT_MODIFIED = 304
+#: The statuses of a redirect: the reply is elsewhere, so it is not this one (304 is not a redirect).
+REDIRECT_STATUSES = frozenset(range(300, 400)) - {_NOT_MODIFIED}
 
 
 #: The detail a call abandoned at its deadline records.
@@ -149,6 +152,9 @@ class HttpResponse(Protocol):
     def headers(self) -> Mapping[str, str]:
         """The reply's headers, looked up without regard to case."""
 
+    def close(self) -> None:
+        """Release the underlying connection back to its pool."""
+
 
 #: The most digits a ``Retry-After`` may have and still be read: over 30 years of
 #: seconds, far past any cap a caller holds it to. A longer run is garbled, and is
@@ -193,7 +199,8 @@ def status_hook(
     ``Retry-After`` wait. An error status in *absent* passes: it names a status the
     caller falls back on rather than fails, which it reads from the response itself.
     A redirect raises too, whatever *absent* names, unless *refuse_redirects* is off
-    for a session that follows redirects itself.
+    for a session that follows redirects itself. HTTP 304 (Not Modified) is not a
+    redirect and raises unless listed in *absent*.
     """
 
     def raise_on_error_status(
@@ -202,9 +209,11 @@ def status_hook(
         status = response.status_code
         server = response.headers.get("Server")
         if refuse_redirects and status in REDIRECT_STATUSES:
+            response.close()
             raise HttpStatusError(source, status, server=server)
-        if not response.ok and status not in absent:
+        if (not response.ok or status == _NOT_MODIFIED) and status not in absent:
             wait = retry_after_s(response.headers.get("Retry-After"))
+            response.close()
             raise HttpStatusError(source, status, wait, server=server)
 
     return raise_on_error_status

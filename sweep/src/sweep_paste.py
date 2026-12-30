@@ -245,16 +245,18 @@ class Walk:
             if self.union is None
             else self.union.child_list(album_dir, album_dir.name)
         )
+        started = False
         try:
             write_private(text_file, text)
             argv = paste_argv(
                 album_dir, track, self.heard_dir, text_file, listed, lang=self.lang
             )
+            started = True
             result = self.run_child(argv, PASTE_TIMEOUT_S, env=self.env)
         finally:
             text_file.unlink(missing_ok=True)
             if self.union is not None:
-                self.union.absorb(album_dir)
+                self.union.absorb(album_dir, started=started)
         # Ctrl-C reached this process while the child ran: the person's own stop. A
         # child stopped at its bound exits interrupted too, but that is its failure.
         if result.interrupted:

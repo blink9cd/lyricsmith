@@ -11,11 +11,11 @@ backup footer makes. Nothing here prints.
 
 from __future__ import annotations
 
-import shlex
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 import sweep_located  # noqa: F401 - puts album and the libraries on sys.path
+import ak_summary
 from lyrics_model import Source
 from stdio_utf8 import spell_unsafe
 
@@ -254,7 +254,7 @@ def resume_prog(words: Words, sweep_file: str) -> Words:
 
 def undo_command(prog: Sequence[str], album: Path, run_id: str) -> str:
     """The album tool's command undoing run *run_id* of *album*; *prog*'s words name it."""
-    return shlex.join(
+    return ak_summary.quote_command(
         [*prog, "--album", str(album), "--mode", "undo", "--run-id", run_id]
     )
 
@@ -374,4 +374,4 @@ def resume_command(
         parts += ["--limit", str(options.limit)]
     if changed_list is not None:
         parts += ["--changed-list", str(changed_list)]
-    return shlex.join(parts)
+    return ak_summary.quote_command(parts)

@@ -395,12 +395,38 @@ class SearchRedirectTest(fixtures.IsolatedCase):
 
     def test_a_redirect_naming_no_location_is_refused(self) -> None:
         """A redirect with no ``Location`` leads nowhere the check may go."""
+        from unittest import mock
+
         response = requests.Response()
         response.status_code = 302
         response.url = "https://api.genius.com/search?q=x"
-        with self.assertRaises(lp.ProviderError) as raised:
+        with (
+            mock.patch.object(response, "close") as close,
+            self.assertRaises(lp.ProviderError) as raised,
+        ):
             lgs.refuse_off_api_redirect(response)
         self.assertEqual(raised.exception.detail, lgs.REDIRECT_REFUSED)
+        close.assert_called_once()
+
+    def test_malformed_hit_url_is_dropped_not_raised(self) -> None:
+        """A search hit carrying an unparsable URL keeps the hit with url=None."""
+        reply = {
+            "hits": [
+                {
+                    "type": "song",
+                    "result": {
+                        "title": "Bad Url",
+                        "primary_artist": {"name": "Artist"},
+                        "url": "https://[bad",
+                        "lyrics_state": "complete",
+                        "instrumental": False,
+                    },
+                }
+            ]
+        }
+        page = lgs.parse_search_reply(reply)
+        self.assertEqual(len(page.hits), 1)
+        self.assertIsNone(page.hits[0].url)
 
     def test_a_refused_redirect_is_a_refused_search(self) -> None:
         """Through the breaker, a redirect to the site is the search's refusal."""

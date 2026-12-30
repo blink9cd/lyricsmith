@@ -19,15 +19,18 @@ from __future__ import annotations
 
 import subprocess
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Final
 
 from bounded_run import run_bounded
 
+import dk_spool
 from dk_manifest_fields import cut_to_limit
 
 #: Runs one argv and returns its exit code; tests pass a fake.
 Runner = Callable[[Sequence[str]], int]
+#: Runs one argv with a timeout and child environment (matching desktop_notify.RunCmd).
+WinRunner = Callable[[Sequence[str], float, Mapping[str, str]], int]
 
 OSASCRIPT: Final = "/usr/bin/osascript"
 #: How long ``real_run`` lets osascript take before its process tree is killed.
@@ -68,8 +71,34 @@ def notification_argv(title: str, message: str) -> list[str]:
     ]
 
 
-def notify(title: str, message: str, run: Runner) -> bool:
-    """Post *message* under *title*; True only when osascript accepted it. Never raises."""
+def _notify_win32(
+    title: str,
+    message: str,
+    run: Runner,
+    *,
+    app_id: str | None = None,
+    win_run: WinRunner | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> bool:  # pragma: no cover - Windows toast backend not shipped in this export
+    """Stub Windows toast handler when desktop_notify is not vendored."""
+    del title, message, run, app_id, win_run, environ
+    return False
+
+
+def notify(
+    title: str,
+    message: str,
+    run: Runner,
+    *,
+    app_id: str | None = None,
+    win_run: WinRunner | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> bool:
+    """Post *message* under *title*; True only when the platform accepted it. Never raises."""
+    if dk_spool.is_win32():  # pragma: no cover - Windows not shipped
+        return _notify_win32(
+            title, message, run, app_id=app_id, win_run=win_run, environ=environ
+        )
     try:
         return run(notification_argv(title, message)) == 0
     except (OSError, ValueError, subprocess.SubprocessError):

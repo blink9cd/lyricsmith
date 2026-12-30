@@ -74,7 +74,7 @@ class NewerOverlap:
 def restored_paths(results: Iterable[UndoTrackResult]) -> tuple[str, ...]:
     """The tracks an undo restored, or began restoring: an ERROR that saved counts too.
 
-    An error after the MP3 was saved, or after a sidecar was set aside, has already
+    An error after the track was saved, or after a sidecar was set aside, has already
     overwritten what a newer run left, so it is warned of as a finished one is.
     """
     return tuple(

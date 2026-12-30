@@ -26,10 +26,9 @@ def check_changed_list(changed_list: Path) -> None:
         raise SetupError(str(error)) from error
 
 
-def album_prog(prog: str, entry_name: str) -> tuple[str, ...]:
-    """The album tool's command words matching *prog*."""
-    parts = prog.split()
-    return (entry_name,) if len(parts) < 2 else (*parts[:-1], "album")
+def album_prog(words: Sequence[str], entry_name: str) -> tuple[str, ...]:
+    """The album tool's command words matching *words*."""
+    return (entry_name,) if len(words) < 2 else (*words[:-1], "album")
 
 
 def embed_written(
@@ -40,7 +39,7 @@ def embed_written(
     entry: Path,
     run: lyricsmith_embed.AlbumRunner,
     changed_list: Path | None,
-    prog: str,
+    prog: Sequence[str],
     notice: Callable[[str], None],
 ) -> tuple[list[str], bool]:
     """Embed written tracks through `lyricsmith_embed`; return stdout lines and ok flag."""

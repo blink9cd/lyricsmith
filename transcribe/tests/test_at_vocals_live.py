@@ -1,7 +1,8 @@
 """Live smoke test for at_vocals_child.py on an invented 1-second tone.
 
-Skips cleanly when ffmpeg, the sync PyTorch/demucs stack, or the pinned htdemucs models
-are absent, so machines without the sync install still gate.
+Skips cleanly when LYRICSMITH_OFFLINE=1 or when ffmpeg, the sync PyTorch/demucs stack,
+or the pinned htdemucs models are absent, so offline runs and machines without the sync
+install still gate.
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ TIMEOUT_S = 180.0
 
 def _missing_prereq() -> str | None:
     """First missing prerequisite for the live vocal-separation smoke test, or None."""
+    if os.environ.get("LYRICSMITH_OFFLINE") == "1":
+        return "LYRICSMITH_OFFLINE=1 - live vocal-separation test skipped"
     if shutil.which("ffmpeg") is None:
         return "ffmpeg is not on PATH"
     missing = [

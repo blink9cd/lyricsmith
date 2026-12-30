@@ -17,7 +17,7 @@ there.
 | `sweep` | `sweep/samples/README.md`: a survey, an offline run and each album's undo over a small invented library |
 | `transcribe` | `transcribe/samples/README.md`: a public-domain clip transcribed, with the `.lrc` and `.txt` it gives |
 | `sync` | `sync/samples/README.md`: the public-domain clip timed from its known text, with the `.lrc` it gives |
-| `fetch` | none: live network lookup returning JSON on stdout (see `fetch/fetch.md`; no offline sample input) |
+| `fetch` | `fetch/samples/README.md`: a live read-only lookup printing JSON on stdout |
 
 A check that the dispatcher reaches each tool, which changes nothing. Run it from this
 project's root folder with Python 3.12 or later and the project's dependencies installed

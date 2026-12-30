@@ -52,6 +52,7 @@ class CliCase(StateCase):
 
     def setUp(self) -> None:
         super().setUp()
+        self.enterContext(mock.patch.object(dk_spool, "is_win32", return_value=False))
         self.manifest_path = write_manifest(self.home / "tool" / "dock")
         self.entry = self.home / "tool" / "entry.py"
         self.entry.write_text("", encoding="utf-8", newline="\n")
@@ -214,7 +215,7 @@ class EnqueueAndDrainModeTest(CliCase):
         code = self.run_cli("--mode", "enqueue-and-drain", "--items", str(album))
         self.assertEqual(code, 0)
         self.assertEqual(self.tool.items(), ["Album"])
-        self.assertEqual(self.notifier.posted, [("Album", COUNTS_SUMMARY)])
+        self.assertEqual(self.notifier.posted, [])
         self.assertEqual(self.history()[0].item, str(album))
 
     def test_a_refusal_exits_one_even_when_every_run_passed(self) -> None:
@@ -410,6 +411,7 @@ class HelpTest(CliCase):
                 "uninstall-quick-action",
                 "install-app",
                 "uninstall-app",
+                "status-app",
                 "build-portable",
             ),
         )

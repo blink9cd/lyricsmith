@@ -139,11 +139,20 @@ class InterruptTest(ResumeCase):
         )
         self.assertIn("interrupted; albums left: 1\n", result.stdout)
         resume = result.stdout.splitlines()[-1]
-        self.assertEqual(
-            resume,
-            f"resume: sweep.py --mode silence --library {shlex.quote(str(self.library))} "
-            f"--resume {shlex.quote(str(listed))}",
+        import ak_summary
+
+        expected_resume = ak_summary.quote_command(
+            [
+                "sweep.py",
+                "--mode",
+                "silence",
+                "--library",
+                str(self.library),
+                "--resume",
+                str(listed),
+            ]
         )
+        self.assertEqual(resume, f"resume: {expected_resume}")
         # The printed command, run, finishes the pass in the same list.
         self.ffmpeg.interrupt = None
         again = self.main(*shlex.split(resume)[2:])

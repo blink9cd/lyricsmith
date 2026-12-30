@@ -8,7 +8,8 @@ lines give, from the folder the library sits in. Every block, commands and outpu
 must appear in the README as written, each output must equal its block with its
 placeholders filled in, and the undo must hand back each album as it was built, byte
 for byte. The silence pass's preview and its resume run with the host's real ffmpeg,
-and are skipped without one. The walk-through is a POSIX shell session over POSIX
+and are skipped when LYRICSMITH_OFFLINE=1 or without ffmpeg. The walk-through is a POSIX
+shell session over POSIX
 paths, so it skips on Windows; the check that every block appears in the README runs
 on every host.
 """
@@ -60,8 +61,10 @@ _SWEEP_PREFIX = (
     "python",
     "$TOOLS/sweep/sweep.py",
 )
+#: Skip live ffmpeg checks when LYRICSMITH_OFFLINE=1 is set.
+_OFFLINE = os.environ.get("LYRICSMITH_OFFLINE") == "1"
 #: ffmpeg on PATH at import, or None: the silence pass's steps need a real one.
-_FFMPEG = shutil.which("ffmpeg")
+_FFMPEG = None if _OFFLINE else shutil.which("ffmpeg")
 #: How each undo command line starts, as the shell splits it.
 _UNDO_PREFIX = ("python", "$TOOLS/album/album.py")
 
@@ -351,7 +354,9 @@ class SampleSweepTest(sf.IsolatedCase):
         self.assertEqual(untimed, (0, _filled(UNDO_UNTIMED, ids, self.library)))
         self.assertEqual(_snapshot(self.library), built)
 
-    @unittest.skipIf(_FFMPEG is None, "ffmpeg not on PATH")
+    @unittest.skipIf(
+        _OFFLINE or _FFMPEG is None, "LYRICSMITH_OFFLINE=1 or ffmpeg not on PATH"
+    )
     def test_the_silence_preview_and_its_resume_print_what_the_readme_shows(
         self,
     ) -> None:

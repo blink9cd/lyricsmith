@@ -180,7 +180,7 @@ class AltTagsRoundTripTest(fixtures.IsolatedCase):
         before = path.read_bytes()
         with self.assertRaises(UnencodableLyricsError):
             lt.write_lyrics(path, lm.PlainLyrics("a\x00b"), "eng")
-        with self.assertRaises(UnicodeEncodeError):
+        with self.assertRaises(UnencodableLyricsError):
             lt.write_lyrics(path, lm.PlainLyrics("a\ud800b"), "eng")
         self.assertEqual(path.read_bytes(), before)
 

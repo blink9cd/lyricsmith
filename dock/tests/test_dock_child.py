@@ -168,27 +168,21 @@ class GracefulChildTest(unittest.TestCase):
         self.assertTrue(proc.killed)
 
     def test_pump_stream_retains_tail_past_cap_and_survives_sink_errors(self) -> None:
-        from collections import deque
-
         lines = [f"line {i}\n" for i in range(ld_child.MAX_CAPTURED_LINES + 50)]
-        head: list[str] = []
-        tail: deque[str] = deque(maxlen=ld_child.MAX_TAIL_LINES)
+        buf = ld_child._CaptureBuffer()
         sink = io.StringIO()
-        ld_child._pump_stream(io.StringIO("".join(lines)), sink, head, tail)
-        self.assertEqual(len(head), ld_child.MAX_CAPTURED_LINES)
-        self.assertEqual(len(tail), 50)
-        self.assertEqual(tail[-1], f"line {ld_child.MAX_CAPTURED_LINES + 49}")
+        ld_child._pump_stream(io.StringIO("".join(lines)), sink, buf)
+        snap = buf.snapshot()
+        self.assertEqual(len(snap), ld_child.MAX_CAPTURED_LINES + 50)
+        self.assertEqual(snap[-1], f"line {ld_child.MAX_CAPTURED_LINES + 49}")
 
         class _BrokenSink(io.StringIO):
             def write(self, s: str) -> int:
                 raise OSError("broken pipe")
 
-        head2: list[str] = []
-        tail2: deque[str] = deque(maxlen=ld_child.MAX_TAIL_LINES)
-        ld_child._pump_stream(
-            io.StringIO("keep me\nand me\n"), _BrokenSink(), head2, tail2
-        )
-        self.assertEqual(head2, ["keep me", "and me"])
+        buf2 = ld_child._CaptureBuffer()
+        ld_child._pump_stream(io.StringIO("keep me\nand me\n"), _BrokenSink(), buf2)
+        self.assertEqual(buf2.snapshot(), ["keep me", "and me"])
 
 
 if __name__ == "__main__":  # pragma: no cover - direct test entry point

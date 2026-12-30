@@ -152,7 +152,7 @@ def read_jsonl(
             continue
         try:
             records.append(parse(_decode(raw)))
-        except LedgerLineError as error:
+        except (LedgerLineError, RecursionError) as error:
             problems.append(f"line {number}: {error}")
     return tuple(records), tuple(problems)
 

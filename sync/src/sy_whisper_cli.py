@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-import shlex
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Callable
 
 import sy_located  # noqa: F401 - puts the other tools and libraries on sys.path
+import ak_summary
 import at_engine
 import at_models
 import sy_models
@@ -67,5 +67,5 @@ def whisper_problems(
         ]
         if hears_with != at_models.WHISPER_MODEL_NAME:
             words += ["--whisper-model", hears_with]
-        problems += [*models, f"fetch them: {shlex.join(words)}"]
+        problems += [*models, f"fetch them: {ak_summary.quote_command(words)}"]
     return problems

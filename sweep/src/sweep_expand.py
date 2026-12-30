@@ -51,6 +51,7 @@ from typing import Final, cast
 
 import sweep_located  # noqa: F401 - puts album and the libraries on sys.path
 from lyrics_changed import save_changed_list
+from lyrics_files import open_regular
 from lyrics_heard import text_fingerprint
 from lyrics_hearing_log import HearingRecord, list_hearings
 from lyrics_options import MODE_EXPAND
@@ -91,6 +92,8 @@ NO_HEARING: Final = "no hearing by the model"
 NO_REPEAT: Final = "no line heard again"
 #: Why a track whose transcript loops on one line is left alone, as a looping track is.
 LOOPS: Final = "transcript loops"
+#: Why a track whose text or transcript exceeds alignment bounds is passed over.
+TOO_LARGE: Final = "text or transcript too large"
 #: How the mode's own lines open.
 _PREFIX: Final = "expand"
 
@@ -125,11 +128,29 @@ def sync_argv(staged: Path, *, interpreter: str = sys.executable) -> list[str]:
 
 
 def album_argv(
-    album: Path, track: Path, lrc: Path, *, interpreter: str = sys.executable
+    album: Path,
+    track: Path,
+    lrc: Path,
+    *,
+    lang: str | None = None,
+    interpreter: str = sys.executable,
 ) -> list[str]:
     """The command writing the staged *lrc* into the library's *track*."""
-    argv = [interpreter, str(ALBUM_ENTRY), "--album", str(album)]
-    return argv + ["--mode", MODE_EXPAND, "--track", str(track), "--lrc-from", str(lrc)]
+    argv = [
+        interpreter,
+        str(ALBUM_ENTRY),
+        "--album",
+        str(album),
+        "--mode",
+        MODE_EXPAND,
+        "--track",
+        str(track),
+        "--lrc-from",
+        str(lrc),
+    ]
+    if lang is not None:
+        argv += ["--lang", lang]
+    return argv
 
 
 def child_failure(tool: str, result: ChildResult) -> str:
@@ -157,6 +178,7 @@ class Walk:
     threshold: float
     preview: bool
     env: Mapping[str, str]
+    lang: str | None = None
     ends: list[TrackEnd] = field(default_factory=list)
 
     def visit(self, number: int, listed: str) -> None:
@@ -185,6 +207,8 @@ class Walk:
         if text_fingerprint(text) != record.fingerprint:
             return TrackEnd(listed, End.PASSED, PassedOver.CHANGED)
         expansion = expand_text(text.split("\n"), record.transcript, self.threshold)
+        if expansion.too_large:
+            return TrackEnd(listed, End.PASSED, TOO_LARGE)
         if expansion.looped:
             return TrackEnd(listed, End.UNCHANGED, LOOPS)
         if not expansion.copies:
@@ -201,7 +225,8 @@ class Walk:
             staged.with_suffix(".txt").write_text(text, ENCODING, newline="")
             if self.preview:
                 return TrackEnd(listed, End.PREVIEWED, f"{copied}: {folder}")
-            shutil.copyfile(track, staged)
+            with open_regular(track, "rb") as src, open(staged, "wb") as dst:
+                shutil.copyfileobj(src, dst)
         except OSError as error:
             return TrackEnd(listed, End.FAILED, f"it could not be staged ({error})")
         return self._time_and_hand_on(track, staged, copied)
@@ -217,7 +242,9 @@ class Walk:
             why = "sync wrote no .lrc (low confidence or not sung)"
             return TrackEnd(listed, End.UNTIMED, why)
         album = album_of(self.library.resolved, track) or track.parent
-        result = self._child(album_argv(album, track, lrc), ALBUM_TIMEOUT_S)
+        result = self._child(
+            album_argv(album, track, lrc, lang=self.lang), ALBUM_TIMEOUT_S
+        )
         if result.exit_code != 0:
             return TrackEnd(listed, End.FAILED, child_failure("the album tool", result))
         return TrackEnd(listed, End.EXPANDED, copied)
@@ -237,13 +264,22 @@ class Walk:
 def hearings_by_track(
     records: Sequence[HearingRecord], library: LibrarySpellings, model: str
 ) -> dict[Path, HearingRecord]:
-    """Each considered record by *model*, by the track it locates below the library."""
+    """Each considered record by *model*, by the track it locates below the library.
+
+    When multiple records locate to the same track, emit a notice and keep the first
+    deterministically instead of silently overwriting.
+    """
     found: dict[Path, HearingRecord] = {}
     for record in records:
         if ignored_reason(record, model) is not None:
             continue
         located = locate(record.path, library)
         if isinstance(located, Path):
+            if located in found:
+                _notice(
+                    f"--hearing-log: duplicate hearing for {located}; keeping first"
+                )
+                continue
             found[located] = record
     return found
 

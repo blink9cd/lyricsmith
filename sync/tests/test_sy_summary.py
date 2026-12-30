@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shlex
 import sys
 from pathlib import Path, PureWindowsPath
 from typing import cast
@@ -26,7 +25,9 @@ from sy_types import (  # noqa: E402 - import follows the sys.path bootstrap abo
 ROOT = sy_cases.host_absolute("/music")
 #: The root as a printed command names it: quoted as a POSIX shell reads it, on every
 #: host, so a Windows drive's backslashes are kept whole.
-SHOWN_ROOT = shlex.quote(str(ROOT))
+import ak_summary  # noqa: E402
+
+SHOWN_ROOT = ak_summary.quote_command([str(ROOT)])
 A = ROOT / "One" / "01 A.mp3"
 B = ROOT / "Two" / "01 B.mp3"
 #: The album tool's words when sync is run through the dispatcher.
@@ -106,8 +107,8 @@ class SummaryTest(sy_cases.IsolatedCase):
         timed = [TrackResult(A, Outcome.TIMED)]
         footer = ss.footer_lines(timed, album=DISPATCHED, units=(ROOT,), loose=(B,))
         command = f"embed them: lyricsmith album --offline --album {SHOWN_ROOT}"
-        track = shlex.quote(str(B))
-        folder = shlex.quote(str(B.parent))
+        track = ak_summary.quote_command([str(B)])
+        folder = ak_summary.quote_command([str(B.parent)])
         loose = f"embed it: lyricsmith album --offline --album {folder} --track {track}"
         self.assertEqual(footer[1:], [command, loose])
         embedded = ss.footer_lines(timed, album=DISPATCHED)
@@ -167,7 +168,7 @@ class SummaryTest(sy_cases.IsolatedCase):
         loose_command = (
             f"Artist/Album folder): {ROOT / '01 L.mp3'};"
             f" run: lyricsmith album --offline --album {SHOWN_ROOT}"
-            f" --track {shlex.quote(str(ROOT / '01 L.mp3'))}"
+            f" --track {ak_summary.quote_command([str(ROOT / '01 L.mp3')])}"
         )
         self.assertIn(loose_command, lines[3])
 
@@ -175,9 +176,15 @@ class SummaryTest(sy_cases.IsolatedCase):
         album = Path("My Album")
         command = ss.album_command(DISPATCHED, album, album / "01 A.mp3")
         here = Path.cwd()
-        expected = (
-            f"lyricsmith album --offline --album '{here / 'My Album'}'"
-            f" --track '{here / 'My Album' / '01 A.mp3'}'"
+        expected = ak_summary.quote_command(
+            [
+                *DISPATCHED,
+                "--offline",
+                "--album",
+                str(here / "My Album"),
+                "--track",
+                str(here / "My Album" / "01 A.mp3"),
+            ]
         )
         self.assertEqual(command, expected)
 
@@ -185,7 +192,10 @@ class SummaryTest(sy_cases.IsolatedCase):
         alone = ss.album_command(("album.py",), ROOT)
         self.assertEqual(alone, f"album.py --offline --album {SHOWN_ROOT}")
         spaced = ss.album_command(("my album.py",), ROOT)
-        self.assertEqual(spaced, f"'my album.py' --offline --album {SHOWN_ROOT}")
+        self.assertEqual(
+            spaced,
+            f"{ak_summary.quote_command(['my album.py'])} --offline --album {SHOWN_ROOT}",
+        )
 
     def test_the_exit_code_is_1_for_a_track_error_or_an_embed_not_done(self) -> None:
         low = [TrackResult(A, Outcome.LOW_CONFIDENCE), TrackResult(B, Outcome.NOT_SUNG)]

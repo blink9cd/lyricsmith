@@ -32,6 +32,7 @@ import dock_kit  # noqa: E402, F401 - puts dock_kit/src on sys.path
 import dk_roles  # noqa: E402 - dock_kit module
 import dk_spool  # noqa: E402 - dock_kit module
 import ld_config_toml  # noqa: E402 - sibling module
+import ld_doctor_probes  # noqa: E402 - sibling module
 import ld_record  # noqa: E402 - sibling module
 import ld_tag_refresh  # noqa: E402 - sibling module
 import run_lock  # noqa: E402 - shared library
@@ -42,6 +43,18 @@ PRIVATE_FILE_MODE: Final = ld_config_toml.PRIVATE_FILE_MODE
 update_toml_section = ld_config_toml.update_toml_section
 run_apply_config_settings = ld_config_toml.run_apply_config_settings
 
+#: Core Python packages required for ``lyricsmith album``.
+CORE_DEPENDENCIES: Final[tuple[str, ...]] = (
+    "mutagen",
+    "requests",
+    "urllib3",
+    "lyricsgenius",
+)
+#: Core project modules also required inside a dedicated sync Python environment.
+REQUIRED_SYNC_MODULES: Final[tuple[str, ...]] = (
+    *REQUIRED_STEM_MODULES,
+    *CORE_DEPENDENCIES,
+)
 #: Directory permission enforced when creating missing private parent folders.
 PRIVATE_DIR_MODE: Final = 0o700
 #: Timeout for probing a candidate sync Python interpreter.
@@ -163,6 +176,8 @@ def run_repair_config(
     try:
         ld_config_toml.ensure_private_parent(config_path.parent, PRIVATE_DIR_MODE)
         if os.path.lexists(config_path):
+            if stat.S_ISDIR(os.lstat(config_path).st_mode):
+                raise IsADirectoryError(f"{config_path} is a directory")
             backup_path = config_path.with_name(
                 f"{config_path.name}.corrupt-{_stamp(now)}-{secrets.token_hex(4)}"
             )
@@ -219,13 +234,13 @@ def run_repair_config(
 def probe_sync_interpreter(
     python_path: str,
 ) -> tuple[str, ...]:  # pragma: no cover - live subprocess probe seam
-    """Return missing ``REQUIRED_STEM_MODULES`` for *python_path*, or an error tuple."""
+    """Return missing ``REQUIRED_SYNC_MODULES`` for *python_path*, or an error tuple."""
     argv = [
         python_path,
         "-I",
         "-c",
         _PROBE_CODE,
-        json.dumps(list(REQUIRED_STEM_MODULES)),
+        json.dumps(list(REQUIRED_SYNC_MODULES)),
     ]
     try:
         done = bounded_run.run_bounded(argv, timeout=PROBE_TIMEOUT_S)
@@ -246,13 +261,14 @@ def probe_sync_interpreter(
 
 def _is_valid_sync_path(path: Path) -> bool:
     """Return True when *path* is an existing absolute file executable on POSIX."""
+    if "\x00" in str(path):
+        return False
     if os.name == "posix":  # pragma: only-on posix
-        return (
-            PurePosixPath(str(path)).is_absolute()
-            and path.is_file()
-            and os.access(path, os.X_OK)
-        )
-    return path.is_absolute() and path.is_file()
+        if not PurePosixPath(str(path)).is_absolute():
+            return False
+    elif not path.is_absolute():
+        return False
+    return ld_doctor_probes.is_executable_file(path)
 
 
 def _fail_sync_python(out: TextIO, badge: str, summary: str, detail: str) -> int:
@@ -305,13 +321,30 @@ def run_apply_sync_python(
     state = dk_spool.state_dir("lyricsmith", _home_from_env(env))
     try:
         dk_spool.make_private_dir(state)
-        try:
-            roles = dk_roles.read_roles(state)
-        except dk_roles.RolesError:
-            roles = {}
+        roles = dk_roles.read_roles(state)
         roles["sync"] = str(candidate)
         dk_roles.write_roles(state, roles)
-    except (OSError, dk_roles.RolesError) as error:
+    except dk_roles.RolesError as error:
+        item = ld_record.make_item(
+            "roles.json",
+            "fail",
+            badge="corrupt",
+            detail=(
+                f"Existing roles.json is invalid ({error}); "
+                "fix or remove it before applying sync Python"
+            ),
+            action=ld_record.reveal(
+                "Reveal roles.json", str(state / dk_roles.ROLES_FILE)
+            ),
+        )
+        print("sync-python: failed", file=out, flush=True)
+        print(
+            ld_record.format_record("Apply sync Python", "Invalid roles.json", [item]),
+            file=out,
+            flush=True,
+        )
+        return 1
+    except OSError as error:
         item = ld_record.make_item(
             "roles.json",
             "fail",

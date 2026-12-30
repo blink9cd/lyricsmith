@@ -397,6 +397,10 @@ def load_reply(text: str, token_count: int, *, held: bool = False) -> Reply | No
     return _timed(data, str(status), token_count, heard, lost)
 
 
+#: Minimum positive frame duration accepted from the child (1 microsecond).
+MIN_FRAME_SECONDS: Final = 1e-6
+
+
 def _timed(
     data: dict[str, object],
     status: str,
@@ -409,7 +413,7 @@ def _timed(
     if frames < 0:
         raise ReplyError("frames is negative")
     frame_seconds = _finite(data.get("frame_seconds"), "frame_seconds")
-    if frame_seconds <= 0:
+    if frame_seconds < MIN_FRAME_SECONDS:
         raise ReplyError("frame_seconds is not a positive number")
     if _finite(frames, "frames") * frame_seconds > MAX_TRACK_S + LENGTH_SLACK_S:
         raise ReplyError("the frames run past the longest track timed")

@@ -91,7 +91,8 @@ backup: .lyricsmith/20261016T034745Z/   undo: album.py --album <album> --mode un
 ```
 
 Exit code `0`; a track with no lyrics found is not an error. This run found `ffmpeg` on
-`PATH` (an optional program, `brew install ffmpeg`; the section after this step shows the
+`PATH` (an optional program; install via your package manager, e.g. `brew install ffmpeg`,
+`apt install ffmpeg`, or `winget install Gyan.FFmpeg`; the section after this step shows the
 run without it), so it measured every track no provider answered and found the sound
 level of each below the threshold: the second, third and fourth tracks are `silent`
 rather than `not found`, the peak shown in dBFS. Silence is judged before the genre, so

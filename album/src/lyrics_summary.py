@@ -10,7 +10,6 @@ escapes and its row still lines up. Pure: this module builds strings and never p
 
 from __future__ import annotations
 
-import shlex
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -20,6 +19,7 @@ from ak_summary import NOT_REACHED as NOT_REACHED
 from ak_summary import command_prefix as command_prefix
 from ak_summary import counts_line as counts_line
 from ak_summary import header_lines as header_lines
+from ak_summary import quote_command as quote_command
 from ak_summary import report_text as report_text
 from ak_summary import table as table
 from lyrics_categories import (
@@ -164,7 +164,7 @@ def _backup_footer(report: RunReport, album: Path, command: str) -> str:
     The header names the tool by *prog*'s stem; this hint starts with *command*, the
     `command_prefix` of the name the tool was run by, so it can be pasted and run.
     """
-    undo = f"{command} --album {shlex.quote(str(album))} --mode undo"
+    undo = f"{command} {quote_command(['--album', str(album), '--mode', 'undo'])}"
     return f"backup: {RUN_FOLDER_NAME}/{report.run_id}/   undo: {undo}"
 
 
@@ -402,8 +402,8 @@ def format_compare(
     """Compare's report: rows, hints, a strip line per flag, counts, the providers' lines."""
     rows = [(t.path, _compare_cell(t), _scores_cell(t)) for t in report.tracks]
     strips = [
-        f"strip #{number}: {command} --album {shlex.quote(str(album))} --mode strip "
-        f"--track {shlex.quote(str(album / t.path))}"
+        f"strip #{number}: {command} "
+        f"{quote_command(['--album', str(album), '--mode', 'strip', '--track', str(album / t.path)])}"
         for number, t in enumerate(report.tracks, 1)
         if t.verdict is CompareVerdict.NO_SOURCE_AGREES
     ]

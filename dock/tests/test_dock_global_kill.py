@@ -61,20 +61,37 @@ class ProcessGroupTreeKillTest(unittest.TestCase):
             self.assertTrue(seen_kwargs[0].get("start_new_session"))
 
     def test_forced_kill_escalation_calls_tree_kill(self) -> None:
+        import os
+
         proc = _FakeTreeProcess(
             [KeyboardInterrupt(), subprocess.TimeoutExpired(["py"], 360.0), -9],
             pid=5150,
         )
         killed_pids: list[int] = []
+        pg_signals: list[tuple[int, int]] = []
         with mock.patch.object(ld_global, "CAN_FORWARD_SIGNALS", True):
-            code = ld_global.run_graceful_child(
-                ["py", "child.py"],
-                timeout=60.0,
-                popen=lambda argv: proc,
-                kill_tree=killed_pids.append,
-            )
+            if hasattr(os, "killpg"):
+                with mock.patch.object(
+                    os,
+                    "killpg",
+                    side_effect=lambda p, s: pg_signals.append((p, s)),
+                ):
+                    code = ld_global.run_graceful_child(
+                        ["py", "child.py"],
+                        timeout=60.0,
+                        popen=lambda argv: proc,
+                        kill_tree=killed_pids.append,
+                    )
+                self.assertEqual(pg_signals, [(5150, signal.SIGINT)])
+            else:
+                code = ld_global.run_graceful_child(
+                    ["py", "child.py"],
+                    timeout=60.0,
+                    popen=lambda argv: proc,
+                    kill_tree=killed_pids.append,
+                )
+                self.assertEqual(proc.signals, [signal.SIGINT])
         self.assertEqual(code, 130)
-        self.assertEqual(proc.signals, [signal.SIGINT])
         self.assertEqual(killed_pids, [5150])
         self.assertTrue(proc.killed)
 

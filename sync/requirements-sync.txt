@@ -1,6 +1,8 @@
 # The sync tool's child-process stack, every package exact. Install into the interpreter
-# that runs lyricsmith: pip install -r requirements-sync.txt. Pinned here rather than
-# among lyricsmith's dependencies, so installing the other tools never pulls PyTorch in.
+# that runs sync, word times, and transcribe --vocals: pip install -r requirements-sync.txt.
+# A dedicated venv-sync must also carry the project's core dependencies from pyproject.toml
+# (including mutagen, requests, urllib3, and lyricsgenius). Pinned here rather than in
+# pyproject.toml so installing the other tools never pulls PyTorch in.
 anyio==4.15.1
 click==8.5.0
 demucs==4.1.0

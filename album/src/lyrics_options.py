@@ -73,7 +73,7 @@ _RUN_ONLY = (
 )
 #: The option that picks a run of a finished run: a new run refuses it.
 _RUN_PICKER = ("run_id", "--run-id")
-#: The option naming the file a run, a strip or an undo lists the MP3s it saved in.
+#: The option naming the file a run, a strip or an undo lists the tracks it saved in.
 _CHANGED_LIST = ("changed_list", "--changed-list")
 #: The option that lets an accept remove what its report lists: every other mode
 #: refuses it.

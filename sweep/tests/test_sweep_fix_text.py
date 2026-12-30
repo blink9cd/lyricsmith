@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import shlex
 import sys
 import unittest
 from collections.abc import Mapping, Sequence
@@ -21,6 +20,7 @@ _HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(_HERE), str(_HERE.parent)]
 
 import sweep  # noqa: E402 - import follows the sys.path bootstrap above
+import ak_summary  # noqa: E402 - import follows the sys.path bootstrap above
 import album  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_model as lm  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_records as lr  # noqa: E402 - import follows the sys.path bootstrap above
@@ -273,9 +273,10 @@ class OutcomesTest(FixTextCase):
             line for line in result.stdout.splitlines() if line.startswith("resume: ")
         ]
         self.assertEqual(len(resume), 1)
-        words = shlex.split(resume[0].removeprefix("resume: "))
-        self.assertEqual(sf.option_value(words, "--mode"), "fix-text")
-        self.assertEqual(sf.option_value(words, "--heard-dir"), str(self.heard))
+        self.assertIn("--mode fix-text", resume[0])
+        self.assertIn(
+            f"--heard-dir {ak_summary.quote_command([str(self.heard)])}", resume[0]
+        )
 
 
 @dataclass

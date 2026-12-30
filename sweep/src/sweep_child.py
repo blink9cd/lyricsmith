@@ -89,7 +89,7 @@ REFETCH_OPTION = "--refetch-untimed"
 #: The option asking again each track serving implausible lyrics: no pass of its own,
 #: so the sweep hands it on in whichever pass it runs.
 IMPLAUSIBLE_OPTION = "--refetch-implausible"
-#: The option the sweep and the album tool each take for the list of the MP3s saved.
+#: The option the sweep and the album tool each take for the list of tracks saved.
 CHANGED_LIST_OPTION = "--changed-list"
 #: The option the sweep and the album tool's fix each take for the held tracks' list.
 HOLD_OPTION = "--hold-for-genius"
@@ -135,7 +135,7 @@ def album_argv(
 
     *refetch_untimed* adds ``--refetch-untimed``, the refetch pass's option,
     *refetch_implausible* ``--refetch-implausible``, and *changed_list*
-    ``--changed-list``, the file the child lists the MP3s it saved in; *only*, when
+    ``--changed-list``, the file the child lists the tracks it saved in; *only*, when
     not empty, ``--only-providers`` naming those providers by the album tool's own
     option names (`lyrics_only.option_name`), the revisit of an owed album; and
     *skip*, the `SKIP_OPTIONS` asked for, in their order, ends it.

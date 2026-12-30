@@ -4,7 +4,8 @@ Internal helper invoked by `dock.py` for the manifest's item actions (`run`, `un
 `accept`, `accept-preview`, `strip`, `prune`, `check`, `compare`, `sync`, `words`, and
 `transcribe`) and global toolbar actions (`doctor`, `setup-models`, `fetch-large-model`,
 `fix-config-permissions`, `repair-config`, `apply-sync-python`, `apply-config-settings`,
-`trim-history`, `sweep`, `sweep-survey`, `sweep-silence`, `rescan`, and `triage`).
+`trim-history`, `sweep`, `sweep-survey`, `sweep-silence`, `sweep-accept`, `rescan`, and
+`triage`).
 Translates a dropped album folder or single audio track (`.mp3`, `.flac`, `.m4a`, `.ogg`,
 and `.opus`) into the matching `lyricsmith.py` command, forwards only the settings each
 mode accepts, mirrors `accept` exit-2 `refused:` lines to stderr, dispatches global
@@ -20,6 +21,7 @@ library and maintenance actions, and optionally runs `tag_refresh` afterward.
 | `--auto-tag-refresh` | No | Automatically run `tag_refresh` on changed tracks after write modes. |
 | `--tag-refresh-script` | No | Optional `tag_refresh` script or executable path. |
 | `--clear-tag-refresh-script` | No | Clear `[tag_refresh] script` in `config.toml` during `apply-config-settings` (overrides `--tag-refresh-script` and stored settings). |
+| `--clear-auto-tag-refresh` | No | Clear `[tag_refresh] auto` in `config.toml` during `apply-config-settings`. |
 | `--no-genius`, `--no-netease`, `--no-bandcamp`, `--no-youtube-music`, `--no-tekstowo` | No | Provider opt-out flags forwarded to `album run`, `album compare`, `sweep run`, and `rescan`. |
 | `--only-providers` | No | Comma-separated provider subset forwarded to `album run` and `album compare`. |
 | `--no-lyrics-genres` | No | Comma-separated genres written to `[no_lyrics] genres` by `apply-config-settings`. |

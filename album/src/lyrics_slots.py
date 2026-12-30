@@ -19,6 +19,7 @@ Pure reads; nothing here changes a file or prints.
 
 from __future__ import annotations
 
+import os
 import stat
 from enum import Enum
 from pathlib import Path
@@ -36,7 +37,7 @@ class SlotNotAFileError(LyricsError):
 
 
 class Slot(Enum):
-    """What a sidecar name beside an MP3 holds."""
+    """What a sidecar name beside a track holds."""
 
     ABSENT = "absent"
     FILE = "file"
@@ -61,7 +62,7 @@ def slot_entry(target: Path) -> Slot:
     person.
     """
     try:
-        mode = target.lstat().st_mode
+        mode = os.lstat(target).st_mode
     except FileNotFoundError:
         return Slot.ABSENT
     if stat.S_ISLNK(mode):

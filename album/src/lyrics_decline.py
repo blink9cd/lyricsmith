@@ -39,7 +39,7 @@ def _had_synced(
     no lyrics to keep, as a stamps-only .lrc does not. Else a sidecar the backup
     recorded counts when the sidecar stage would serve it as synced and it is no
     placeholder, so never one a link leads to outside the album. A fresh run has
-    changed no sidecar yet, so what lies beside the MP3 is what the backup recorded.
+    changed no sidecar yet, so what lies beside the track is what the backup recorded.
     """
     if worded_sylt(frames):
         return True

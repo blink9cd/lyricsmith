@@ -1800,7 +1800,8 @@ last status. A missing file means no tracks have history yet. Live `album` runs 
 `checked.json` atomically under a sibling `run_lock` file (unless `--only-providers` is
 used, and without recording `not found` when `--no-*` flags omit providers); tracks that
 reach synced lyrics are dropped from the file, while `written`/`unchanged` unsynced tracks
-and untimed tracks kept under `--refetch-untimed` are recorded as `untimed`, alongside
+and untimed tracks kept under `--refetch-untimed` (when no provider refused the lookup)
+are recorded as `untimed`, alongside
 `not found`, `silent`, and `no lyrics expected`. A track is skipped when its recorded status
 is `silent` or `no lyrics expected`, or when fewer than `--since` days (default `90.0`,
 finite and `>= 0`) have elapsed since `checked`. `--ignore-history` bypasses both the

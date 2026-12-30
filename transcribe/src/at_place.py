@@ -16,6 +16,7 @@ from pathlib import Path
 
 import at_located  # noqa: F401 - puts the shared libraries on sys.path
 import album_kit  # noqa: F401 - puts album_kit/src on sys.path for bare imports
+import atomic_write
 from ak_album import deferred_interrupt
 from lyricsmith_word_times import drop_noted
 from at_types import (
@@ -84,8 +85,14 @@ def prune_folders(folders: tuple[Path, ...]) -> None:
 
 def make_workdir(dest_dir: Path) -> Path:
     """A temporary folder inside the destination, so each rename stays on one filesystem."""
-    if dest_dir.is_symlink():
-        raise OSError(f"destination folder is a symbolic link: {dest_dir}")
+    try:
+        info = dest_dir.lstat()
+    except FileNotFoundError:
+        info = None
+    if info is not None and atomic_write.is_link_like(
+        info.st_mode, getattr(info, "st_file_attributes", 0)
+    ):
+        raise OSError(f"destination folder is a symbolic link or junction: {dest_dir}")
     dest_dir.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix=TEMP_PREFIX, dir=dest_dir))
 

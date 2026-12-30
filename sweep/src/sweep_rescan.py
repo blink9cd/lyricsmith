@@ -28,6 +28,8 @@ import album_kit
 import lyrics_album
 import lyrics_checked
 import lyrics_inventory
+import lyrics_sidecar
+import lyrics_tags
 import sweep_changed
 import sweep_child
 import sweep_ledger
@@ -84,6 +86,7 @@ class RescanCandidate:
     album: Path
     track: Path
     kind: TrackLyricsKind
+    untimed_before: tuple[object, object] | None = None
 
 
 def since_value(text: str) -> float:
@@ -119,6 +122,15 @@ def _notice(text: str) -> None:
     print(spell_unsafe(text), file=sys.stderr)
 
 
+def _untimed_lyrics(track: Path, album_dir: Path, lang: str) -> tuple[object, object]:
+    """Return a comparable snapshot of *track*'s current sidecar and embedded untimed lyrics."""
+    sidecar = lyrics_sidecar.plan_sidecars(track, album_dir).lyrics
+    embedded = lyrics_inventory.embedded_lyrics(
+        lyrics_tags.read_tags(track).frames, lang
+    )
+    return sidecar, embedded.untimed
+
+
 def collect_candidates(
     library: Path,
     *,
@@ -126,11 +138,12 @@ def collect_candidates(
     kinds: frozenset[str],
     on_skip: Callable[[str], None] = _notice,
     on_linked: Callable[[str], None] = _notice,
-) -> list[RescanCandidate]:
-    """Walk *library* offline and return tracks matching *kinds*."""
+) -> tuple[list[RescanCandidate], int]:
+    """Walk *library* offline and return matching tracks plus the count of unreadable tracks."""
     want_missing = "missing" in kinds
     want_untimed = "untimed" in kinds
     candidates: list[RescanCandidate] = []
+    unreadable = 0
     for album_dir in sweep_survey.contained_albums(
         library, on_skip=on_skip, on_linked=on_linked
     ):
@@ -144,15 +157,24 @@ def collect_candidates(
                 kind = lyrics_inventory.classify_track(
                     track, album=album_dir, lang=lang
                 )
+                untimed_before = (
+                    _untimed_lyrics(track, album_dir, lang)
+                    if kind is TrackLyricsKind.UNTIMED and want_untimed
+                    else None
+                )
             # Per-track boundary matching sweep_survey: a malformed tag, sidecar,
-            # or unreadable file belongs to this track alone; keep scanning.
-            except Exception:
+            # or unreadable file belongs to this track alone; report, count, keep scanning.
+            except Exception as error:
+                unreadable += 1
+                on_skip(f"skipped {track}: {error}")
                 continue
             if (kind is TrackLyricsKind.NONE and want_missing) or (
                 kind is TrackLyricsKind.UNTIMED and want_untimed
             ):
-                candidates.append(RescanCandidate(album_dir, track, kind))
-    return candidates
+                candidates.append(
+                    RescanCandidate(album_dir, track, kind, untimed_before)
+                )
+    return candidates, unreadable
 
 
 def partition_due(
@@ -162,12 +184,13 @@ def partition_due(
     now: datetime,
     since_days: float,
     ignore_history: bool,
+    lang: str = album.DEFAULT_LANG,
 ) -> tuple[list[RescanCandidate], int]:
     """Split *candidates* into due tracks and the count skipped by history."""
     due: list[RescanCandidate] = []
     skipped = 0
     for candidate in candidates:
-        record = records.get(lyrics_checked.track_key(candidate.track))
+        record = lyrics_checked.lookup_record(records, candidate.track, lang=lang)
         if lyrics_checked.is_due(
             record, now=now, since_days=since_days, ignore_history=ignore_history
         ):
@@ -192,34 +215,47 @@ def _summary_line(
     )
 
 
-def _classify_after(track: Path, album_dir: Path, lang: str) -> TrackLyricsKind | None:
-    """Re-classify *track* after an ``album`` run; return None if unreadable."""
+def _classify_after(
+    track: Path, album_dir: Path, lang: str
+) -> tuple[TrackLyricsKind, tuple[object, object] | None] | None:
+    """Re-classify *track* after an ``album`` run; report and return None if unreadable."""
     try:
-        return lyrics_inventory.classify_track(track, album=album_dir, lang=lang)
+        kind = lyrics_inventory.classify_track(track, album=album_dir, lang=lang)
+        untimed = (
+            _untimed_lyrics(track, album_dir, lang)
+            if kind is TrackLyricsKind.UNTIMED
+            else None
+        )
+        return kind, untimed
     # Per-track boundary matching sweep_survey: unreadable tags or sidecars count as an error.
-    except Exception:
+    except Exception as error:
+        _notice(f"skipped {track}: {error}")
         return None
 
 
 def _run_due_tracks(
     due: Sequence[RescanCandidate],
     *,
+    library: Path,
     args: argparse.Namespace,
     wiring: RescanWiring,
     lang: str,
     union: album_kit.ak_changed.ChangedUnion | None,
-) -> tuple[int, int, int, int, bool]:
+) -> tuple[int, int, int, int, int, bool]:
     """Run ``album --track`` on each due track; return counts and interrupted flag."""
-    synced = unsynced = missing = errors = streak = 0
+    synced = unsynced = missing = unchanged = errors = streak = 0
     skip = _skip_flags(args)
     pause_s = float(args.pause_seconds)
     stop_after = int(args.stop_after)
     for index, candidate in enumerate(due):
+        if sweep_survey.linked_now(library, candidate.album, _notice):
+            unchanged += 1
+            continue
         if index > 0 and pause_s > 0:
             try:
                 wiring.sleep(pause_s)
             except KeyboardInterrupt:
-                return synced, unsynced, missing, errors, True
+                return synced, unsynced, missing, unchanged, errors, True
         child_list = (
             union.child_list(candidate.album, f"rescan-{index}")
             if union is not None
@@ -238,12 +274,14 @@ def _run_due_tracks(
         try:
             child = wiring.run_child(argv, TRACK_TIMEOUT_S)
         except KeyboardInterrupt:
-            return synced, unsynced, missing, errors, True
+            if union is not None:
+                union.absorb(candidate.album, started=True)
+            return synced, unsynced, missing, unchanged, errors, True
         if union is not None:
             started = not (child.exit_code is None and child.pid is None)
             union.absorb(candidate.album, started=started)
         if child.interrupted or child.exit_code == EXIT_INTERRUPTED:
-            return synced, unsynced, missing, errors, True
+            return synced, unsynced, missing, unchanged, errors, True
         if child.timed_out or child.exit_code != 0:
             errors += 1
             streak += 1
@@ -253,15 +291,21 @@ def _run_due_tracks(
             continue
         streak = 0
         after = _classify_after(candidate.track, candidate.album, lang)
-        if after is TrackLyricsKind.SYNCED:
-            synced += 1
-        elif after is TrackLyricsKind.UNTIMED:
-            unsynced += 1
-        elif after is TrackLyricsKind.NONE:
-            missing += 1
-        else:
+        if after is None:
             errors += 1
-    return synced, unsynced, missing, errors, False
+        elif after[0] is TrackLyricsKind.SYNCED:
+            synced += 1
+        elif after[0] is TrackLyricsKind.UNTIMED:
+            if (
+                candidate.kind is not TrackLyricsKind.UNTIMED
+                or after[1] != candidate.untimed_before
+            ):
+                unsynced += 1
+            else:
+                unchanged += 1
+        else:
+            missing += 1
+    return synced, unsynced, missing, unchanged, errors, False
 
 
 def rescan_mode(
@@ -276,7 +320,7 @@ def rescan_mode(
     except lyrics_checked.CheckedError as error:
         _notice(f"rescan: {error}")
         return EXIT_SETUP
-    candidates = collect_candidates(library, lang=lang, kinds=kinds)
+    candidates, unreadable = collect_candidates(library, lang=lang, kinds=kinds)
     now = typed_wiring.now().astimezone(timezone.utc)
     due, skipped = partition_due(
         candidates,
@@ -284,14 +328,20 @@ def rescan_mode(
         now=now,
         since_days=float(args.since),
         ignore_history=bool(args.ignore_history),
+        lang=lang,
     )
     if args.limit is not None:
         due = due[: args.limit]
     if args.dry_run:
         for candidate in due:
             print(spell_unsafe(f"due: {candidate.track}"), file=sys.stdout)
-        print(_summary_line(0, 0, len(due), skipped, 0), file=sys.stdout)
-        return EXIT_OK
+        due_unsynced = sum(1 for c in due if c.kind is TrackLyricsKind.UNTIMED)
+        due_missing = len(due) - due_unsynced
+        print(
+            _summary_line(0, due_unsynced, due_missing, skipped, unreadable),
+            file=sys.stdout,
+        )
+        return EXIT_ERRORS if unreadable > 0 else EXIT_OK
     ledger = sweep_ledger.ledger_path(library, os.environ)
     try:
         with contextlib.ExitStack() as stack:
@@ -303,15 +353,22 @@ def rescan_mode(
                 if args.changed_list is not None
                 else None
             )
-            synced, unsynced, missing, errors, interrupted = _run_due_tracks(
-                due, args=args, wiring=typed_wiring, lang=lang, union=union
+            synced, unsynced, missing, unchanged, errors, interrupted = _run_due_tracks(
+                due,
+                library=library,
+                args=args,
+                wiring=typed_wiring,
+                lang=lang,
+                union=union,
             )
+            skipped += unchanged
     except (
         sweep_lock.SweepLockError,
         album_kit.ak_changed.ChangedListError,
     ) as error:
         _notice(f"rescan: {error}")
         return EXIT_SETUP
+    errors += unreadable
     union_error = union.error if union is not None else None
     if union_error is not None:
         _notice(union_error)

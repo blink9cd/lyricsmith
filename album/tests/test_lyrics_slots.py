@@ -294,7 +294,7 @@ class SlotRefusalTest(rb.UndoCase):
         bad = mp3.with_suffix(".txt")
         make(bad)
         before = mp3.read_bytes()
-        mode = bad.lstat().st_mode
+        mode = os.lstat(bad).st_mode
         with self.assertRaises(lyrics_slots.SlotNotAFileError) as caught:
             lyrics_strip.strip_track(mp3)
         self.assertIn("01.txt is not a file", str(caught.exception))
@@ -303,7 +303,7 @@ class SlotRefusalTest(rb.UndoCase):
         self.assertEqual(mp3.with_suffix(".lrc").read_bytes(), _LRC.encode())
         # Under the device test's lstat patch this compares the patched mode with
         # itself; that test's read of the file's content is its real survival check.
-        self.assertEqual(bad.lstat().st_mode, mode)
+        self.assertEqual(os.lstat(bad).st_mode, mode)
 
     def test_a_folder_is_refused(self) -> None:
         self.assert_refused_untouched(_make_folder)
@@ -317,11 +317,11 @@ class SlotRefusalTest(rb.UndoCase):
     def test_a_device_is_refused(self) -> None:
         # No unprivileged test can create a device node, so a plain file stands in for
         # one: the slot check reads it through lstat, which reports a character device.
-        real_lstat = Path.lstat
+        real_lstat = os.lstat
 
-        def device_lstat(path: Path) -> os.stat_result:
+        def device_lstat(path: os.PathLike[str] | str) -> os.stat_result:
             found = real_lstat(path)
-            if path.name != "01.txt":
+            if Path(os.fsdecode(path)).name != "01.txt":
                 return found
             fields = list(found)
             fields[stat.ST_MODE] = _DEVICE_MODE
@@ -330,7 +330,7 @@ class SlotRefusalTest(rb.UndoCase):
         def make_device(target: Path) -> None:
             target.write_text(_TXT, encoding="utf-8", newline="")
 
-        with mock.patch.object(Path, "lstat", autospec=True, side_effect=device_lstat):
+        with mock.patch.object(os, "lstat", side_effect=device_lstat):
             self.assert_refused_untouched(make_device)
         self.assertEqual((self.album / "01.txt").read_text(encoding="utf-8"), _TXT)
 

@@ -150,8 +150,14 @@ def refuse_network(
         (socket.socket, "connect_ex"),
         (socket.socket, "sendto"),
         (socket.socket, "sendmsg"),
+        (socket.socket, "bind"),
         (socket, "create_connection"),
+        (socket, "create_server"),
         (socket, "getaddrinfo"),
+        (socket, "gethostbyname"),
+        (socket, "gethostbyname_ex"),
+        (socket, "gethostbyaddr"),
+        (socket, "getnameinfo"),
     ):
         setattr(target, name, refused)
 
@@ -203,21 +209,37 @@ def _child_environment(environ: Mapping[str, str]) -> dict[str, str]:
     return {name: value for name, value in environ.items() if name != GENIUS_TOKEN_ENV}
 
 
+#: Maximum decoded PCM bytes accepted from ffmpeg (MAX_TRACK_S at stereo float32).
+MAX_DECODED_BYTES: Final = int(MAX_TRACK_S * MIX_RATE * _STEREO_FLOAT_BYTES)
+#: Chunk size used when streaming decoded PCM bytes from ffmpeg.
+_STREAM_CHUNK_BYTES: Final = 65536
+
+
 def decoded_bytes(audio: Path) -> bytes:
     """*audio* decoded by ffmpeg to raw stereo float samples at `MIX_RATE`.
 
-    Bounded in time and memory by bounded_run, which kills ffmpeg past either. A failure
-    raises `DecodeError` carrying ffmpeg's last error lines; a run past its memory bound
-    says so. A timeout raises subprocess.TimeoutExpired.
+    Bounded in time, memory, and output size by bounded_run, which kills ffmpeg past any
+    limit. A failure raises `DecodeError` carrying ffmpeg's last error lines; a run past
+    its memory or output-size bound says so. A timeout raises subprocess.TimeoutExpired.
     """
     memory = lyricsmith_project.enforced_memory_limit(DECODE_MEMORY_LIMIT)
+    buf = bytearray()
     try:
-        done = bounded_run.run_bounded_bytes(
+        with bounded_run.stream_bounded(
             decode_argv(audio),
             timeout=DECODE_TIMEOUT_S,
             env=_child_environment(os.environ),
             memory_limit=memory,
-        )
+        ) as stream:
+            while True:
+                chunk = stream.read(_STREAM_CHUNK_BYTES)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > MAX_DECODED_BYTES:
+                    raise DecodeError(
+                        f"ffmpeg output exceeded {MAX_DECODED_BYTES} bytes decoding the track"
+                    )
     except bounded_run.MemoryLimitExceeded as over:
         bound = f"{over.limit / GIB:.3g} GiB"
         raise DecodeError(
@@ -227,9 +249,9 @@ def decoded_bytes(audio: Path) -> bytes:
         raise DecodeError(
             "ffmpeg was stopped decoding the track: its memory could not be watched"
         ) from None
-    if done.returncode != 0:
-        raise DecodeError(_failure_message(done.returncode, done.stderr))
-    return done.stdout
+    if stream.returncode != 0:
+        raise DecodeError(_failure_message(stream.returncode or 1, stream.stderr))
+    return bytes(buf)
 
 
 def _check_stereo_pcm(raw: bytes) -> None:

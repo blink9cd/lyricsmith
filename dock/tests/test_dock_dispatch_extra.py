@@ -103,12 +103,8 @@ class DispatchExtraTest(unittest.TestCase):
                 "--no-bandcamp",
                 "--no-youtube-music",
                 "--no-tekstowo",
-                "--only-providers",
-                "lrclib",
                 "--lang",
                 "fra",
-                "--offline",
-                "--fresh",
                 "--refetch-untimed",
                 "--refetch-implausible",
                 "--sync-overwrite",
@@ -124,16 +120,41 @@ class DispatchExtraTest(unittest.TestCase):
             "--no-bandcamp",
             "--no-youtube-music",
             "--no-tekstowo",
-            "--only-providers",
             "--lang",
-            "--offline",
-            "--fresh",
             "--refetch-untimed",
             "--refetch-implausible",
         ):
             self.assertIn(flag, seen[-1])
         self.assertNotIn("--overwrite", seen[-1])
         self.assertNotIn("--whisper-cli", seen[-1])
+
+        code = ld_dispatch.main(
+            ["--dispatch", "run", "--item", str(self.album), "--fresh"],
+            runner=capture,
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("--fresh", seen[-1])
+
+        code = ld_dispatch.main(
+            [
+                "--dispatch",
+                "run",
+                "--item",
+                str(self.album),
+                "--only-providers",
+                "lrclib",
+            ],
+            runner=capture,
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("--only-providers", seen[-1])
+
+        code = ld_dispatch.main(
+            ["--dispatch", "run", "--item", str(self.album), "--offline"],
+            runner=capture,
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("--offline", seen[-1])
 
         for mode in ("strip", "prune", "check", "compare", "accept-preview"):
             with self.subTest(mode=mode):
@@ -162,8 +183,21 @@ class DispatchExtraTest(unittest.TestCase):
         for flag in ("--overwrite", "--by-hand-list", "--heard-dir", "--whisper-cli"):
             self.assertIn(flag, seen[-1])
 
-        with mock.patch.object(
-            ld_dispatch, "_default_whisper_model_dir", return_value=self.album
+        fake_sync_py = self.home / "sync-py"
+        fake_sync_py.write_text("#!/bin/sh\n", encoding="utf-8", newline="\n")
+        if os.name == "posix":
+            os.chmod(fake_sync_py, 0o755)
+        import dk_roles
+        import dk_spool
+
+        state = dk_spool.state_dir("lyricsmith", self.home)
+        dk_spool.make_private_dir(state)
+        dk_roles.write_roles(state, {"sync": str(fake_sync_py)})
+        with (
+            mock.patch.dict(os.environ, {"HOME": str(self.home)}, clear=False),
+            mock.patch.object(
+                ld_dispatch, "_default_whisper_model_dir", return_value=self.album
+            ),
         ):
             code = ld_dispatch.main(
                 [
@@ -281,7 +315,8 @@ class DispatchExtraTest(unittest.TestCase):
             )
             m.assert_called_once_with(
                 no_lyrics_genres=None,
-                auto_tag_refresh=False,
+                auto_tag_refresh=None,
+                clear_auto_tag_refresh=False,
                 tag_refresh_script=None,
             )
 
@@ -301,7 +336,8 @@ class DispatchExtraTest(unittest.TestCase):
             )
             m.assert_called_once_with(
                 no_lyrics_genres="",
-                auto_tag_refresh=False,
+                auto_tag_refresh=None,
+                clear_auto_tag_refresh=False,
                 tag_refresh_script="",
             )
 
@@ -323,11 +359,12 @@ class DispatchExtraTest(unittest.TestCase):
             )
             m.assert_called_once_with(
                 no_lyrics_genres="",
-                auto_tag_refresh=False,
+                auto_tag_refresh=None,
+                clear_auto_tag_refresh=False,
                 tag_refresh_script="",
             )
 
-        # When tool-settings.json exists without cleared keys, clear them in config.
+        # When tool-settings.json omits keys, leave hand-edited config.toml untouched.
         with tempfile.TemporaryDirectory() as home_tmp:
             home = Path(home_tmp)
             state = dk_spool.state_dir("lyricsmith", home)
@@ -343,30 +380,21 @@ class DispatchExtraTest(unittest.TestCase):
                     ld_dispatch.main(["--dispatch", "apply-config-settings"]), 0
                 )
                 m.assert_called_once_with(
-                    no_lyrics_genres="",
-                    auto_tag_refresh=False,
-                    tag_refresh_script="",
+                    no_lyrics_genres=None,
+                    auto_tag_refresh=None,
+                    clear_auto_tag_refresh=False,
+                    tag_refresh_script=None,
                 )
-            # Corrupt tool-settings.json degrades to None without crashing.
+            # Corrupt tool-settings.json fails non-zero cleanly.
             (state / dk_settings_values.SETTINGS_FILE).write_text(
                 "{not json", encoding="utf-8", newline="\n"
             )
-            with (
-                mock.patch.dict("os.environ", {"HOME": str(home)}, clear=False),
-                mock.patch(
-                    "ld_config_admin.run_apply_config_settings", return_value=0
-                ) as m,
-            ):
+            with mock.patch.dict("os.environ", {"HOME": str(home)}, clear=False):
                 self.assertEqual(
-                    ld_dispatch.main(["--dispatch", "apply-config-settings"]), 0
-                )
-                m.assert_called_once_with(
-                    no_lyrics_genres=None,
-                    auto_tag_refresh=False,
-                    tag_refresh_script=None,
+                    ld_dispatch.main(["--dispatch", "apply-config-settings"]), 1
                 )
 
-        # End-to-end: tool-settings.json with only library_path never writes genres = [].
+        # End-to-end: absent keys preserve hand-edited [no_lyrics] and [tag_refresh] script.
         with tempfile.TemporaryDirectory() as home_tmp:
             home = Path(home_tmp).resolve()
             state = dk_spool.state_dir("lyricsmith", home)
@@ -375,7 +403,9 @@ class DispatchExtraTest(unittest.TestCase):
             config = home / ".config" / "lyricsmith" / "config.toml"
             config.parent.mkdir(parents=True)
             config.write_text(
-                '[genius]\naccess_token = "tok"\n\n[no_lyrics]\ngenres = ["Podcast"]\n',
+                '[genius]\naccess_token = "tok"\n\n'
+                '[no_lyrics]\ngenres = ["Podcast"]\n\n'
+                '[tag_refresh]\nscript = "/opt/bin/tag_refresh"\n',
                 encoding="utf-8",
                 newline="\n",
             )
@@ -388,9 +418,9 @@ class DispatchExtraTest(unittest.TestCase):
                     ld_dispatch.main(["--dispatch", "apply-config-settings"]), 0
                 )
             parsed = tomllib.loads(config.read_text(encoding="utf-8"))
-            self.assertNotIn("no_lyrics", parsed)
+            self.assertEqual(parsed["no_lyrics"], {"genres": ["Podcast"]})
             self.assertEqual(parsed["genius"], {"access_token": "tok"})
-            self.assertEqual(parsed["tag_refresh"], {"auto": False})
+            self.assertEqual(parsed["tag_refresh"], {"script": "/opt/bin/tag_refresh"})
 
     def test_argv_builders_reject_leading_dash_values(self) -> None:
         import argparse

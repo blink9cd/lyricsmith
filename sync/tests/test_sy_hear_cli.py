@@ -6,7 +6,6 @@ Each hearing is logged; one not sung is also kept in --heard-dir and listed on t
 
 from __future__ import annotations
 
-import shlex
 import signal
 import subprocess
 import sys
@@ -17,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import sy_hear_cases  # noqa: E402 - puts the tool, src/ and album's fixtures on the path
+import ak_summary  # noqa: E402 - import follows the sys.path bootstrap above
 import at_models  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_heard_store as hs  # noqa: E402 - import follows the sys.path bootstrap
 import lyrics_hearing_log as hl  # noqa: E402 - import follows the sys.path bootstrap
@@ -391,7 +391,9 @@ class HearOptionsTest(sy_hear_cases.HearCliCase):
         self.assertEqual((code, self.child.requests), (2, []))
         self.assertIn(f"missing model {LARGE}", err)
         fetch = "lyricsmith transcribe --mode fetch-models --model-dir "
-        fetch += f"{shlex.quote(str(self.whisper))} --whisper-model {LARGE}"
+        fetch += (
+            f"{ak_summary.quote_command([str(self.whisper)])} --whisper-model {LARGE}"
+        )
         self.assertIn(f"fetch them: {fetch}", err)
 
     def test_the_store_still_needs_the_list(self) -> None:

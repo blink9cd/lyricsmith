@@ -27,6 +27,7 @@ import album_kit
 import lyrics_files
 import lyrics_state
 import run_lock
+from lyrics_options import DEFAULT_LANG
 from lyrics_records import LyricsKind, ManifestTrack, OutcomeStatus
 
 #: Schema version written into ``checked.json``.
@@ -37,10 +38,14 @@ CHECKED_FILENAME: Final = "checked.json"
 MAX_CHECKED_BYTES: Final = 16 * 1024 * 1024
 #: Statuses skipped by rescan unless ``--ignore-history`` is given.
 SKIPPED_STATUSES: Final = frozenset({"silent", "no lyrics expected"})
+#: All valid ``status`` values persisted in ``checked.json``.
+VALID_STATUSES: Final = frozenset(
+    {"untimed", "not found", "silent", "no lyrics expected"}
+)
 #: Seconds per day for cooldown comparisons.
 _SECONDS_PER_DAY: Final = 86400.0
-#: Maximum non-blocking lock retries before giving up on updating ``checked.json``.
-_LOCK_ATTEMPTS = 50
+#: Maximum non-blocking lock retries before giving up on updating ``checked.json`` (10s).
+_LOCK_ATTEMPTS = 200
 #: Sleep interval between lock retries when another ``album`` process holds the lock.
 _LOCK_RETRY_S = 0.05
 
@@ -87,9 +92,24 @@ def _checked_lock(path: Path) -> Iterator[None]:
         yield
 
 
-def track_key(track: Path) -> str:
-    """Return the canonical realpath key for *track*."""
-    return os.path.realpath(track)
+def track_key(track: Path, lang: str = DEFAULT_LANG) -> str:
+    """Return the canonical ``(lang, realpath)`` key for *track*."""
+    return f"{lang}\0{os.path.realpath(track)}"
+
+
+def lookup_record(
+    records: Mapping[str, CheckedRecord],
+    track: Path,
+    *,
+    lang: str = DEFAULT_LANG,
+) -> CheckedRecord | None:
+    """Return the checked record for *(track, lang)*, falling back to legacy entries for default lang."""
+    record = records.get(track_key(track, lang))
+    if record is not None:
+        return record
+    if lang == DEFAULT_LANG:
+        return records.get(os.path.realpath(track))
+    return None
 
 
 def _format_utc(moment: datetime) -> str:
@@ -137,6 +157,10 @@ def load_checked(path: Path) -> dict[str, CheckedRecord]:
             or not isinstance(value.get("status"), str)
         ):
             raise CheckedError(f"{path}: malformed track entry for {key!r}")
+        if value["status"] not in VALID_STATUSES:
+            raise CheckedError(
+                f"{path}: unknown status {value['status']!r} for {key!r}"
+            )
         records[key] = CheckedRecord(
             checked=_parse_utc(value["checked"], path=path),
             status=value["status"],
@@ -170,10 +194,14 @@ def _record_status(
         if after.kind is LyricsKind.UNSYNCED:
             return "untimed"
         return None
-    if after.status is OutcomeStatus.KEPT_EXISTING and after.refetch_untimed:
+    if (
+        after.status is OutcomeStatus.KEPT_EXISTING
+        and after.refetch_untimed
+        and not after.refusals
+    ):
         return "untimed"
     if after.status is OutcomeStatus.NOT_FOUND:
-        return "not found" if record_not_found else None
+        return "not found" if record_not_found and not after.refusals else None
     if after.status is OutcomeStatus.SILENT:
         return "silent"
     if after.status is OutcomeStatus.NO_LYRICS_EXPECTED:
@@ -188,14 +216,15 @@ def record_album_run(
     now: datetime,
     environ: Mapping[str, str],
     notice: Callable[[str], None],
+    lang: str = DEFAULT_LANG,
     record_not_found: bool = True,
 ) -> None:
     """Update ``checked.json`` from a finished live ``album`` run; warn on any I/O error."""
-    updates: list[tuple[str, str]] = []
+    updates: list[tuple[Path, str]] = []
     for track in tracks:
         status = _record_status(track, record_not_found=record_not_found)
         if status is not None:
-            updates.append((track_key(album / track.path), status))
+            updates.append((album / track.path, status))
     if not updates:
         return
     path = checked_path(environ)
@@ -204,10 +233,15 @@ def record_album_run(
             records = load_checked(path)
             changed = False
             utc_now = now.astimezone(timezone.utc)
-            for key, status in updates:
+            for track_path, status in updates:
+                key = track_key(track_path, lang)
                 if status == "synced":
                     if key in records:
                         del records[key]
+                        changed = True
+                    legacy = os.path.realpath(track_path)
+                    if lang == DEFAULT_LANG and legacy in records:
+                        del records[legacy]
                         changed = True
                 else:
                     records[key] = CheckedRecord(checked=utc_now, status=status)

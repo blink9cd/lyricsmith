@@ -1,18 +1,10 @@
 """Dispatch item and global Dock actions to ``lyricsmith.py`` and companion helpers.
 
-Called internally by ``dock.py`` when invoked with ``--dispatch <mode>`` from
-``lyricsmith.dock.json``. Item modes (``run``, ``undo``, ``accept``, ``accept-preview``,
-``strip``, ``prune``, ``check``, ``compare``, ``sync``, ``words``, and ``transcribe``) run
-against ``--item`` (an album folder or single supported audio track). Global modes
-(``doctor``, ``setup-models``, ``fetch-large-model``, ``sweep``, ``sweep-survey``,
-``sweep-silence``, ``rescan``, ``triage``, ``fix-config-permissions``, ``repair-config``,
-``apply-sync-python``, ``apply-config-settings``, and ``trim-history``) take no ``--item``.
-
-Optional settings from the Dock app's Settings window are accepted on every dispatched
-mode that carries ``{settings}`` and forwarded only to the tools and modes that accept
-them. When ``--auto-tag-refresh`` is on (or ``[tag_refresh] auto = true`` in
-``config.toml``), write modes pass a temporary ``--changed-list`` file and invoke
-``tag_refresh`` afterward if any tracks changed.
+Called internally by ``dock.py`` via ``--dispatch <mode>`` from ``lyricsmith.dock.json``.
+Item modes take ``--item`` (an album folder or supported audio track); global modes take
+no ``--item``. Optional Settings values are forwarded only to modes that accept them.
+When ``--auto-tag-refresh`` or ``[tag_refresh] auto = true`` is active, write modes pass
+a temporary ``--changed-list`` file and run ``tag_refresh`` afterward if tracks changed.
 """
 
 from __future__ import annotations
@@ -23,13 +15,16 @@ import sys
 import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Final, TextIO
+from typing import Final
 
 import help_formatter
 import ld_argv
+import ld_child
 import ld_config_admin
+import ld_config_toml
 import ld_doctor
 import ld_global
+import ld_record
 import ld_tag_refresh
 import stdio_utf8
 import dk_settings_values
@@ -85,6 +80,7 @@ GLOBAL_MODES: Final = (
     "sweep",
     "sweep-survey",
     "sweep-silence",
+    "sweep-accept",
     "rescan",
     "triage",
     "fix-config-permissions",
@@ -95,10 +91,10 @@ GLOBAL_MODES: Final = (
 )
 #: All dispatch modes accepted under ``--dispatch``.
 DISPATCH_MODES: Final = (*ITEM_MODES, *GLOBAL_MODES)
-#: Timeout for an item-scoped child process when post-write tag_refresh is enabled.
-_ITEM_TIMEOUT_S: Final = 3600.0
-#: Timeout for a sync/words child process (matches ``lyricsmith.dock.json``).
-_SYNC_TIMEOUT_S: Final = 7200.0
+#: Default timeout for an item-scoped child process (under manifest 3600s).
+_ITEM_TIMEOUT_S: Final = ld_child.budget_for_action("run").timeout
+#: Timeout for a sync/words/transcribe child process (under manifest 7200s).
+_SYNC_TIMEOUT_S: Final = ld_child.budget_for_action("sync").timeout
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -116,6 +112,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--clear-tag-refresh-script", action="store_true", default=False
     )
+    parser.add_argument("--clear-auto-tag-refresh", action="store_true", default=False)
     parser.add_argument("--no-genius", action="store_true", default=False)
     parser.add_argument("--no-netease", action="store_true", default=False)
     parser.add_argument("--no-bandcamp", action="store_true", default=False)
@@ -144,48 +141,69 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _exec_argv(
-    argv: list[str],
-) -> int:  # pragma: no cover - replaces process via os.execv
-    """Replace this process with *argv* so dock_kit signals reach lyricsmith directly."""
-    os.execv(argv[0], argv)
-    return 0
+def _run_budgeted(argv: list[str], budget: ld_child.ChildBudget) -> int:
+    """Run *argv* via ``_run_child_argv`` with *budget*'s timeout and grace limits."""
+    return _run_child_argv(
+        argv,
+        timeout=budget.timeout,
+        stop_grace_s=budget.stop_grace_s,
+        kill_wait_s=budget.kill_wait_s,
+    )
+
+
+def _exec_argv(argv: list[str], *, budget: ld_child.ChildBudget | None = None) -> int:
+    """Replace this process with *argv* on POSIX, or run a child process on Windows."""
+    try:
+        if sys.platform == "win32":
+            return (
+                _run_child_argv(argv) if budget is None else _run_budgeted(argv, budget)
+            )
+        os.execv(argv[0], argv)  # pragma: only-on posix
+    except OSError as error:
+        print(
+            f"error: could not execute {argv[0]}: {type(error).__name__}",
+            file=sys.stderr,
+        )
+        return 2
+    return 0  # pragma: no cover - os.execv does not return on success
 
 
 def _run_child_argv(
-    argv: list[str], *, timeout: float = _ITEM_TIMEOUT_S
-) -> int:  # pragma: no cover - live subprocess seam swapped in tests
-    """Run *argv* as a child process so post-write tag_refresh can execute afterward."""
-    return ld_global.run_graceful_child(argv, timeout=timeout)
-
-
-def _run_accept_with_refusals(
     argv: list[str],
     *,
-    stream_runner: Callable[[list[str]], tuple[int, list[str]]],
-    err_stream: TextIO | None = None,
-) -> int:
-    """Run ``accept`` and mirror stdout ``refused:`` lines to stderr on exit 2."""
-    code, lines = stream_runner(argv)
-    if code == 2:
-        err = sys.stderr if err_stream is None else err_stream
-        specific = [
-            line
-            for line in lines
-            if line.startswith("refused: ") and line != "refused: nothing was removed"
-        ]
-        fallback = [line for line in lines if line.startswith("refused: ")]
-        error_lines = [line for line in lines if line.startswith("ERROR: ")]
-        for line in specific or fallback or error_lines:
-            print(line, file=err, flush=True)
-    return code
+    timeout: float = _ITEM_TIMEOUT_S,
+    stop_grace_s: float = ld_child.STOP_GRACE_S,
+    kill_wait_s: float = ld_child.KILL_WAIT_S,
+) -> int:  # pragma: no cover - live subprocess seam swapped in tests
+    """Run *argv* as a child process so post-write tag_refresh can execute afterward."""
+    return ld_global.run_graceful_child(
+        argv,
+        timeout=timeout,
+        stop_grace_s=stop_grace_s,
+        kill_wait_s=kill_wait_s,
+    )
+
+
+_run_accept_with_refusals = ld_child.run_accept_with_refusals
 
 
 def _default_accept_stream(
     argv: list[str],
+    *,
+    budget: ld_child.ChildBudget | None = None,
 ) -> tuple[int, list[str]]:  # pragma: no cover - live subprocess seam
     """Run ``accept`` streaming stdout live and capturing bounded stdout lines."""
-    code, lines, _stderr = ld_global.run_streaming_child(argv, timeout=_ITEM_TIMEOUT_S)
+    active = ld_child.budget_for_action("accept") if budget is None else budget
+    try:
+        code, lines, _stderr = ld_global.run_streaming_child(
+            argv,
+            timeout=active.timeout,
+            stop_grace_s=active.stop_grace_s,
+            kill_wait_s=active.kill_wait_s,
+        )
+    except OSError as error:
+        print(f"error: could not run accept ({type(error).__name__})", file=sys.stderr)
+        return 1, []
     return code, lines
 
 
@@ -193,6 +211,7 @@ def _item_argv(
     mode: str,
     item: Path,
     *,
+    python: str = sys.executable,
     changed_list: Path | None = None,
     parsed: argparse.Namespace | None = None,
 ) -> list[str]:
@@ -200,8 +219,16 @@ def _item_argv(
     if mode in SYNC_MODES:
         return sync_argv(mode, item, changed_list=changed_list, parsed=parsed)
     if mode == "transcribe":
-        return transcribe_argv(item, changed_list=changed_list, parsed=parsed)
+        return transcribe_argv(
+            item, python=python, changed_list=changed_list, parsed=parsed
+        )
     return album_argv(mode, item, changed_list=changed_list, parsed=parsed)
+
+
+def _home_base() -> Path:
+    """Resolve HOME from ``os.environ``, falling back to ``Path.home()``."""
+    home = os.environ.get("HOME")
+    return Path(home) if home else Path.home()
 
 
 def _dispatch_item(
@@ -216,28 +243,68 @@ def _dispatch_item(
     if parsed.item is None:
         print("error: --item is required for item dispatch actions", file=sys.stderr)
         return 2
+    conflict = ld_argv.validate_settings(parsed)
+    if conflict is not None:
+        print(conflict, file=sys.stderr)
+        return 2
     mode = parsed.dispatch
-    if mode in ("accept", "accept-preview") and runner is None:
-        stream_fn = _default_accept_stream if accept_runner is None else accept_runner
-        return _run_accept_with_refusals(
-            _item_argv(mode, parsed.item, parsed=parsed), stream_runner=stream_fn
-        )
-    if auto_refresh and mode in ("run", "undo", "strip", *SYNC_MODES, "transcribe"):
-        timeout = _SYNC_TIMEOUT_S if mode in SYNC_MODES else _ITEM_TIMEOUT_S
-        child_runner: Callable[[list[str]], int] = (
-            (lambda argv: _run_child_argv(argv, timeout=timeout))
-            if runner is None
-            else runner
-        )
-        with tempfile.TemporaryDirectory(prefix="lyricsmith-item-") as tmp:
-            changed_list = Path(tmp) / "changed.txt"
-            code = child_runner(
-                _item_argv(mode, parsed.item, changed_list=changed_list, parsed=parsed)
+    python = sys.executable
+    if mode == "transcribe" and parsed.vocals:
+        sync_py = ld_argv.resolve_sync_python()
+        if not sync_py or not ld_config_admin._is_valid_sync_path(Path(sync_py)):
+            print(
+                "error: transcribe --vocals requires an executable sync Python "
+                "environment (set Sync Python in Settings and run Apply sync Python)",
+                file=sys.stderr,
             )
-            refresh_code = refresh_fn(changed_list)
-        return code if code != 0 else refresh_code
-    exec_runner = _exec_argv if runner is None else runner
-    return exec_runner(_item_argv(mode, parsed.item, parsed=parsed))
+            return 2
+        python = sync_py
+    if mode in ("accept", "accept-preview", "prune") and _is_track_item(parsed.item):
+        print(
+            f"note: {mode} operates on the whole album folder "
+            f"({parsed.item.parent.name}), not just {parsed.item.name}",
+            file=sys.stderr,
+            flush=True,
+        )
+    try:
+        if mode in ("accept", "accept-preview") and runner is None:
+            budget = ld_child.budget_for_action(mode)
+            stream_fn: Callable[[list[str]], tuple[int, list[str]]] = (
+                (lambda argv: _default_accept_stream(argv, budget=budget))
+                if accept_runner is None
+                else accept_runner
+            )
+            return _run_accept_with_refusals(
+                _item_argv(mode, parsed.item, parsed=parsed), stream_runner=stream_fn
+            )
+        if auto_refresh and mode in ("run", "undo", "strip", *SYNC_MODES, "transcribe"):
+            budget = ld_child.budget_for_action(mode)
+            child_runner: Callable[[list[str]], int] = (
+                (lambda argv: _run_budgeted(argv, budget)) if runner is None else runner
+            )
+            with tempfile.TemporaryDirectory(prefix="lyricsmith-item-") as tmp:
+                changed_list = Path(tmp) / "changed.txt"
+                code = child_runner(
+                    _item_argv(
+                        mode,
+                        parsed.item,
+                        python=python,
+                        changed_list=changed_list,
+                        parsed=parsed,
+                    )
+                )
+                refresh_code = (
+                    0 if code == ld_child.EXIT_INTERRUPTED else refresh_fn(changed_list)
+                )
+            return code if code != 0 else refresh_code
+        budget = ld_child.budget_for_action(mode)
+        exec_runner: Callable[[list[str]], int] = (
+            (lambda argv: _exec_argv(argv, budget=budget)) if runner is None else runner
+        )
+        return exec_runner(_item_argv(mode, parsed.item, python=python, parsed=parsed))
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
 
 
 def _optional_path(value: str | None) -> Path | None:
@@ -245,34 +312,13 @@ def _optional_path(value: str | None) -> Path | None:
     return Path(value) if value else None
 
 
-def _read_dock_settings() -> dict[str, object] | None:
-    """Return stored ``tool-settings.json`` values when present and valid, else ``None``."""
-    home = os.environ.get("HOME")
-    base = Path(home) if home else Path.home()
-    state = dk_spool.state_dir("lyricsmith", base)
-    if not (state / dk_settings_values.SETTINGS_FILE).exists():
-        return None
-    try:
-        return dict(dk_settings_values.read_values(state))
-    except dk_settings_values.SettingsFileError:
-        return None
+def _read_dock_settings() -> dict[str, object]:
+    """Return stored ``tool-settings.json`` values, or ``{}`` when absent."""
+    state = dk_spool.state_dir("lyricsmith", _home_base())
+    return dict(dk_settings_values.read_values(state))
 
 
-def _resolve_setting_for_apply(
-    cli_value: str | None,
-    clear_flag: bool,
-    stored: dict[str, object] | None,
-    key: str,
-) -> str | None:
-    """Resolve one clearable string setting from CLI flags or ``tool-settings.json``."""
-    if clear_flag:
-        return ""
-    if cli_value is not None:
-        return cli_value
-    if stored is None:
-        return None
-    value = stored.get(key)
-    return value if isinstance(value, str) else ""
+_resolve_setting_for_apply = ld_config_toml.resolve_setting_for_apply
 
 
 def _dispatch_maintenance(parsed: argparse.Namespace) -> int | None:
@@ -285,10 +331,34 @@ def _dispatch_maintenance(parsed: argparse.Namespace) -> int | None:
     if mode == "apply-sync-python":
         return ld_config_admin.run_apply_sync_python(sync_python=parsed.sync_python)
     if mode == "apply-config-settings":
-        need_store = (
-            parsed.no_lyrics_genres is None and not parsed.clear_no_lyrics_genres
-        ) or (parsed.tag_refresh_script is None and not parsed.clear_tag_refresh_script)
-        stored = _read_dock_settings() if need_store else None
+        clear_only = (
+            bool(
+                parsed.clear_no_lyrics_genres
+                or parsed.clear_tag_refresh_script
+                or parsed.clear_auto_tag_refresh
+            )
+            and parsed.no_lyrics_genres is None
+            and parsed.tag_refresh_script is None
+            and not parsed.auto_tag_refresh
+        )
+        try:
+            stored: dict[str, object] | None = (
+                None if clear_only else _read_dock_settings()
+            )
+        except dk_settings_values.SettingsFileError as error:
+            summary = "config-settings: 0 updated · 1 failed"
+            item = ld_record.make_item(
+                "tool-settings.json",
+                "fail",
+                badge="corrupt",
+                detail=f"Cannot read Dock settings: {error}",
+            )
+            print(summary, flush=True)
+            print(
+                ld_record.format_record("Apply config settings", summary, [item]),
+                flush=True,
+            )
+            return 1
         no_lyrics = _resolve_setting_for_apply(
             parsed.no_lyrics_genres,
             bool(parsed.clear_no_lyrics_genres),
@@ -301,9 +371,16 @@ def _dispatch_maintenance(parsed: argparse.Namespace) -> int | None:
             stored,
             "tag_refresh_script",
         )
+        stored_auto = stored.get("auto_tag_refresh") if stored is not None else None
+        auto_val: bool | None = (
+            True
+            if parsed.auto_tag_refresh
+            else (stored_auto if isinstance(stored_auto, bool) else None)
+        )
         return ld_config_admin.run_apply_config_settings(
             no_lyrics_genres=no_lyrics,
-            auto_tag_refresh=bool(parsed.auto_tag_refresh),
+            auto_tag_refresh=auto_val,
+            clear_auto_tag_refresh=bool(parsed.clear_auto_tag_refresh),
             tag_refresh_script=script_val,
         )
     if mode == "trim-history":
@@ -341,21 +418,13 @@ def _dispatch_global(
         return ld_global.run_setup_models()
     if mode == "fetch-large-model":
         return ld_global.run_setup_models(whisper_model=ld_global.LARGE_MODEL_NAME)
-    if mode in ("sweep", "sweep-survey", "sweep-silence"):
+    if mode in ("sweep", "sweep-survey", "sweep-silence", "sweep-accept"):
+        conflict = ld_argv.validate_settings(parsed)
+        if conflict is not None:
+            print(conflict, file=sys.stderr)
+            return 2
         sweep_mode = "run" if mode == "sweep" else mode.removeprefix("sweep-")
-        if runner is None:  # pragma: no cover - live subprocess path
-            return ld_global.run_sweep(
-                mode=sweep_mode,
-                library=parsed.library,
-                auto_tag_refresh=auto_refresh,
-                lang=parsed.lang,
-                refetch_untimed=parsed.refetch_untimed,
-                refetch_implausible=parsed.refetch_implausible,
-                offline=parsed.offline,
-                skip_flags=skip,
-                refresh_fn=refresh_fn,
-            )
-        return ld_global.run_sweep(
+        sweep_kwargs = dict(
             mode=sweep_mode,
             library=parsed.library,
             auto_tag_refresh=auto_refresh,
@@ -364,23 +433,17 @@ def _dispatch_global(
             refetch_implausible=parsed.refetch_implausible,
             offline=parsed.offline,
             skip_flags=skip,
-            runner=runner,
             refresh_fn=refresh_fn,
         )
-    if mode == "rescan":
         if runner is None:  # pragma: no cover - live subprocess path
-            return ld_global.run_rescan(
-                library=parsed.library,
-                auto_tag_refresh=auto_refresh,
-                rescan_days=parsed.rescan_days,
-                rescan_kinds=parsed.rescan_kinds,
-                ignore_history=parsed.ignore_history,
-                dry_run=parsed.dry_run,
-                lang=parsed.lang,
-                skip_flags=skip,
-                refresh_fn=refresh_fn,
-            )
-        return ld_global.run_rescan(
+            return ld_global.run_sweep(**sweep_kwargs)  # type: ignore[arg-type]
+        return ld_global.run_sweep(**sweep_kwargs, runner=runner)  # type: ignore[arg-type]
+    if mode == "rescan":
+        conflict = ld_argv.validate_settings(parsed)
+        if conflict is not None:
+            print(conflict, file=sys.stderr)
+            return 2
+        rescan_kwargs = dict(
             library=parsed.library,
             auto_tag_refresh=auto_refresh,
             rescan_days=parsed.rescan_days,
@@ -389,9 +452,11 @@ def _dispatch_global(
             dry_run=parsed.dry_run,
             lang=parsed.lang,
             skip_flags=skip,
-            runner=runner,
             refresh_fn=refresh_fn,
         )
+        if runner is None:  # pragma: no cover - live subprocess path
+            return ld_global.run_rescan(**rescan_kwargs)  # type: ignore[arg-type]
+        return ld_global.run_rescan(**rescan_kwargs, runner=runner)  # type: ignore[arg-type]
     return ld_global.run_triage(library=parsed.library)
 
 
@@ -430,8 +495,5 @@ def main(
             accept_runner=accept_runner,
         )
     return _dispatch_global(
-        parsed,
-        auto_refresh=auto_refresh,
-        runner=runner,
-        refresh_fn=active_refresh,
+        parsed, auto_refresh=auto_refresh, runner=runner, refresh_fn=active_refresh
     )

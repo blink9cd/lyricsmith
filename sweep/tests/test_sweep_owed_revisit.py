@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import shlex
 import sys
 from dataclasses import replace
@@ -300,7 +301,11 @@ class ResumeLineTest(sf.IsolatedCase):
         # The revisit answers in full, saving another track: the list keeps both.
         self.fake.scripts["A1"] = sf.Script(changed=("02 Plain.mp3",))
         # The resume carries --limit 1 as well: the owed album comes first again.
-        self.assertEqual(self.main(shlex.split(resume)[1:])[0], sr.EXIT_OK)
+        words = [
+            w[1:-1] if len(w) >= 2 and w[0] == w[-1] == '"' else w
+            for w in shlex.split(resume, posix=os.name != "nt")
+        ]
+        self.assertEqual(self.main(words[1:])[0], sr.EXIT_OK)
         self.assertEqual(self.fake.albums(), ["A1", "A1"])
         revisit = self.fake.calls[1]
         self.assertEqual(_only_value(revisit), "lrclib,genius")

@@ -303,6 +303,17 @@ class CorruptionTest(fixtures.IsolatedCase):
         state = lbk.parse_breaker(record(**self.GOOD), NOW)
         self.assertEqual(state, refused(lbk.CLOSED, R.OVERLOADED, 3))
 
+    def test_datetime_overflow_in_open_window_raises_value_error(self) -> None:
+        end_of_time = datetime(9999, 12, 31, 23, 59, 59, tzinfo=NOW.tzinfo)
+        data = record(
+            run=3,
+            reason="overloaded",
+            window_s=300,
+            open_until="9999-12-31T23:59:59Z",
+        )
+        with self.assertRaises(ValueError):
+            lbk.parse_breaker(data, end_of_time)
+
     def test_each_malformed_record_is_refused(self) -> None:
         good = self.GOOD
         cases: dict[str, dict[str, object]] = {

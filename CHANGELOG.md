@@ -2,6 +2,40 @@
 
 Notable changes to lyricsmith, newest first.
 
+## 0.9.2 - 2026-12-29
+
+### Fixed
+
+- `dock`: documented and probed `venv-sync` as carrying both core dependencies (`mutagen`,
+  `requests`, `urllib3`, and `lyricsgenius`) and `sync/requirements-sync.txt` for Sync
+  timing, Word times, and Transcribe `--vocals`; extended `survey`, `sweep`, and `triage` summary regexes for truncated output
+  and unreadable counts; normalized negative POSIX signal exit codes in `ld_child`; handled
+  quoted TOML headers and dotted-key refusals in `ld_config_toml` and added a
+  `clear-auto-tag-refresh` action; restricted `fresh`/`only_providers` conflict checks to
+  modes that forward them; parsed multi-word sweep outcomes in single-space fallback rows;
+  guarded `os.execv` to POSIX; checked link/junction safety across silence reveal ancestors
+  and `PATH`-discovered `tag_refresh`; guarded NUL bytes in `ld_doctor` library paths; and
+  caught `OSError` when spawning streaming children.
+- `sweep`: bounded `sweep_expand_align.heard_sequence` DP allocation with explicit line and
+  word caps (`TOO_LARGE`); escaped `tally.model` in `sweep_repeat_tally`; preserved first
+  duplicate `(path, model)` hearing records and reported duplicate counts; re-rooted
+  `sweep_hear_report` paths through `LibrarySpellings`; rejected `\r` in `has-it.tsv` rows;
+  avoided redundant per-track tag/sidecar reads and traversing symlinked artist folders in
+  `sweep_survey`; closed the silence list handle if header writes fail; removed dead `lang`
+  argument forwarding in `sweep_expand`; and fixed stale option prose in `sweep_more_modes`.
+- `album` and `fetch`: stopped resetting `--refetch-untimed` cooldown on provider refusals;
+  rejected unknown statuses in `checked.json`; guarded subnormal durations in `lyrics_check`;
+  excluded HTTP `304` from `REDIRECT_STATUSES`; asserted exact provider sets in `test_fetch`;
+  and generalized platform-specific install hints and audio-track wording.
+- `sync`, `transcribe`, `lyricsmith_project`, and shared kits: switched printed paste-back
+  commands to Windows-aware quoting via `ak_summary.quote_command`; rejected ultra-short
+  audio before `torch.cat` in `sy_child`; enforced `>= 1e-6` lower bound on `frame_seconds`
+  in `sy_request`; bounded `lyricsmith_stems.decoded_bytes` via `bounded_run.stream_bounded`;
+  hardened `at_place` and `at_modes` link/junction checks and `\Z` anchors in `transcribe`;
+  added `ffmpeg` to `host_binaries`; updated `README.md` Quick Action types; handled
+  cross-volume `EXDEV` in `dk_app_install` and documented it in `app_install`; and hardened
+  `SecretFileStore.swift`, `Runner.swift`, and `StatusModel.swift` in `dock_kit`.
+
 ## 0.9.1 - 2026-12-26
 
 ### Fixed

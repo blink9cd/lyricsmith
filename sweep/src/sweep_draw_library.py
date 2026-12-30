@@ -20,7 +20,7 @@ took a provider's untimed answer looks like any run's write in its manifest.
 
 A run folder that cannot be listed, and a manifest that cannot be read, are passed over
 and said through *notice*, by the run's folder and the error's type, never its
-message; an album holding no MP3 is no album. Nothing here writes.
+message; an album holding no supported audio file is no album. Nothing here writes.
 """
 
 from __future__ import annotations

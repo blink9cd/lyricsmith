@@ -35,7 +35,7 @@ ENGINE_STEM = "out"
 
 #: Default word-count floor under --vocals: fewer words write nothing.
 DEFAULT_MIN_WORDS: Final = 10
-EXIT_OK, EXIT_FILE_FAILED, EXIT_SETUP = 0, 1, 2
+EXIT_OK, EXIT_FILE_FAILED, EXIT_SETUP, EXIT_INTERRUPTED = 0, 1, 2, 130
 
 
 class SetupError(Exception):

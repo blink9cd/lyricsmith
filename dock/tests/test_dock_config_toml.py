@@ -161,6 +161,40 @@ class UpdateTomlMultilineAndEscapingTest(unittest.TestCase):
             self.assertNotIn("no_lyrics", config.read_text(encoding="utf-8"))
             self.assertIn("config-settings: 0 updated · 0 failed", buf.getvalue())
 
+    def test_apply_config_settings_skips_noop_writes_and_counts(self) -> None:
+        import io
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            env = {"HOME": str(home)}
+            buf = io.StringIO()
+            code = ld_config_toml.run_apply_config_settings(
+                no_lyrics_genres="Podcast, Spoken Word",
+                auto_tag_refresh=True,
+                tag_refresh_script="/usr/local/bin/tag_refresh",
+                environ=env,
+                stream=buf,
+            )
+            self.assertEqual(code, 0)
+            self.assertIn("config-settings: 2 updated · 0 failed", buf.getvalue())
+
+            # Re-applying identical values must report 0 updated and skip writing.
+            buf2 = io.StringIO()
+            with mock.patch.object(
+                ld_config_toml.atomic_write, "replace_bytes"
+            ) as write_mock:
+                code2 = ld_config_toml.run_apply_config_settings(
+                    no_lyrics_genres="Podcast, Spoken Word",
+                    auto_tag_refresh=True,
+                    tag_refresh_script="/usr/local/bin/tag_refresh",
+                    environ=env,
+                    stream=buf2,
+                )
+            self.assertEqual(code2, 0)
+            self.assertIn("config-settings: 0 updated · 0 failed", buf2.getvalue())
+            write_mock.assert_not_called()
+
         # Removing [no_lyrics] preserves following sections and handles sole table.
         with_sibling = (
             "[no_lyrics]\n"

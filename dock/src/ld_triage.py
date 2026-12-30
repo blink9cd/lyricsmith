@@ -26,8 +26,12 @@ import lyricsmith_project  # noqa: E402 - import follows the sys.path bootstrap 
 
 lyricsmith_project.add_shared_libraries()
 
+import album_kit  # noqa: E402, F401 - puts album_kit/src on sys.path for bare imports
+import ak_run_folders  # noqa: E402 - shared album_kit library
 import atomic_write  # noqa: E402 - shared library
+import ld_doctor_probes  # noqa: E402 - sibling module
 import ld_record  # noqa: E402 - sibling module
+import library_walk  # noqa: E402 - shared library
 import stdio_utf8  # noqa: E402 - shared library
 
 #: Run folder name created inside each album by ``lyricsmith album`` and ``sync``.
@@ -36,8 +40,6 @@ _RUN_DIR_NAME: Final = ".lyricsmith"
 _LOW_CONFIDENCE_OUTCOME: Final = "low confidence: time by hand"
 #: Outcome label written by ``sync`` when vocals do not match the untimed text.
 _NOT_SUNG_OUTCOME: Final = "not sung: left untimed"
-#: Default music library location matching ``library_walk.DEFAULT_LIBRARY``.
-_DEFAULT_LIBRARY_RELPATH: Final = Path("Music") / "Albums"
 #: Maximum bytes read from any single triage JSON record (16 MiB).
 MAX_TRIAGE_JSON_BYTES: Final = 16 * 1024 * 1024
 
@@ -85,19 +87,26 @@ def _safe_terminal(text: str) -> str:
 
 
 def _newest_json(folder: Path, filename: str) -> Path | None:
-    """Return the lexicographically newest plain ``<run_id>/<filename>`` under *folder*."""
+    """Return the newest plain ``<run_id>/<filename>`` under *folder* by ``run_order``."""
     if not _is_plain_dir(folder):
         return None
     try:
         entries = list(folder.iterdir())
     except OSError:
         return None
-    candidates = sorted(
-        entry / filename
-        for entry in entries
-        if _is_plain_dir(entry) and _is_plain_file(entry / filename)
-    )
-    return candidates[-1] if candidates else None
+    ordered: list[tuple[tuple[str, int], Path]] = []
+    for entry in entries:
+        key = ak_run_folders.run_order(entry.name)
+        if (
+            key is not None
+            and _is_plain_dir(entry)
+            and _is_plain_file(entry / filename)
+        ):
+            ordered.append((key, entry / filename))
+    if not ordered:
+        return None
+    ordered.sort(key=lambda pair: pair[0])
+    return ordered[-1][1]
 
 
 def _load_schema1_doc(
@@ -121,11 +130,13 @@ def _triage_album_manifest(
     album_dir: Path,
     path: Path,
     max_bytes: int = MAX_TRIAGE_JSON_BYTES,
-) -> list[_TriageItem]:
-    """Extract active flagged and errored tracks, skipping undone manifests and tracks."""
+) -> tuple[list[_TriageItem], bool]:
+    """Extract active flagged and errored tracks; second value is True when unreadable."""
     doc = _load_schema1_doc(path, max_bytes=max_bytes)
-    if doc is None or doc.get("state") == "undone":
-        return []
+    if doc is None:
+        return [], True
+    if doc.get("state") == "undone":
+        return [], False
     raw_tracks = doc["tracks"]
     assert isinstance(raw_tracks, list)  # checked by _load_schema1_doc
     items: list[_TriageItem] = []
@@ -163,7 +174,7 @@ def _triage_album_manifest(
                     "flagged", album_label, track_name, "; ".join(reasons), album_dir
                 )
             )
-    return items
+    return items, False
 
 
 def _triage_sync_record(
@@ -171,11 +182,11 @@ def _triage_sync_record(
     album_dir: Path,
     path: Path,
     max_bytes: int = MAX_TRIAGE_JSON_BYTES,
-) -> list[_TriageItem]:
-    """Extract low-confidence, not-sung, and errored tracks from a sync ``record.json``."""
+) -> tuple[list[_TriageItem], bool]:
+    """Extract low-confidence, not-sung, and errored tracks; second value is True if unreadable."""
     doc = _load_schema1_doc(path, max_bytes=max_bytes)
     if doc is None:
-        return []
+        return [], True
     raw_tracks = doc["tracks"]
     assert isinstance(raw_tracks, list)  # checked by _load_schema1_doc
     items: list[_TriageItem] = []
@@ -219,19 +230,15 @@ def _triage_sync_record(
                     "error", album_label, track_name, detail or outcome, album_dir
                 )
             )
-    return items
+    return items, False
 
 
 def _discover_run_roots(library: Path) -> list[Path]:
-    """Find every album directory under *library* containing a plain ``.lyricsmith`` folder."""
+    """Find every non-hidden, non-link ``Artist/Album`` under *library* holding ``.lyricsmith``."""
     albums: list[Path] = []
-    for dirpath, dirnames, _filenames in os.walk(library, followlinks=False):
-        current = Path(dirpath)
-        plain_dirs = [name for name in dirnames if _is_plain_dir(current / name)]
-        if _RUN_DIR_NAME in plain_dirs:
-            albums.append(current)
-            plain_dirs.remove(_RUN_DIR_NAME)
-        dirnames[:] = sorted(plain_dirs)
+    for album in library_walk.album_dirs(library):
+        if _is_plain_dir(album) and _is_plain_dir(album / _RUN_DIR_NAME):
+            albums.append(album)
     return sorted(albums)
 
 
@@ -287,6 +294,34 @@ def _record_item(item: _TriageItem) -> ld_record.ItemDict:
     )
 
 
+def _triage_library_error(
+    err_msg: str,
+    badge: str,
+    detail: str,
+    out: TextIO,
+    err: TextIO,
+) -> int:
+    """Emit a library-root failure summary and ``dock-record:`` and return exit 2."""
+    print(err_msg, file=err, flush=True)
+    summary = "triage: 0 albums · 0 low confidence · 0 not sung · 0 flagged · 1 errors"
+    print(summary, file=out, flush=True)
+    record_items = [
+        ld_record.make_item(
+            "Music library",
+            "fail",
+            badge=badge,
+            detail=detail,
+            action=ld_record.open_settings("Choose library", "library_path"),
+        )
+    ]
+    print(
+        ld_record.format_record("Triage low-confidence", summary, record_items),
+        file=out,
+        flush=True,
+    )
+    return 2
+
+
 def run_triage(
     *,
     library: Path | None = None,
@@ -302,45 +337,52 @@ def run_triage(
     if library is None:
         home = env.get("HOME")
         base = Path(home) if home else Path.home()
-        root = base / _DEFAULT_LIBRARY_RELPATH
+        rel = library_walk.DEFAULT_LIBRARY.removeprefix("~/")
+        root = base / Path(rel)
     else:
         root = library.expanduser()
-    if not _is_plain_dir(root):
+    if "\x00" in str(root) or not ld_doctor_probes.safe_is_dir(root):
         safe_root = _safe_terminal(str(root))
-        print(f"triage: library is not a folder: {safe_root}", file=err, flush=True)
-        record_items = [
-            ld_record.make_item(
-                "Music library",
-                "fail",
-                badge="missing",
-                detail=f"Not a folder: {root}",
-                action=ld_record.open_settings("Choose library", "library_path"),
-            )
-        ]
-        print(
-            ld_record.format_record(
-                "Triage low-confidence", "Library folder not found", record_items
-            ),
-            file=out,
-            flush=True,
+        return _triage_library_error(
+            f"triage: library is not a folder: {safe_root}",
+            "missing",
+            f"Not a folder: {root}",
+            out,
+            err,
         )
-        return 2
 
-    albums = _discover_run_roots(root)
+    try:
+        albums = _discover_run_roots(root)
+    except OSError as error:
+        safe_root = _safe_terminal(str(root))
+        return _triage_library_error(
+            f"triage: cannot list library folder {safe_root}: {type(error).__name__}",
+            "unreadable",
+            f"Cannot list folder: {root}",
+            out,
+            err,
+        )
     items: list[_TriageItem] = []
+    unreadable_count = 0
     for album_dir in albums:
         label = album_dir.relative_to(root).as_posix()
         run_root = album_dir / _RUN_DIR_NAME
         manifest = _newest_json(run_root, "manifest.json")
         if manifest is not None:
-            items.extend(
-                _triage_album_manifest(label, album_dir, manifest, max_json_bytes)
+            found, bad = _triage_album_manifest(
+                label, album_dir, manifest, max_json_bytes
             )
+            items.extend(found)
+            if bad:
+                unreadable_count += 1
         sync_record = _newest_json(run_root / "sync", "record.json")
         if sync_record is not None:
-            items.extend(
-                _triage_sync_record(label, album_dir, sync_record, max_json_bytes)
+            found, bad = _triage_sync_record(
+                label, album_dir, sync_record, max_json_bytes
             )
+            items.extend(found)
+            if bad:
+                unreadable_count += 1
 
     for item in items:
         album = _safe_terminal(item.album)
@@ -352,15 +394,25 @@ def run_triage(
     not_sung_count = sum(1 for item in items if item.category == "not_sung")
     flagged_count = sum(1 for item in items if item.category == "flagged")
     error_count = sum(1 for item in items if item.category == "error")
+    unreadable_part = f" · {unreadable_count} unreadable" if unreadable_count else ""
     summary = (
         f"triage: {len(albums)} albums · {low_count} low confidence · "
-        f"{not_sung_count} not sung · {flagged_count} flagged · {error_count} errors"
+        f"{not_sung_count} not sung · {flagged_count} flagged · "
+        f"{error_count} errors{unreadable_part}"
     )
     print(summary, file=out, flush=True)
-    record_items = (
-        [_record_item(item) for item in items]
-        if items
-        else [
+    record_items = [_record_item(item) for item in items]
+    if unreadable_count:
+        record_items.append(
+            ld_record.make_item(
+                "Unreadable records",
+                "warn",
+                badge=f"{unreadable_count} unreadable",
+                detail=f"{unreadable_count} run record(s) could not be read or parsed.",
+            )
+        )
+    if not record_items:
+        record_items = [
             ld_record.make_item(
                 "Library clean",
                 "ok",
@@ -368,7 +420,6 @@ def run_triage(
                 detail=f"Checked {len(albums)} albums; no tracks need review.",
             )
         ]
-    )
     print(
         ld_record.format_record("Triage low-confidence", summary, record_items),
         file=out,

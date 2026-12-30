@@ -19,10 +19,12 @@ notices `lyricsmith album: ...`. The commands it prints for pasting back name it
 way, as separate shell words: an album run's or strip's undo line and a compare's strip
 lines start `lyricsmith album`, a sweep's undo lines `lyricsmith album` and its resume
 line `lyricsmith sweep`, a sync run's embed lines `lyricsmith album` and its model fetch
-line `lyricsmith sync`. lyricsmith installs no `lyricsmith` command yet (see
-"Install"), so the `lyricsmith album`, `lyricsmith sweep`, and `lyricsmith sync` in
+lines `lyricsmith sync` and, for the whisper models, `lyricsmith transcribe`. lyricsmith
+installs no `lyricsmith` command yet (see "Install"), so the `lyricsmith album`,
+`lyricsmith sweep`, `lyricsmith sync`, `lyricsmith transcribe`, and `lyricsmith fetch` in
 those notices and hints stand for the `python lyricsmith.py album`, `python lyricsmith.py
-sweep`, and `python lyricsmith.py sync` invocations. Run alone, each tool names its entry
+sweep`, `python lyricsmith.py sync`, `python lyricsmith.py transcribe`, and `python
+lyricsmith.py fetch` invocations. Run alone, each tool names its entry
 file, as one shell word whatever its name holds.
 
 ## Commands
@@ -69,11 +71,13 @@ Either way, installing puts no code anywhere and installs no `lyricsmith` comman
   `whisper-cli` program and its two models, about 1.6 GB together, fetched once with
   `python transcribe/transcribe.py --mode fetch-models`, as `transcribe/transcribe.md`
   ("Prerequisites") describes. Its optional `--vocals` flag separates vocals in a bounded
-  child process before running `whisper-cli`, using `sync`'s interpreter and pinned
-  htdemucs models; `--embed` and `--changed-list` run `album --offline` on changed albums.
+  child process before running `whisper-cli`, using `sync`'s interpreter, `ffmpeg` on
+  `PATH`, and pinned htdemucs models; `--embed` and `--changed-list` run `album --offline`
+  on changed albums.
 - **`sync`** needs PyTorch and the rest of its stack, the whole resolved set pinned in
   `sync/requirements-sync.txt`, so that installing the other tools never pulls PyTorch in:
-  `pip install -r sync/requirements-sync.txt`. PyTorch is a large download, and its size
+  `pip install -r sync/requirements-sync.txt` (plus `pip install .` for the core dependencies
+  when installing into a dedicated `venv-sync`). PyTorch is a large download, and its size
   depends on the platform. The `sync` extra in `pyproject.toml` names only sync's five
   direct imports, at that file's versions, and is not the install route. sync also needs
   ffmpeg on `PATH` and its three models, about 460 MB together, fetched once with
@@ -146,9 +150,9 @@ command itself takes, is refused rather than handed on.
 
 ## From Finder and the Dock
 
-On macOS, `dock/dock.py` installs a Finder Quick Action, **Lyricsmith: Find lyrics**, that runs `album` on each
-album folder you select, and a Dock app, **Lyricsmith**, that runs it on each album folder
-or single audio track (`.mp3`, `.flac`, `.m4a`, `.ogg`, `.opus`) dropped on its icon. Install the Quick Action with the venv's interpreter:
+On macOS, `dock/dock.py` installs a Finder Quick Action, **Lyricsmith: Find lyrics**, and
+a Dock app, **Lyricsmith**, both accepting album folders and single audio tracks (`.mp3`,
+`.flac`, `.m4a`, `.ogg`, `.opus`). Install the Quick Action with the venv's interpreter:
 
 ```bash
 python dock/dock.py --mode install-quick-action
@@ -176,9 +180,11 @@ and **Transcribe**.
 
 The toolbar adds global actions that run without dropping a file or folder, grouped under
 **Doctor**, **Setup** (**Setup models**, **Fetch large-v3**, **Fix config mode**, **Repair
-config**, **Apply sync Python**, **Save config settings**, and **Trim history**), and **Library**
-(**Sweep library**, **Survey library**, **Check silence**, **Rescan missing**, and **Triage
-low-confidence**). Each emits a schema-1 record with per-item rows and inline fix actions;
+config**, **Apply sync Python**, **Save config settings**, **Clear no-lyrics genres**,
+**Clear tag-refresh script**, **Clear auto tag refresh**, and **Trim history**), and **Library**
+(**Sweep library**, **Survey library**, **Check silence**, **Rescan missing**, **Triage
+low-confidence**, and **Accept all backups**). Each emits a schema-1 record with per-item rows
+and inline fix actions;
 **Doctor** and every **Setup** action stay runnable even when `library_path` is unset.
 **Rescan missing** runs `sweep --mode rescan` (with confirmation and optional `--ignore-history`
 and `--dry-run`) over tracks missing lyrics or untimed lyrics past the cooldown.
@@ -191,7 +197,7 @@ contact) saved atomically to `~/.config/lyricsmith/config.toml` at mode `0600`.
 
 Install the Dock app from the repository root (`--python "sync=..."` is optional; omit it
 to use the app for `album` runs without installing sync's PyTorch stack, or pass it if you
-want **Sync timing** and **Word times** enabled):
+want **Sync timing**, **Word times**, and **Transcribe --vocals** enabled):
 
 ```bash
 python dock/dock.py --mode install-app
@@ -241,9 +247,10 @@ python dock/test_dock.py
 ```
 
 and each shared library's suite the same way, as `python <library>/test_<library>.py`.
-Album's live provider tests ask the real services; set `LYRICSMITH_OFFLINE=1` to skip
-them. The live whisper.cpp, ffmpeg, and sync tests skip themselves when the program, the
-models, or the sync install they need is absent.
+Album's live provider tests ask the real services, and the live ffmpeg, whisper.cpp,
+and sync tests run external host tools; set `LYRICSMITH_OFFLINE=1` to skip them. The
+live tool tests also skip themselves when the program, the models, or the sync install
+they need is absent.
 
 `test_lyricsmith.py` runs the dispatcher with a fake tool, so no tool runs, and checks
 that each command's `--help` is its tool's own: it runs each entry file with `--help`

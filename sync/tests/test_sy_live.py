@@ -1,7 +1,8 @@
 """Live: the real child process and models time the public-domain jfk.wav, offline.
 
-Skipped unless this interpreter has the sync install, ffmpeg is on PATH, the models are
-fetched, both sync's and transcribe's, and whisper.cpp's bundled jfk.wav sits beside
+Skipped when LYRICSMITH_OFFLINE=1, or unless this interpreter has the sync install,
+ffmpeg is on PATH, the models are fetched, both sync's and transcribe's, and
+whisper.cpp's bundled jfk.wav sits beside
 whisper-cli. The pinned starts were measured on the pinned stack; each may move by up to
 a second, but timing the clip twice gives the same stamps. The clip's 18 distinct word
 pairs are under the sung check's floor, so a run times it and lists it as little heard;
@@ -44,13 +45,20 @@ import sy_whisper  # noqa: E402 - import follows the sys.path bootstrap above
 from sy_lines import line_start_frames  # noqa: E402 - follows the bootstrap above
 from sy_text import tokenize  # noqa: E402 - import follows the sys.path bootstrap above
 
+#: Skip live ffmpeg/whisper-cli checks when LYRICSMITH_OFFLINE=1 is set.
+_OFFLINE = os.environ.get("LYRICSMITH_OFFLINE") == "1"
 #: transcribe's own search for whisper.cpp's bundled jfk.wav, reused rather than copied.
-SAMPLE = sy_cases.transcribe_test_module("test_live_whisper").bundled_sample()
+SAMPLE = (
+    None
+    if _OFFLINE
+    else sy_cases.transcribe_test_module("test_live_whisper").bundled_sample()
+)
 MODELS = sy_models.default_model_dir(sys.platform, os.environ, Path.home())
 WHISPER_MODELS = at_models.default_model_dir(sys.platform, os.environ, Path.home())
-WHISPER_CLI = shutil.which(sy_modes.WHISPER_CLI)
+WHISPER_CLI = None if _OFFLINE else shutil.which(sy_modes.WHISPER_CLI)
 READY = (
-    SAMPLE is not None
+    not _OFFLINE
+    and SAMPLE is not None
     and all(importlib.util.find_spec(name) for name in sy_modes.REQUIRED_MODULES)
     and shutil.which(sy_modes.FFMPEG) is not None
     and WHISPER_CLI is not None
@@ -87,7 +95,8 @@ def stamp_lines(text: str) -> list[str]:
 
 @unittest.skipUnless(
     READY,
-    "needs the sync install, ffmpeg, the fetched models and whisper.cpp's jfk.wav",
+    "LYRICSMITH_OFFLINE=1, or needs the sync install, ffmpeg, the fetched models and "
+    "whisper.cpp's jfk.wav",
 )
 class LiveSyncTest(sy_cases.IsolatedCase):
     def time_jfk(self, folder: Path) -> str:

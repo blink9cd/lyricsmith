@@ -8,7 +8,6 @@ so nothing here starts a process. Every album and title here is invented.
 
 from __future__ import annotations
 
-import shlex
 import sys
 from pathlib import Path
 from unittest import mock
@@ -124,11 +123,20 @@ class MeasureTest(sfx.SilenceCase):
         self.assertIn("[2/2] Artist B/Mistake", result.stderr)
         self.assertNotIn("Artist C/Spacers", self.the_list().read_text("utf-8"))
         self.assertIn("limit reached; albums left: 2\n", result.stdout)
-        self.assertIn(
-            f"resume: sweep.py --mode silence --library {shlex.quote(str(self.library))} "
-            f"--resume {shlex.quote(str(self.the_list()))}\n",
-            result.stdout,
+        import ak_summary
+
+        expected_resume = ak_summary.quote_command(
+            [
+                "sweep.py",
+                "--mode",
+                "silence",
+                "--library",
+                str(self.library),
+                "--resume",
+                str(self.the_list()),
+            ]
         )
+        self.assertIn(f"resume: {expected_resume}\n", result.stdout)
 
 
 class TrackTest(sfx.SilenceCase):
@@ -290,11 +298,20 @@ class UnlistableFolderTest(sfx.SilenceCase):
         # A skipped album has no marker, so a resume retries it: it is left.
         self.assertEqual(result.code, 1)
         self.assertIn("finished; albums left: 1\n", result.stdout)
-        self.assertIn(
-            f"resume: sweep.py --mode silence --library {shlex.quote(str(self.library))} "
-            f"--resume {shlex.quote(str(self.the_list()))}\n",
-            result.stdout,
+        import ak_summary
+
+        expected_resume = ak_summary.quote_command(
+            [
+                "sweep.py",
+                "--mode",
+                "silence",
+                "--library",
+                str(self.library),
+                "--resume",
+                str(self.the_list()),
+            ]
         )
+        self.assertIn(f"resume: {expected_resume}\n", result.stdout)
 
     def test_an_unlistable_artist_folder_is_named(self) -> None:
         locked = self.library / "Locked Artist"

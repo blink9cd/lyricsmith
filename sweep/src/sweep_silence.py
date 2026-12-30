@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import shlex
 import sys
 import time
 from collections import Counter
@@ -248,9 +247,13 @@ def open_list(path: Path, point: ResumePoint | None) -> IO[str]:
     else:
         descriptor = _resumed_list(path, point.keep)
     out = os.fdopen(descriptor, "a", encoding=ENCODING, newline="")
-    if point is None or point.keep == 0:
-        out.write(header_line())
-        out.flush()
+    try:
+        if point is None or point.keep == 0:
+            out.write(header_line())
+            out.flush()
+    except BaseException:
+        out.close()
+        raise
     return out
 
 
@@ -319,7 +322,9 @@ def format_summary(
 
 def resume_command(prog: Sequence[str], library: Path, path: Path) -> str:
     """The command that resumes this pass in *path*, named by *prog*'s words."""
-    return shlex.join(
+    import ak_summary
+
+    return ak_summary.quote_command(
         [
             *prog,
             "--mode",

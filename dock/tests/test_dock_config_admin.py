@@ -322,21 +322,21 @@ class ConfigAdminActionsTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Not an absolute executable", buf.getvalue())
 
-        # Corrupt existing roles.json is replaced cleanly.
+        # Corrupt existing roles.json is refused rather than overwritten.
         state = dk_spool.state_dir("lyricsmith", self.home)
         dk_spool.make_private_dir(state)
         (state / dk_roles.ROLES_FILE).write_text(
             "{broken", encoding="utf-8", newline="\n"
         )
         buf = io.StringIO()
-        with mock.patch.object(dk_roles, "_is_absolute_path", return_value=True):
-            code = ld_config_admin.run_apply_sync_python(
-                sync_python=fake_py,
-                environ=self.env,
-                probe=lambda _p: (),
-                stream=buf,
-            )
-        self.assertEqual(code, 0)
+        code = ld_config_admin.run_apply_sync_python(
+            sync_python=fake_py,
+            environ=self.env,
+            probe=lambda _p: (),
+            stream=buf,
+        )
+        self.assertEqual(code, 1)
+        (state / dk_roles.ROLES_FILE).unlink()
 
         # Write failure returns 1 cleanly.
         buf = io.StringIO()

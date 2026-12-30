@@ -101,7 +101,8 @@ the run is refused until the first one ends.
 
 The window lists, under **Now**, the running folder with its `track <n> of <total>` and a
 bar, and a line such as `3 waiting: Sample Album D and 2 more` that opens the waiting
-folders; under **Done**, the history. A folder dropped on the icon or the window runs
+folders; under **Done**, the history (a clean launch starts with an empty list and offers
+**Restore history** in the toolbar to bring back earlier runs). A folder dropped on the icon or the window runs
 **Find lyrics**; one dropped while another runs waits without taking the window from the
 run in progress, and its pane reads `Starts after the run in progress.` Sync timing,
 run with `--record`, keeps its own per-track record (`sync/sync.md`, "The run's record"),
@@ -111,20 +112,28 @@ run fills it and once it ends: each action's own `record` rule reads sync's
 tones `timed`, `re-timed`, and `word times added` as done, each skip and
 `no word times` as quiet, and `not sung: left untimed`, `low confidence: time by hand`, and
 each failure as needing a look, with the lines under its row as the reason. A finished row
-offers **Find lyrics again** and the matching follow-up actions (**Undo**, **Sync timing**,
-**Word times**, **Accept**, plus **Preview accept**, **Strip lyrics**, **Prune backups**,
-**Check lyrics**, **Compare sources**, and **Transcribe** under **More**):
+offers **Find lyrics again**, **Timing** (**Sync timing**, **Word times**, **Transcribe**),
+**Undo** (**Undo**, **Preview accept**, **Accept**, **Prune backups**), and **More**
+(**Inspect**: **Check lyrics**, **Compare sources**; **Cleanup**: **Strip lyrics**), with
+actionable review callouts on **Find lyrics**, **Sync timing**, **Word times**, and **Accept**:
 
 | Action | Runs | Its summary |
 | --- | --- | --- |
 | **Find lyrics** | `album --mode run --progress-lines`, as a drop does. | `<N> got lyrics, <R> removed, <K> kept, <M> need a look`, as the notification. |
+| **Sync timing** | `sync --path <the folder> --mode run --extensions mp3,flac,m4a,ogg,opus --embed --progress-lines --record`, in sync's own interpreter (*Install the app*); its `track <n> of <total>` lines draw the bar, by the same rule as Find lyrics. | `<N> tracks timed, <L> need a look`, from sync's footer count line (`sync/sync.md`, "Output and progress"). |
+| **Word times** | Sync timing's command with `--word-times`, in the same interpreter and with the same bar: a `.ttml` holding a start and an end for every word, beside each `.lrc` it times and each one timed before, whoever timed it, unless sync finds a reason not to, such as low confidence, or line times that do not fit the singing (`sync/sync.md`, "Word times"). A `.lrc` timed before is not changed. | `<N> tracks timed, word times added to <M> timed before, <L> need a look`, from that count line. |
+| **Transcribe** | `transcribe --mode transcribe --path <item> --extensions mp3,flac,m4a,ogg,opus --embed` (after confirmation); when `--vocals` is enabled in Settings, runs in sync's PyTorch interpreter from `roles.json`. | `<T> transcribed, <O> overwritten, <L> need a look`. |
 | **Undo** | `album --mode undo`, after asking first: it undoes the newest Find lyrics run on the folder, and word times that no longer match the lyrics are removed. | `<N> tracks restored, <E> errors`, from undo's `undone … · already undone … · errors … · unchanged …` line: only the tracks undo put back count, not those it found as the backup left them. |
-| **Sync timing** | `sync --path <the folder> --mode run --extensions mp3,flac,m4a,ogg,opus --embed --progress-lines --record`, in sync's own interpreter (*Install the app*); its `track <n> of <total>` lines draw the bar, by the same rule as Find lyrics. | `<N> tracks timed`, from sync's footer count line (`sync/sync.md`, "Output and progress"). |
-| **Word times** | Sync timing's command with `--word-times`, in the same interpreter and with the same bar: a `.ttml` holding a start and an end for every word, beside each `.lrc` it times and each one timed before, whoever timed it, unless sync finds a reason not to, such as low confidence, or line times that do not fit the singing (`sync/sync.md`, "Word times"). A `.lrc` timed before is not changed. | `<N> tracks timed, word times added to <M> timed before`, both from that count line. |
-| **Accept** | `album --mode accept --apply`, after asking first: it archives the album's manifests and removes `.lyricsmith/` backups. | `<N> runs accepted, <E> errors`, from accept's `removed … · at risk … · errors …` line. |
+| **Preview accept** | `album --mode accept` (report only, album-wide even on a single-track drop). | `<N> runs to accept, <R> at risk, <E> errors`. |
+| **Accept** | `album --mode accept --apply`, after asking first: archives the album's manifests and removes `.lyricsmith/` backups (album-wide even on a single-track drop). | `<N> runs accepted, <R> at risk, <E> errors`, from accept's `removed … · at risk … · errors …` line. |
+| **Prune backups** | `album --mode prune`, after asking first: removes unneeded `.lyricsmith/` run folders (album-wide even on a single-track drop). | `<R> pruned, <K> kept, <E> errors`. |
+| **Check lyrics** | `album --mode check`. | `<P> passed, <F> flagged, <E> errors`. |
+| **Compare sources** | `album --mode compare`. | `<A> agree, <F> flagged, <N> no second source, <U> not judged, <E> errors`. |
+| **Strip lyrics** | `album --mode strip`, after asking first (with Undo backup). | `<S> stripped, <E> errors`. |
 
 The Dock app's toolbar also offers global (`scope: "global"`) actions that run
-without dropping a file or folder, grouped under **Doctor**, **Setup**, and **Library**.
+without dropping a file or folder, grouped under **Doctor**, **Setup** (**Models**,
+**Config**, **Maintenance**), and **Library** (**Scan**, **Fix**, **Inspect**, **Backups**).
 Each global action emits a schema-1 `dock-record:` JSON record with per-check, per-model,
 per-album, or per-track rows and allowlisted inline fix actions (`open-settings`,
 `reset-settings`, `run-global`, `open-secret`, `reveal`). **Doctor** and every **Setup**
@@ -136,24 +145,29 @@ unset or `tool-settings.json` is unreadable:
 | **Doctor** | Preflight check of Python, core packages, `config.toml` secrets/permissions/XDG alignment, `roles.json` and sync's PyTorch stack, `history.jsonl` size, `ffmpeg`, `whisper-cli`, pinned models (size and SHA-256), the music library folder, and optional `tag_refresh`. | `<O> ok, <W> warnings, <F> failures`. |
 | **Setup models** | `transcribe --mode fetch-models` followed by `sync --mode fetch-models`. | `<R> models ready, <F> failed`. |
 | **Fetch large-v3** | `transcribe --mode fetch-models --whisper-model ggml-large-v3.bin` (after confirmation). | `<R> models ready, <F> failed`. |
+| **Save config settings** | Persists explicitly set `[no_lyrics] genres` and `[tag_refresh]` settings into `config.toml` atomically (`0600`), surfaces any key still set in `config.toml` while blank in Dock Settings with an inline clear action, and skips no-op writes. | `<U> updated, <E> failed`. |
+| **Clear no-lyrics genres** | Removes `[no_lyrics]` from `config.toml` to restore the built-in genre list. | `<U> updated, <E> failed`. |
+| **Clear tag-refresh script** | Removes `[tag_refresh] script` from `config.toml`. | `<U> updated, <E> failed`. |
+| **Clear auto tag refresh** | Removes `[tag_refresh] auto` from `config.toml`. | `<U> updated, <E> failed`. |
+| **Apply sync Python** | Validates the configured Sync Python interpreter and saves `roles.json`'s `sync` role. | `sync interpreter: ok\|failed`. |
 | **Fix config mode** | Restricts `config.toml` permissions to `0600` (`O_NOFOLLOW` + `fchmod`). | `<F> fixed, <E> failed`. |
 | **Repair config** | Moves an unreadable `config.toml` aside and creates an empty mode-`0600` file (after confirmation). | `<R> repaired, <E> failed`. |
-| **Apply sync Python** | Validates the configured Sync Python interpreter and saves `roles.json`'s `sync` role. | `sync interpreter: ok\|failed`. |
-| **Save config settings** | Persists `[no_lyrics] genres` and `[tag_refresh]` settings into `config.toml` atomically (`0600`). | `<U> updated, <E> failed`. |
 | **Trim history** | Moves `history.jsonl` aside under `history.lock` so the Dock queue starts fresh (after confirmation). | `<M> moved aside, <E> failed`. |
-| **Sweep library** | `sweep --mode run` over the configured music library folder (after confirmation). | `<D> done, <E> errors, <N> albums left`. |
 | **Survey library** | `sweep --mode survey` across the music library. | `<A> albums, <V> to visit`. |
-| **Check silence** | `sweep --mode silence` across the music library. | `<A> albums, <S> silent, <U> unmeasured, <L> left`. |
+| **Check silence** | `sweep --mode silence` across the music library. | `<A> albums, <S> silent, <U> unmeasured, <K> skipped, <L> left`. |
+| **Sweep library** | `sweep --mode run` over the configured music library folder (after confirmation). | `<D> done, <E> errors, <O> offline, <N> albums left`. |
 | **Rescan missing** | `sweep --mode rescan` over tracks missing lyrics (or untimed when configured) with optional `--ignore-history` and `--dry-run` (after confirmation). | `<G> got lyrics, <M> still missing, <S> skipped, <E> errors`. |
-| **Triage low-confidence** | Scans active (non-undone) `.lyricsmith/` album manifests and sync records for low-confidence, not-sung, flagged, and errored tracks. | `<L> low confidence, <N> not sung, <F> flagged, <E> errors across <A> albums`. |
+| **Triage low-confidence** | Scans active (non-undone) `.lyricsmith/` album manifests and sync records for low-confidence, not-sung, flagged, and errored tracks. | `<L> low confidence, <N> not sung, <F> flagged, <E> errors, <U> unreadable across <A> albums`. |
+| **Accept all backups** | `sweep --mode accept --apply` across the music library (after confirmation). | `<C> cleared, <R> refused, <A> at risk, <E> errors`. |
 
 ### Settings and secrets
 
-The Dock app's Settings window exposes 27 settings across six groups (Library, Music.app, Providers, Fetching, Sync & Transcribe, and Rescan; see `dock/lyricsmith.dock.json` for the complete list) and two native secret entries:
+The Dock app's Settings window exposes settings across six groups (Library, Music.app, Providers, Fetching, Sync & Transcribe, and Rescan; see `dock/lyricsmith.dock.json` for the complete list) and two native secret entries:
 
 - **Music library folder** (`library_path`): optional folder passed as `--library` to
   **Doctor**, **Sweep library**, **Survey library**, **Check silence**, **Rescan missing**,
-  and **Triage low-confidence** (defaults to `~/Music/Albums` when left blank).
+  **Triage low-confidence**, and **Accept all backups** (defaults to `~/Music/Albums` when
+  left blank).
 - **Auto-refresh Music.app tags after writing lyrics** (`auto_tag_refresh`): optional
   switch that passes `--auto-tag-refresh` to **Find lyrics**, **Undo**, **Strip lyrics**,
   **Sync timing**, **Word times**, **Transcribe**, **Sweep library**, and **Rescan missing**,
@@ -173,27 +187,16 @@ The Dock app's Settings window exposes 27 settings across six groups (Library, M
   native `SecureField` Secret Entry Sheet and saved atomically to
   `~/.config/lyricsmith/config.toml` (`0700` folder, `0600` file, symlink-refusing).
 
-Undo and Accept are always offered; Sync timing only when the run's counts line reports at least one
-`unsynced` track. Word times needs no `unsynced` track: it is offered on a finished Find lyrics
-or Sync timing row, because an album already timed, where Sync timing is grayed, is the one
-it is for, and on its own finished rows, so a run stopped or partly failed while timing can
-be started again from its row. A track timed before is separated and aligned again for its words, so it takes
-about as long as timing it did; one whose `.ttml` is current is skipped, and one that got
-none is tried again on each press. A press stops after two hours, about 65 tracks: those done
-are kept, and the next press goes on.
+Every item follow-up action declares `offer_without_record: true`, so rows that kept no
+record pointer (such as **Undo**, **Check lyrics**, **Compare sources**, **Prune backups**,
+**Accept**, **Preview accept**, **Strip lyrics**, or **Transcribe**) remain actionable
+instead of dead-ending. **Sync timing** is offered on **Find lyrics** rows when at least one
+track is `unsynced`; all other follow-up actions use `offered_on: "*"` and stay available on
+every finished item row.
 
-A Word times run that kept no record cannot be started again from its row, such as one stopped
-during setup or planning, one whose setup failed (a missing model, `ffmpeg`, or `whisper-cli`),
-one that found no track, or one that could not make its record. Its row's Word times button is
-grayed with `This run changed nothing to act on`, so drop the folder again.
-
-The pane's buttons stay in one fixed row, Show in Finder, Undo (`arrow.uturn.backward`), Sync
-timing (`metronome`), Word times (`textformat.size`), Accept (`checkmark.circle`), Stop, and
-Remove, and one that does not apply is grayed, saying why on hover (`dock_kit_app.md`, "The pane's buttons"); a grayed
-Sync timing after a run with no `unsynced` track says `No track got lyrics in this run`, and
-Undo, Sync timing, or Accept on a finished undo, Sync timing, Word times, or Accept row says
-`Only on a Find lyrics run`, and Word times on a finished undo or Accept row says
-`Only on a Find lyrics, Sync timing, or Word times run`.
+The pane's buttons stay in one fixed row: Show in Finder, **Find lyrics again**, **Timing**,
+**Undo**, **More**, Stop, and Remove (`dock_kit_app.md`, "The pane's buttons"). A grayed
+**Sync timing** after a run with no `unsynced` track says `No track got untimed lyrics in this run`.
 
 Sync's count line names only the outcomes a run saw, such as
 `timed 1, skip: listed as not sung 2`, or reads `nothing to time`, so the pattern finds
@@ -267,13 +270,17 @@ python dock/dock.py --mode uninstall-quick-action
 
 ## Install the app
 
-The app's Sync timing and Word times run `sync` in its own interpreter, the one whose
-environment holds sync's PyTorch stack (`sync/requirements-sync.txt`), which the project's main interpreter
-need not carry. `--python sync=<path>` is optional when installing: omit it to use the app
-for `album` runs without installing sync's PyTorch stack, or pass it to enable **Sync
-timing** and **Word times**. From this project's root folder in the repository's main checkout, with the
-interpreter that holds the project's dependencies (and with the sync environment at, for
-example, `$HOME/.local/share/lyricsmith/venv-sync` if you want those two):
+The app's **Sync timing**, **Word times**, and **Transcribe** with `--vocals` run in the
+`sync` interpreter, whose environment must hold both the project's core dependencies
+(`pyproject.toml`, including `mutagen`, `requests`, `urllib3`, and `lyricsgenius`) and
+sync's PyTorch stack (`sync/requirements-sync.txt`), which the project's main interpreter
+need not carry.
+`--python sync=<path>` is optional when installing: omit it to use the app for `album`
+runs without installing sync's PyTorch stack, or pass it to enable **Sync timing**,
+**Word times**, and **Transcribe --vocals**. From this project's root folder in the
+repository's main checkout, with the interpreter that holds the project's dependencies
+(and with the sync environment at, for example,
+`$HOME/.local/share/lyricsmith/venv-sync` if you want those actions):
 
 ```bash
 python dock/dock.py --mode install-app
@@ -301,7 +308,7 @@ python dock/dock.py --mode uninstall-app
 | `--mode` | required | `enqueue`, `drain`, `enqueue-and-drain`, `status`, `stop`, `remove`, `forget`, `install-quick-action`, `uninstall-quick-action`, `install-app`, or `uninstall-app`. |
 | `--items` | none | The folders or supported audio files to queue; taken by `enqueue` and `enqueue-and-drain` only. |
 | `--via-app` | off | `enqueue-and-drain` only: with the Dock app installed, open it on the first job queued, before the drain (what the Quick Action passes). |
-| `--action` | `run` | What those two queue the items for: any action declared in `lyricsmith.dock.json` (`run`, `undo`, `sync`, `words`, `accept`, `accept-preview`, `strip`, `prune`, `check`, `compare`, `transcribe`, `doctor`, `setup-models`, `fetch-large-model`, `fix-config-permissions`, `repair-config`, `apply-sync-python`, `apply-config-settings`, `trim-history`, `sweep`, `sweep-survey`, `sweep-silence`, `rescan`, or `triage`). |
+| `--action` | `run` | What those two queue the items for: any action declared in `lyricsmith.dock.json` (`run`, `sync`, `words`, `transcribe`, `undo`, `accept-preview`, `accept`, `prune`, `check`, `compare`, `strip`, `doctor`, `setup-models`, `fetch-large-model`, `apply-config-settings`, `apply-sync-python`, `clear-no-lyrics-genres`, `clear-tag-refresh-script`, `clear-auto-tag-refresh`, `fix-config-permissions`, `repair-config`, `trim-history`, `sweep-survey`, `sweep-silence`, `sweep`, `rescan`, `triage`, or `sweep-accept`). |
 | `--yes` | off | Those two only: queue more than 50 albums from dropped folders without asking first. |
 | `--job` | none | The job `stop`, `remove`, and `forget` act on. |
 | `--rows` | `5` | How many history rows `--mode status` shows. |

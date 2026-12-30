@@ -132,13 +132,16 @@ class TranscribeTest(CliCase):
                 signal.raise_signal(signal.SIGINT)
 
         out = io.StringIO()
+        err = io.StringIO()
         argv = ["--model-dir", str(self.models), "--path", str(self.lib), "--overwrite"]
         with (
             mock.patch.object(at_place.os, "replace", landed),
             contextlib.redirect_stdout(out),
-            self.assertRaises(KeyboardInterrupt),
+            contextlib.redirect_stderr(err),
         ):
-            transcribe.main(argv)
+            code = transcribe.main(argv)
+        self.assertEqual(code, 130)
+        self.assertIn("interrupted", err.getvalue())
         self.assertRegex(
             out.getvalue(), rf"overwritten +a/one\.mp3\n    {re.escape(REMOVED)}\n"
         )
@@ -435,3 +438,27 @@ class TranscribeTest(CliCase):
         )
         self.assertEqual(done.returncode, 0)
         self.assertIn("--mode", done.stdout)
+
+    def test_fetch_mode_ctrl_c_exits_130(self) -> None:
+        out = io.StringIO()
+        err = io.StringIO()
+
+        def raise_kb(_url: str, *, timeout: float) -> object:
+            del timeout
+            raise KeyboardInterrupt
+
+        with (
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = transcribe.main(
+                [
+                    "--mode",
+                    "fetch-models",
+                    "--model-dir",
+                    str(self.root / "new-models"),
+                ],
+                opener=raise_kb,  # type: ignore[arg-type]
+            )
+        self.assertEqual(code, 130)
+        self.assertIn("interrupted", err.getvalue())

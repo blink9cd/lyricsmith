@@ -160,10 +160,10 @@ class FetchCliTest(unittest.TestCase):
         without_netease = {
             key.source for key in fetch._build_providers(15.0, include_netease=False)
         }
-        self.assertIn(lyrics_model.Source.LRCLIB, with_netease)
-        self.assertIn(lyrics_model.Source.NETEASE, with_netease)
-        self.assertIn(lyrics_model.Source.LRCLIB, without_netease)
-        self.assertNotIn(lyrics_model.Source.NETEASE, without_netease)
+        self.assertEqual(
+            with_netease, {lyrics_model.Source.LRCLIB, lyrics_model.Source.NETEASE}
+        )
+        self.assertEqual(without_netease, {lyrics_model.Source.LRCLIB})
 
     def test_exact_upper_bounds_are_accepted(self) -> None:
         seen: list[tuple[float | None, float]] = []

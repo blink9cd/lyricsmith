@@ -114,6 +114,11 @@ class SearchEntryShapeTest(fixtures.IsolatedCase):
     def test_a_query_in_the_href_is_skipped(self) -> None:
         self.assertEqual(_entries((pages.HREF + "?x=1", FOUND[1])), ())
 
+    def test_dot_dotdot_and_backslash_segments_are_skipped(self) -> None:
+        for bad in ("/./song", "/../song", "/artist/.", "/artist/..", r"/art\ist/song"):
+            with self.subTest(href=bad):
+                self.assertEqual(_entries((bad, FOUND[1])), ())
+
     def test_a_label_without_the_separator_is_skipped(self) -> None:
         self.assertEqual(
             _entries((pages.HREF, "Invented Artist The Keeper Counts")), ()

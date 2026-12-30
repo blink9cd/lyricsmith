@@ -1,11 +1,11 @@
-"""The sidecar stage: normalize the ``.lrc`` / ``.txt`` beside an MP3, and write one.
+"""The sidecar stage: normalize the ``.lrc`` / ``.txt`` beside a track, and write one.
 
-A track keeps at most one lyrics sidecar, named after the MP3: ``.lrc`` for synced
+A track keeps at most one lyrics sidecar, named after the track: ``.lrc`` for synced
 lyrics, ``.txt`` for unsynced. `normalize_sidecars` brings what it finds to that shape
 before any fetch, and reports what it changed so undo can reverse it; `write_sidecar`
 writes the kind an accepted answer has, after the embed.
 
-The normalization, by what is found beside the MP3:
+The normalization, by what is found beside the track:
 
 - a ``.lrc`` with at least one time stamp and at least one worded line is used as
   synced, and a ``.txt`` beside it is removed (one sidecar per track);
@@ -214,7 +214,7 @@ def read_sidecar_text(path: Path) -> str:
     For a sidecar's copy in a run folder, which the check reads back: bounded by
     `read_bounded`, never through a link at its last step, and decoded as UTF-8 with
     an optional byte-order mark. Raises `SidecarDecodeError` or `SidecarTooLargeError`,
-    naming *path*, as a sidecar beside an MP3 would.
+    naming *path*, as a sidecar beside a track would.
     """
     return _read_text(path, path)
 
@@ -433,7 +433,7 @@ def _holds(target: Path, data: bytes) -> bool:
 
     Its size is compared first, so a file of another length is never read.
     """
-    if sidecar_entry(target) is not Slot.FILE or target.stat().st_size != len(data):
+    if sidecar_entry(target) is not Slot.FILE or os.lstat(target).st_size != len(data):
         return False
     return lyrics_files.read_regular(target, follow=False) == data
 

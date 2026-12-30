@@ -233,7 +233,12 @@ def _check_text(text: str) -> None:
         raise UnencodableLyricsError(
             "the lyrics hold a NUL character, which would cut the tag short"
         )
-    text.encode("utf-8")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise UnencodableLyricsError(
+            "the lyrics hold characters that cannot be encoded as UTF-8"
+        ) from error
 
 
 def _desired_for_lyrics(lyrics: Lyrics, *, is_mp4: bool) -> dict[str, list[str]]:

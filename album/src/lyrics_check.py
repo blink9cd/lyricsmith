@@ -120,8 +120,10 @@ def shown(value: float) -> str:
 
     Rounding could show a similarity under the minimum as the minimum itself (0.5996
     as "0.600"), so the FLAG would read "0.600 < 0.6"; truncating never shows more
-    than was measured.
+    than was measured. Non-finite values are returned as ``str(value)``.
     """
+    if not math.isfinite(value):
+        return str(value)
     scale = 10**_SHOWN_PLACES
     return f"{math.floor(value * scale) / scale:.{_SHOWN_PLACES}f}"
 
@@ -143,9 +145,17 @@ def _seconds(ms: int) -> float:
     return ms / _MS_PER_SECOND
 
 
+#: Shortest track duration treated as usable (1 ms); subnormal values are rejected.
+MIN_USABLE_DURATION_S = 1e-3
+
+
 def _usable_duration(duration_s: float | None) -> float | None:
-    """*duration_s* when it is a finite positive length, else None (unreadable)."""
-    if duration_s is None or not math.isfinite(duration_s) or duration_s <= 0:
+    """*duration_s* when it is a finite length >= `MIN_USABLE_DURATION_S`, else None."""
+    if (
+        duration_s is None
+        or not math.isfinite(duration_s)
+        or duration_s < MIN_USABLE_DURATION_S
+    ):
         return None
     return duration_s
 

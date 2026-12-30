@@ -160,7 +160,11 @@ def parse_cooldown(data: bytes, now: datetime) -> CoolDown:
     # Checked before the sum, so the addition stays inside datetime's range.
     if refused_at > now:
         raise ValueError("a cool-down refused in the future")
-    if until != refused_at + COOL_DOWN:
+    try:
+        expected_until = refused_at + COOL_DOWN
+    except OverflowError as error:
+        raise ValueError("a cool-down whose refusal overflows datetime") from error
+    if until != expected_until:
         raise ValueError("a cool-down whose end is not a day after its refusal")
     return CoolDown(refused_at, what, until)
 

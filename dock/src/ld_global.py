@@ -79,12 +79,12 @@ def run_triage(
 
 #: The project's main CLI dispatcher.
 LYRICSMITH_SCRIPT: Final = Path(__file__).resolve().parents[2] / "lyricsmith.py"
-#: Default timeout for one ``fetch-models`` step (1 hour).
-FETCH_TIMEOUT_S: Final = 3600.0
-#: Timeout for downloading ``ggml-large-v3.bin`` (4 hours, matching the manifest).
-LARGE_FETCH_TIMEOUT_S: Final = 14400.0
-#: Default timeout for a library sweep child process (4 hours).
-SWEEP_TIMEOUT_S: Final = 14400.0
+#: Default timeout for one ``fetch-models`` step (under manifest 3600s).
+FETCH_TIMEOUT_S: Final = ld_child.budget_for_action("setup-models").timeout
+#: Timeout for downloading ``ggml-large-v3.bin`` (under manifest 14400s).
+LARGE_FETCH_TIMEOUT_S: Final = ld_child.budget_for_action("fetch-large-model").timeout
+#: Default timeout for a library sweep child process (under manifest 14400s).
+SWEEP_TIMEOUT_S: Final = ld_child.budget_for_action("sweep").timeout
 #: Full large-v3 Whisper model name for optional ``fetch-large-model`` action.
 LARGE_MODEL_NAME: Final = "ggml-large-v3.bin"
 
@@ -94,31 +94,54 @@ _RESCAN_SUMMARY_RE: Final = re.compile(
 
 
 def _run_capture_subprocess(
-    argv: list[str], *, timeout: float = FETCH_TIMEOUT_S
+    argv: list[str],
+    *,
+    timeout: float = FETCH_TIMEOUT_S,
+    stop_grace_s: float = ld_child.SHORT_STOP_GRACE_S,
+    kill_wait_s: float = ld_child.SHORT_KILL_WAIT_S,
+    action_label: str = "setup-models",
+    out_stream: TextIO | None = None,
 ) -> tuple[int, str]:  # pragma: no cover - live subprocess seam
-    """Run *argv* via ``bounded_run``; forward stderr and return ``(returncode, stdout)``."""
-    import bounded_run
-    import subprocess
-
+    """Run *argv* via ``run_streaming_child`` with graceful SIGINT stop."""
     try:
-        done = bounded_run.run_bounded(argv, timeout=timeout)
-    except (subprocess.TimeoutExpired, OSError) as error:
+        code, lines, _stderr = ld_child.run_streaming_child(
+            argv,
+            timeout=timeout,
+            stop_grace_s=stop_grace_s,
+            kill_wait_s=kill_wait_s,
+            out_stream=out_stream,
+        )
+    except OSError as error:
         print(
-            f"setup-models: command failed ({type(error).__name__})",
+            f"{action_label}: command failed ({type(error).__name__})",
             file=sys.stderr,
             flush=True,
         )
         return 1, ""
-    if done.stderr:
-        print(done.stderr, end="", file=sys.stderr, flush=True)
-    return done.returncode, done.stdout
+    return code, "\n".join(lines) + ("\n" if lines else "")
 
 
 def _run_passthrough_subprocess(
     argv: list[str],
+    *,
+    budget: ld_child.ChildBudget | None = None,
 ) -> tuple[int, list[str]]:  # pragma: no cover - live subprocess seam
     """Run *argv* streaming stdout live and returning ``(returncode, stdout_lines)``."""
-    code, lines, _stderr = ld_child.run_streaming_child(argv, timeout=SWEEP_TIMEOUT_S)
+    active = ld_child.budget_for_action("sweep") if budget is None else budget
+    try:
+        code, lines, _stderr = ld_child.run_streaming_child(
+            argv,
+            timeout=active.timeout,
+            stop_grace_s=active.stop_grace_s,
+            kill_wait_s=active.kill_wait_s,
+        )
+    except OSError as error:
+        print(
+            f"lyricsmith: command failed ({type(error).__name__})",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 1, []
     return code, lines
 
 
@@ -204,7 +227,7 @@ def run_setup_models(
     out = sys.stdout if stream is None else stream
     retry_action = "fetch-large-model" if whisper_model else "setup-models"
     title = f"Fetch {whisper_model}" if whisper_model else "Setup models"
-    timeout = LARGE_FETCH_TIMEOUT_S if whisper_model else FETCH_TIMEOUT_S
+    budget = ld_child.budget_for_action(retry_action)
     tools: tuple[tuple[str, list[str]], ...] = (
         (
             (
@@ -232,15 +255,41 @@ def run_setup_models(
     total_ready = 0
     total_failed = 0
     items: list[ld_record.ItemDict] = []
+    interrupted = False
     for tool, argv in tools:
         if run_capture is None:
-            code, output = _run_capture_subprocess(argv, timeout=timeout)
+            code, output = _run_capture_subprocess(
+                argv,
+                timeout=budget.timeout,
+                stop_grace_s=budget.stop_grace_s,
+                kill_wait_s=budget.kill_wait_s,
+                action_label=retry_action,
+                out_stream=out,
+            )
         else:
             code, output = run_capture(argv)
-        if output:
-            print(
-                output, end="" if output.endswith("\n") else "\n", file=out, flush=True
+            if output:
+                print(
+                    output,
+                    end="" if output.endswith("\n") else "\n",
+                    file=out,
+                    flush=True,
+                )
+        if code == ld_child.EXIT_INTERRUPTED:
+            ready, failed, parsed = _parse_fetch_rows(tool, output, 0, retry_action)
+            total_ready += ready
+            total_failed += failed
+            items.extend(parsed)
+            items.append(
+                ld_record.make_item(
+                    tool,
+                    "info",
+                    badge="interrupted",
+                    detail=f"{tool} fetch-models was stopped",
+                )
             )
+            interrupted = True
+            break
         ready, failed, parsed = _parse_fetch_rows(tool, output, code, retry_action)
         total_ready += ready
         total_failed += failed
@@ -248,6 +297,8 @@ def run_setup_models(
     summary = f"models: {total_ready} ready · {total_failed} failed"
     print(summary, file=out, flush=True)
     print(ld_record.format_record(title, summary, items), file=out, flush=True)
+    if interrupted:
+        return ld_child.EXIT_INTERRUPTED
     return 1 if total_failed else 0
 
 
@@ -266,15 +317,22 @@ def run_sweep(
     skip_flags: Sequence[str] = (),
     python: str = sys.executable,
     script: Path = LYRICSMITH_SCRIPT,
-    runner: Callable[
-        [list[str]], int | tuple[int, list[str]]
-    ] = _run_passthrough_subprocess,
+    runner: Callable[[list[str]], int | tuple[int, list[str]]] | None = None,
     refresh_fn: Callable[[Path], int] = ld_tag_refresh.refresh_if_enabled,
     stream: TextIO | None = None,
 ) -> int:
     """Run ``lyricsmith sweep --mode <mode>``, emit summary line and ``dock-record:``."""
     out = sys.stdout if stream is None else stream
+    action_name = "sweep" if mode == "run" else f"sweep-{mode}"
+    budget = ld_child.budget_for_action(action_name)
+    active_runner: Callable[[list[str]], int | tuple[int, list[str]]] = (
+        (lambda cmd: _run_passthrough_subprocess(cmd, budget=budget))
+        if runner is None
+        else runner
+    )
     argv = [python, str(script), "sweep", "--mode", mode]
+    if mode == "accept":
+        argv.append("--apply")
     if library is not None:
         argv.extend(["--library", str(library)])
     if mode in ("run", "survey"):
@@ -291,17 +349,24 @@ def run_sweep(
     if mode == "run" and auto_tag_refresh:
         with tempfile.TemporaryDirectory(prefix="lyricsmith-sweep-") as tmp:
             changed_list = Path(tmp) / "changed.txt"
-            raw = runner([*argv, "--changed-list", str(changed_list)])
+            raw = active_runner([*argv, "--changed-list", str(changed_list)])
             sweep_code, lines = raw if isinstance(raw, tuple) else (raw, [])
-            refresh_code = refresh_fn(changed_list)
+            refresh_code = (
+                0
+                if sweep_code == ld_child.EXIT_INTERRUPTED
+                else refresh_fn(changed_list)
+            )
         code = sweep_code if sweep_code != 0 else refresh_code
     else:
-        raw = runner(argv)
+        raw = active_runner(argv)
         code, lines = raw if isinstance(raw, tuple) else (raw, [])
     summary, record = _sweep_record_and_summary(mode, lines, library, code=code)
     print(summary, file=out, flush=True)
     print(record, file=out, flush=True)
     return code
+
+
+_safe_rescan_reveal = ld_sweep_record._safe_rescan_reveal
 
 
 def run_rescan(
@@ -316,14 +381,18 @@ def run_rescan(
     skip_flags: Sequence[str] = (),
     python: str = sys.executable,
     script: Path = LYRICSMITH_SCRIPT,
-    runner: Callable[
-        [list[str]], int | tuple[int, list[str]]
-    ] = _run_passthrough_subprocess,
+    runner: Callable[[list[str]], int | tuple[int, list[str]]] | None = None,
     refresh_fn: Callable[[Path], int] = ld_tag_refresh.refresh_if_enabled,
     stream: TextIO | None = None,
 ) -> int:
     """Run ``lyricsmith sweep --mode rescan`` and emit a ``dock-record:``."""
     out = sys.stdout if stream is None else stream
+    budget = ld_child.budget_for_action("rescan")
+    active_runner: Callable[[list[str]], int | tuple[int, list[str]]] = (
+        (lambda cmd: _run_passthrough_subprocess(cmd, budget=budget))
+        if runner is None
+        else runner
+    )
     argv = [python, str(script), "sweep", "--mode", "rescan"]
     if library is not None:
         argv.extend(["--library", str(library)])
@@ -341,15 +410,26 @@ def run_rescan(
     if auto_tag_refresh and not dry_run:
         with tempfile.TemporaryDirectory(prefix="lyricsmith-rescan-") as tmp:
             changed_list = Path(tmp) / "changed.txt"
-            raw = runner([*argv, "--changed-list", str(changed_list)])
+            raw = active_runner([*argv, "--changed-list", str(changed_list)])
             rescan_code, lines = raw if isinstance(raw, tuple) else (raw, [])
-            refresh_code = refresh_fn(changed_list)
+            refresh_code = (
+                0
+                if rescan_code == ld_child.EXIT_INTERRUPTED
+                else refresh_fn(changed_list)
+            )
         code = rescan_code if rescan_code != 0 else refresh_code
     else:
-        raw = runner(argv)
+        raw = active_runner(argv)
         code, lines = raw if isinstance(raw, tuple) else (raw, [])
+    lib_root = ld_sweep_record._library_root(library)
     items: list[ld_record.ItemDict] = []
-    summary = "rescan complete" if code == 0 else f"exited {code}"
+    if code == 0:
+        summary = "rescan complete"
+    elif code == ld_child.EXIT_INTERRUPTED:
+        summary = "rescan interrupted"
+    else:
+        summary = f"exited {code}"
+    matched_summary = False
     for line in lines:
         if line.startswith("due: "):
             target = line.removeprefix("due: ")
@@ -359,17 +439,31 @@ def run_rescan(
                     "info",
                     badge="due",
                     detail=target,
-                    action=ld_record.reveal("Reveal", target),
+                    action=_safe_rescan_reveal(lib_root, target),
                 )
             )
         elif _RESCAN_SUMMARY_RE.match(line):
             summary = line
+            matched_summary = True
+    if not matched_summary:
+        err_n = 1 if code not in (0, ld_child.EXIT_INTERRUPTED) else 0
+        print(
+            f"rescan: 0 synced · 0 unsynced · 0 missing · 0 skipped · {err_n} errors",
+            file=out,
+            flush=True,
+        )
     if not items:
+        status: ld_record.Status = (
+            "ok"
+            if code == 0
+            else ("info" if code == ld_child.EXIT_INTERRUPTED else "fail")
+        )
+        badge = "interrupted" if code == ld_child.EXIT_INTERRUPTED else f"exit {code}"
         items.append(
             ld_record.make_item(
                 "Rescan result",
-                "fail" if code != 0 else "ok",
-                badge=f"exit {code}",
+                status,
+                badge=badge,
                 detail=summary,
             )
         )

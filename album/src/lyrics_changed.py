@@ -38,7 +38,7 @@ from lyrics_records import (
 #: The option naming a fix's held tracks, as the album tool and the sweep take it.
 HOLD_FLAG = "--hold-for-genius"
 
-#: The stages whose step saves the MP3 itself: a track whose error was raised in one
+#: The stages whose step saves the track itself: a track whose error was raised in one
 #: may have been saved before it (a save whose read-back then failed, say).
 _SAVING_STAGES = frozenset({ErrorStage.EMBED, ErrorStage.STRIP})
 

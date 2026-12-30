@@ -89,7 +89,7 @@ def album_tracks(album: Path) -> Discovery:
     The album tool's discovery passes over a folder it cannot list without a word, so
     this walk raises the OSError instead, for the album's own folder and for any folder
     in it: an album missing a disc is named, not read as one holding fewer tracks. A
-    folder holding no MP3 has no tracks.
+    folder holding no supported audio file has no tracks.
     """
     return walk_album(album, onerror=_unlistable)
 

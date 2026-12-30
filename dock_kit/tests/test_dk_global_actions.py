@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -192,13 +193,14 @@ class GlobalDrainAndCLITests(StateCase):
         job = dk_spool.enqueue_global(self.state, seams.clock_ns, action="sweep")
         self.assertIsNone(job.item)
         self.assertEqual(job.item_text, "")
-        records = dk_drain.drain_records(manifest, self.state, FAKE_PYTHON, seams)
+        with mock.patch.object(dk_spool, "is_win32", return_value=False):
+            records = dk_drain.drain_records(manifest, self.state, FAKE_PYTHON, seams)
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0].action, "sweep")
         self.assertEqual(records[0].item, "")
         self.assertEqual(records[0].summary, "4 swept")
         self.assertEqual(records[0].exit_code, 0)
-        self.assertEqual(notifier.posted[0][0], "Sweep library")
+        self.assertEqual(notifier.posted, [])
 
     def test_global_failure_uses_stderr_reason_without_item(self) -> None:
         manifest = dk_manifest.load_manifest(

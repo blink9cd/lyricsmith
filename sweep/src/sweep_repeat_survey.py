@@ -51,7 +51,7 @@ import math
 import os
 import sys
 from pathlib import Path
-from typing import Final, NamedTuple
+from typing import Final
 
 import sweep_located  # noqa: F401 - puts album and the libraries on sys.path
 from lyrics_changed import refusal, save_changed_list
@@ -61,7 +61,11 @@ from lyrics_model import Source, SyncedLyrics
 from lyrics_sidecar import UNREADABLE, plan_sidecars
 from stdio_utf8 import spell_unsafe
 from sweep_draw import out_inside_library
-from sweep_hear_report import linked_below
+from sweep_hear_report import (
+    LibrarySpellings as LibrarySpellings,
+    library_spellings as library_spellings,
+    linked_below,
+)
 from sweep_repeat_tally import Ignored, PassedOver, RepeatTally, format_summary
 from sweep_run import EXIT_OK, EXIT_USAGE
 
@@ -108,26 +112,6 @@ def ignored_reason(record: HearingRecord, model: str) -> Ignored | None:
     if not record.transcript:
         return Ignored.NO_TRANSCRIPT
     return None
-
-
-class LibrarySpellings(NamedTuple):
-    """``--library`` resolved, and as sync's walk spells it: absolute, links kept."""
-
-    resolved: Path
-    spelled: Path
-
-
-def library_spellings(given: str, resolved: Path) -> LibrarySpellings:
-    """The two spellings of ``--library`` *given*, whose resolved form is *resolved*.
-
-    The given spelling is made absolute, a leading ``~`` expanded, and lexically normal.
-    When that normal form does not resolve to *resolved* (a ``..`` after a link), it
-    names another folder, so only the resolved spelling is taken.
-    """
-    spelled = Path(os.path.normpath(Path(given).expanduser().absolute()))
-    if spelled.resolve() != resolved:
-        spelled = resolved
-    return LibrarySpellings(resolved, spelled)
 
 
 def _rooted(track: Path, library: LibrarySpellings) -> Path | None:

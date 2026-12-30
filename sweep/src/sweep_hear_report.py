@@ -44,8 +44,9 @@ import os
 import posixpath
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 import sweep_located  # noqa: F401 - puts album and the libraries on sys.path
 from lyrics_hearing_log import HeardVerdict, list_hearings
@@ -149,15 +150,53 @@ def _row_inside(row: StrataRow, library: Path) -> bool:
         return False
     if track == album or not track.is_relative_to(album):
         return False
-    if linked_below(album, track):
+    if is_linked(album, library):
         return False
-    return not is_linked(album, library)
+    return not linked_below(album, track)
 
 
-def outside_row(strata: Strata, library: Path) -> str | None:
+class LibrarySpellings(NamedTuple):
+    """``--library`` resolved, and as sync's walk spells it: absolute, links kept."""
+
+    resolved: Path
+    spelled: Path
+
+
+def library_spellings(given: str, resolved: Path) -> LibrarySpellings:
+    """The two spellings of ``--library`` *given*, whose resolved form is *resolved*.
+
+    The given spelling is made absolute, a leading ``~`` expanded, and lexically normal.
+    When that normal form does not resolve to *resolved* (a ``..`` after a link), it
+    names another folder, so only the resolved spelling is taken.
+    """
+    spelled = Path(os.path.normpath(Path(given).expanduser().absolute()))
+    if spelled.resolve() != resolved:
+        spelled = resolved
+    return LibrarySpellings(resolved, spelled)
+
+
+def _reroot_path(raw: str, spellings: LibrarySpellings) -> str:
+    """Re-root *raw* from *spellings.spelled* onto *spellings.resolved* when relative."""
+    if os.path.normpath(raw) != raw:
+        return raw
+    track = Path(raw)
+    if track.is_relative_to(spellings.resolved):
+        return raw
+    if track.is_relative_to(spellings.spelled):
+        return str(spellings.resolved / track.relative_to(spellings.spelled))
+    return raw
+
+
+def outside_row(
+    strata: Strata, library: Path, *, spellings: LibrarySpellings | None = None
+) -> str | None:
     """The first strata path not in its album under *library*; None when none."""
+    active = (
+        library_spellings(str(library), library) if spellings is None else spellings
+    )
     for row in strata.rows:
-        if not _row_inside(row, library):
+        rooted = replace(row, path=_reroot_path(row.path, active))
+        if not _row_inside(rooted, active.resolved):
             return row.path
     return None
 
@@ -216,16 +255,27 @@ def collect(
     *,
     models: tuple[str, str | None],
     tracks: TracksRead,
+    spellings: LibrarySpellings | None = None,
 ) -> HearReport | None:
     """The report over *strata*, *library* and the hearing *log*; None when *tracks* fails.
 
     *models* are the model reported and the one compared with it, or None. Raises the
     `OSError` listing *log* raises.
     """
+    active = (
+        library_spellings(str(library), library) if spellings is None else spellings
+    )
+    rooted_rows = tuple(
+        replace(row, path=_reroot_path(row.path, active)) for row in strata.rows
+    )
     listing = list_hearings(log)
-    hearings = index_hearings(listing.records, strata.rows)
+    rooted_records = tuple(
+        replace(record, path=_reroot_path(record.path, active))
+        for record in listing.records
+    )
+    hearings = index_hearings(rooted_records, rooted_rows)
     model, other = models
-    tallies, found = _tally_rows(strata.rows, hearings, library, model)
+    tallies, found = _tally_rows(rooted_rows, hearings, active.resolved, model)
     library_part = _library_part(strata, tallies, tracks)
     if library_part is None:
         return None
@@ -243,18 +293,21 @@ def collect(
         problems=listing.problems,
         comparison=None
         if other is None
-        else compare(strata.rows, hearings, model, other),
+        else compare(rooted_rows, hearings, model, other),
+        duplicates=hearings.duplicates,
     )
 
 
-def _read_inputs(args: argparse.Namespace, library: Path) -> Strata | None:
+def _read_inputs(
+    args: argparse.Namespace, library: Path, *, spellings: LibrarySpellings
+) -> Strata | None:
     """The strata file, checked against *library*, and the log checked a folder; None, said."""
     try:
         strata = read_strata(args.strata)
     except StrataError as error:
         _notice(f"--strata: {error}")
         return None
-    stray = outside_row(strata, library)
+    stray = outside_row(strata, library, spellings=spellings)
     if stray is not None:
         _notice(f"--strata names a track outside --library: {stray}")
         return None
@@ -268,7 +321,8 @@ def hear_report_mode(
     args: argparse.Namespace, library: Path, _wiring: object, _words: object
 ) -> int:
     """``--mode hear-report`` over *library*, resolved: read, tally, print; the exit code."""
-    strata = _read_inputs(args, library)
+    spellings = library_spellings(args.library, library)
+    strata = _read_inputs(args, library, spellings=spellings)
     if strata is None:
         return EXIT_USAGE
     try:
@@ -278,6 +332,7 @@ def hear_report_mode(
             args.hearing_log,
             models=(args.model, args.compare_model),
             tracks=lambda: classified_library(library),
+            spellings=spellings,
         )
     except OSError as error:
         _notice(f"--hearing-log {args.hearing_log}: cannot be read ({error})")

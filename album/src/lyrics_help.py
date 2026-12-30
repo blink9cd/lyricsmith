@@ -42,10 +42,11 @@ Prerequisites:
   contact, when set, is added to MusicBrainz's User-Agent and sent nowhere else.
   Run it once the album is tagged and its gain set (MP3Gain, then Picard): it
   searches by the artist, title and album tags and the track's length.
-  ffmpeg on PATH is optional (brew install ffmpeg). With it a track no provider
-  answered is measured, locally, and ends silent when it holds no sound
-  (album.md, Silent tracks); without it nothing is measured and the
-  summary says 'silence check: off (no ffmpeg)'.
+  ffmpeg on PATH is optional (install via your package manager, e.g.
+  brew install ffmpeg, apt install ffmpeg, or winget install Gyan.FFmpeg).
+  With it a track no provider answered is measured, locally, and ends silent
+  when it holds no sound (album.md, Silent tracks); without it nothing is
+  measured and the summary says 'silence check: off (no ffmpeg)'.
 
 Providers:
   The chain asks LRCLIB and NetEase, then YouTube Music, for timed lyrics; then

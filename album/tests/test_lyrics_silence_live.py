@@ -1,7 +1,8 @@
 """The live boundary test for lyrics_silence: a real ffmpeg measures two local files.
 
-Skipped when ffmpeg is not on PATH. It reads ``shutil.which`` itself, never
-``find_ffmpeg``, which the isolated base may replace. Nothing touches the network:
+Skipped when LYRICSMITH_OFFLINE=1 or ffmpeg is not on PATH. It reads ``shutil.which``
+itself, never ``find_ffmpeg``, which the isolated base may replace. Nothing touches the
+network:
 the silent input is the fixtures' generated MP3, and the tone is a WAV ffmpeg
 synthesizes from its own lavfi ``sine`` source, so no MP3 encoder is needed. Both
 files are written only under the test's temporary directory.
@@ -9,6 +10,7 @@ files are written only under the test's temporary directory.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import unittest
@@ -23,11 +25,15 @@ import lyrics_silence as ls  # noqa: E402 - import follows the sys.path bootstra
 # On sys.path once lyrics_silence's own bootstrap has run.
 import bounded_run  # noqa: E402 - import follows the sys.path bootstrap above
 
+#: Skip live ffmpeg checks when LYRICSMITH_OFFLINE=1 is set.
+_OFFLINE = os.environ.get("LYRICSMITH_OFFLINE") == "1"
 #: ffmpeg on PATH at import, or None; read here, not through ls.find_ffmpeg.
-_FFMPEG = shutil.which("ffmpeg")
+_FFMPEG = None if _OFFLINE else shutil.which("ffmpeg")
 
 
-@unittest.skipIf(_FFMPEG is None, "ffmpeg not on PATH")
+@unittest.skipIf(
+    _OFFLINE or _FFMPEG is None, "LYRICSMITH_OFFLINE=1 or ffmpeg not on PATH"
+)
 class LiveMeasureTest(fixtures.IsolatedCase):
     """A silent MP3 measures silent; a 440 Hz tone does not."""
 

@@ -106,6 +106,7 @@ def refuse_off_api_redirect(
     location = response.headers.get("Location")
     target = urljoin(response.url, location) if location else ""
     if not genius_url_allowed(target) or urlsplit(target).hostname != KEYED_API_HOST:
+        response.close()
         raise ProviderError("Genius search redirect refused", detail=REDIRECT_REFUSED)
 
 

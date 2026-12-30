@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import shlex
 import sys
 from pathlib import Path
 
@@ -19,6 +18,7 @@ sys.path[:0] = [str(_HERE), str(_HERE.parent)]
 sys.path.append(str(_HERE.parents[1] / "album" / "tests"))
 
 import sweep  # noqa: E402 - its bootstrap puts src/ and the album tool on the path
+import ak_summary  # noqa: E402 - import follows the sys.path bootstrap above
 import fixtures as album_fixtures  # noqa: E402 - album's test helpers, appended above
 import lyrics_changed  # noqa: E402 - import follows the sys.path bootstrap above
 import sweep_fixtures as sf  # noqa: E402 - import follows the sys.path bootstrap above
@@ -123,7 +123,7 @@ class ResumeLineTest(LegsCase):
         _, stdout, _ = self.sweep("--limit", "1")
         resume = stdout.split("resume: ")[1].splitlines()[0]
         # Quoted as the printed command quotes it, on every host.
-        quoted = shlex.quote(str(self.listed))
+        quoted = ak_summary.quote_command([str(self.listed)])
         self.assertTrue(resume.endswith(f"--changed-list {quoted}"))
 
     def test_no_list_named_puts_none_in_the_resume_line(self) -> None:

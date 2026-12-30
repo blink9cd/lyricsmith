@@ -6,7 +6,6 @@ import contextlib
 import dataclasses
 import io
 import os
-import shlex
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -16,6 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import sy_cases  # noqa: E402 - puts the tool, src/ and album's fixtures on the path
+import ak_summary  # noqa: E402 - import follows the sys.path bootstrap above
 import at_models  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_models  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_modes  # noqa: E402 - import follows the sys.path bootstrap above
@@ -121,7 +121,7 @@ class CliHeardTest(sy_cases.IsolatedCase):
     def test_a_missing_whisper_model_names_transcribes_fetch(self) -> None:
         (self.whisper / "vad.bin").unlink()
         (self.whisper / "whisper.bin").write_bytes(b"x")
-        folder = shlex.quote(str(self.whisper))
+        folder = ak_summary.quote_command([str(self.whisper)])
         for prog, words in (
             (DISPATCHED, "lyricsmith transcribe"),
             (None, "transcribe.py"),

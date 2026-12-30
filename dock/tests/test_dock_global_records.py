@@ -75,7 +75,8 @@ class GlobalRecordEmissionTest(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertIn(
-            "silence: 2 albums · 1 silent · 0 unmeasured · 0 left", buf.getvalue()
+            "silence: 2 albums · 1 silent · 0 unmeasured · 0 skipped · 0 left",
+            buf.getvalue(),
         )
         self.assertTrue(_parse_record(buf.getvalue())["items"])
 
@@ -147,6 +148,43 @@ class GlobalRecordEmissionTest(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertEqual(_parse_record(buf.getvalue())["items"][0]["status"], "ok")  # type: ignore[index]
+
+    def test_rescan_rejects_escaped_paths_for_reveal_and_handles_exit_130(self) -> None:
+        buf = io.StringIO()
+        code = ld_global.run_rescan(
+            library=Path("/Music"),
+            dry_run=True,
+            runner=lambda _argv: (
+                0,
+                [
+                    r"due: /Music/Artist/Album\x1b[31m/01.mp3",
+                    "due: /etc/passwd",
+                    "due: /Music/../outside.mp3",
+                    "rescan: 0 synced · 0 unsynced · 3 missing · 0 skipped · 0 errors",
+                ],
+            ),
+            stream=buf,
+        )
+        self.assertEqual(code, 0)
+        items = _parse_record(buf.getvalue())["items"]
+        assert isinstance(items, list)
+        self.assertEqual(len(items), 3)
+        for item in items:
+            self.assertNotIn("action", item)
+
+        buf130 = io.StringIO()
+        code130 = ld_global.run_rescan(
+            library=Path("/Music"),
+            runner=lambda _argv: (130, []),
+            stream=buf130,
+        )
+        self.assertEqual(code130, 130)
+        self.assertIn(
+            "rescan: 0 synced · 0 unsynced · 0 missing · 0 skipped · 0 errors",
+            buf130.getvalue(),
+        )
+        rec130 = _parse_record(buf130.getvalue())
+        self.assertEqual(rec130["items"][0]["status"], "info")  # type: ignore[index]
 
     def test_setup_models_ignores_leading_indented_lines_before_status(self) -> None:
         buf = io.StringIO()

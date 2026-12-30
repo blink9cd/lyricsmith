@@ -133,3 +133,11 @@ class RealGeniusClientTest(fixtures.IsolatedCase):
         self.assertEqual(client.timeout, lg.GENIUS_TIMEOUT_S)  # type: ignore[attr-defined] # the real client's attribute
         self.assertEqual(client.retries, 0)  # type: ignore[attr-defined] # the real client's attribute
         self.assertFalse(client.remove_section_headers)  # type: ignore[attr-defined] # the real client's attribute
+
+
+class GeniusUrlSafetyTest(fixtures.IsolatedCase):
+    """Malformed URLs (e.g. unclosed IPv6 brackets) are refused rather than raising."""
+
+    def test_malformed_url_is_refused_and_has_no_host(self) -> None:
+        self.assertFalse(lg.genius_url_allowed("https://[bad"))
+        self.assertIsNone(lg.genius_host("https://[bad"))

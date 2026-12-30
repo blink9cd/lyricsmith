@@ -8,6 +8,7 @@ raises to `lyrics_undo`'s per-track boundary, and `_SetAside` keeps what was don
 
 from __future__ import annotations
 
+import os
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -106,7 +107,7 @@ def _free_name(folder: Path, name: str) -> Path:
     (`lyrics_files.fit_name`), so a sidecar named in the whole limit is still kept.
     """
     target, count = folder / name, _FIRST_COPY
-    while target.exists():
+    while os.path.lexists(target):
         count += 1
         stem, suffix = Path(name).stem, Path(name).suffix
         target = folder / lyrics_files.fit_name(stem, f"-{count}{suffix}")
@@ -191,7 +192,7 @@ def _restore_file(target: Path, data: bytes, aside: _SetAside) -> bool:
     never read here. Return whether *target* was written.
     """
     if slot_entry(target) is Slot.FILE:
-        same_size = target.stat().st_size == len(data)
+        same_size = os.lstat(target).st_size == len(data)
         if same_size and lyrics_files.read_regular(target, follow=False) == data:
             return False
         aside.clear(target)
@@ -276,7 +277,7 @@ def _restore_track(
 ) -> bool:
     """Restore one track's frames and sidecars, refusing a stray name before either.
 
-    Return whether anything changed: the MP3 saved, or a sidecar written, replaced,
+    Return whether anything changed: the track saved, or a sidecar written, replaced,
     set aside, or removed. False means the track already matched its backup. A ``.ttml``
     that does not match the ``.lrc`` left is removed too, and is not counted as a change.
     """

@@ -402,7 +402,14 @@ class ChildTest(sy_cases.IsolatedCase):
         return rq.load_reply(reply.read_text(encoding="utf-8"), len(ids))
 
 
-@unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg on PATH")
+#: Skip live ffmpeg checks when LYRICSMITH_OFFLINE=1 is set.
+_OFFLINE = os.environ.get("LYRICSMITH_OFFLINE") == "1"
+
+
+@unittest.skipIf(
+    _OFFLINE or shutil.which("ffmpeg") is None,
+    "LYRICSMITH_OFFLINE=1 or ffmpeg not on PATH",
+)
 class WhitelistTest(sy_cases.IsolatedCase):
     """The real ffmpeg, run on the child's own command line over invented files."""
 

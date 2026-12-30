@@ -230,7 +230,11 @@ def _check_open(state: BreakerState, now: datetime) -> None:
     assert state.window is not None and state.open_until is not None
     if state.reason is None:
         raise ValueError("an open breaker with no reason")
-    if state.open_until > now + state.window:
+    try:
+        limit = now + state.window
+    except OverflowError as error:
+        raise ValueError("a breaker whose window overflows datetime") from error
+    if state.open_until > limit:
         raise ValueError("a breaker open further off than its window")
 
 

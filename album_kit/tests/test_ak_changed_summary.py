@@ -442,11 +442,22 @@ class SummaryHelpersTest(unittest.TestCase):
             ak_summary.counts_line(("written", 2), ("errors", 0), ("mode:", "fast")),
             "written 2 · errors 0 · mode: fast",
         )
-        self.assertEqual(ak_summary.command_prefix("my tool", None), "'my tool'")
-        self.assertEqual(
-            ak_summary.command_prefix("ignored", "mytool album"),
-            "mytool album",
-        )
+        with mock.patch.object(ak_summary.os, "name", "posix"):
+            self.assertEqual(ak_summary.command_prefix("my tool", None), "'my tool'")
+            self.assertEqual(
+                ak_summary.command_prefix("ignored", "mytool album"),
+                "mytool album",
+            )
+            self.assertEqual(
+                ak_summary.quote_command(["tool", "a b"]),
+                "tool 'a b'",
+            )
+        with mock.patch.object(ak_summary.os, "name", "nt"):
+            self.assertEqual(ak_summary.command_prefix("my tool", None), '"my tool"')
+            self.assertEqual(
+                ak_summary.quote_command(["tool", "a b"]),
+                'tool "a b"',
+            )
 
 
 if __name__ == "__main__":  # pragma: no cover - direct test runner entry point

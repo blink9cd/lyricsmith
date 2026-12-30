@@ -250,6 +250,12 @@ class BrokenFileTest(fixtures.IsolatedCase):
             with self.assertRaises(ValueError):
                 lyc.parse_cooldown(b"[]", NOW)
 
+    def test_datetime_overflow_in_cooldown_sum_raises_value_error(self) -> None:
+        end_of_time = datetime(9999, 12, 31, 23, 59, 59, tzinfo=NOW.tzinfo)
+        data = record("9999-12-31T23:59:59Z", "HTTP 429", "9999-12-31T23:59:59Z")
+        with self.assertRaises(ValueError):
+            lyc.parse_cooldown(data, end_of_time)
+
     def test_an_unreadable_file_is_ignored(self) -> None:
         folder = self.tmp / "youtube_music.json"
         folder.mkdir()

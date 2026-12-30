@@ -34,6 +34,7 @@ import lyricsmith_embed
 import stdio_utf8
 from at_types import (
     EXIT_FILE_FAILED,
+    EXIT_INTERRUPTED,
     EXIT_OK,
     EXIT_SETUP,
     SIDECAR_SUFFIXES,
@@ -163,7 +164,7 @@ def check_setup(
     *,
     read_version: bool,
     seams: Seams | None = None,
-    prog: str = "",
+    prog: Sequence[str] = (),
 ) -> SetupCheck:
     """Find whisper-cli, read its version when asked, and look for required models.
 
@@ -297,11 +298,7 @@ def _unreadable_folder(error: OSError, root: Path) -> FileResult:
     """
     reason = error.strerror or str(error)
     folder = root if error.filename is None else Path(str(error.filename))
-    return FileResult(
-        folder,
-        Outcome.FAILED,
-        (f"could not read the folder: {reason}",),
-    )
+    return FileResult(folder, Outcome.FAILED, (f"could not read the folder: {reason}",))
 
 
 def _entry_row(audio: Path, named: bool) -> FileResult | None:
@@ -356,9 +353,7 @@ def _plan(
             if audio.suffix.lower() in (*SIDECAR_SUFFIXES, TTML_SUFFIX):
                 detail = ("is a .lrc, .txt, or .ttml sidecar, not audio",)
                 items.append(FileResult(audio, Outcome.FAILED, detail))
-            elif root is not None and (
-                reason := at_tracks.containment_error(audio, root)
-            ):
+            elif reason := at_tracks.listed_error(audio, root):
                 items.append(FileResult(audio, Outcome.FAILED, (reason,)))
             else:
                 items.append(_plan_one(audio, item_root, options, named=False))
@@ -428,6 +423,7 @@ def transcribe_mode(
     *,
     tool_version: str,
     prog: str,
+    words: Sequence[str],
     seams: Seams | None = None,
 ) -> int:
     """Setup check first; then each file in turn, optional embed, and the count line."""
@@ -445,7 +441,7 @@ def transcribe_mode(
     display_root = Path("/") if root is None else root
     active = real_seams() if seams is None else seams
     setup = check_setup(
-        options, run, read_version=not options.dry_run, seams=active, prog=prog
+        options, run, read_version=not options.dry_run, seams=active, prog=words
     )
     for problem in setup.problems:
         say(f"{prog}: {problem}", sys.stderr)
@@ -461,22 +457,26 @@ def transcribe_mode(
         say(f"no audio files found under {source}")
         return EXIT_OK
     tools = _Tools(setup.cli, label, run)
-    results = _run_files(planned, display_root, options, tools)
-    embed_ok = True
-    if options.embed:
-        discovered = [item.audio for item in planned if isinstance(item, Planned)]
-        embed_lines, embed_ok = at_embed.embed_written(
-            results,
-            discovered,
-            root,
-            entry=active.album_entry,
-            run=active.embed,
-            changed_list=options.changed_list,
-            prog=prog,
-            notice=lambda line: say(line, sys.stderr),
-        )
-        for line in embed_lines:
-            say(line)
+    try:
+        results = _run_files(planned, display_root, options, tools)
+        embed_ok = True
+        if options.embed:
+            discovered = [item.audio for item in planned if isinstance(item, Planned)]
+            embed_lines, embed_ok = at_embed.embed_written(
+                results,
+                discovered,
+                root,
+                entry=active.album_entry,
+                run=active.embed,
+                changed_list=options.changed_list,
+                prog=words,
+                notice=lambda line: say(line, sys.stderr),
+            )
+            for line in embed_lines:
+                say(line)
+    except KeyboardInterrupt:
+        say(f"{prog}: interrupted", sys.stderr)
+        return EXIT_INTERRUPTED
     say(at_summary.count_line(results))
     code = at_summary.exit_code(results)
     return code if embed_ok else EXIT_FILE_FAILED

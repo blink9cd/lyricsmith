@@ -23,6 +23,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+_READER_DIR = str(Path(__file__).resolve().parents[2] / "lyricsmith_project")
+sys.path[:] = [_READER_DIR, *(entry for entry in sys.path if entry != _READER_DIR)]
+
+import lyricsmith_project  # noqa: E402 - import follows the sys.path bootstrap above
+
+lyricsmith_project.add_shared_libraries()
+
+import atomic_write  # noqa: E402 - shared library
+
 #: Environment variable for the XDG configuration base directory.
 _XDG_ENV_NAME: Final = "XDG_CONFIG_HOME"
 _HOME_ENV_NAME: Final = "HOME"
@@ -35,6 +44,8 @@ TAG_REFRESH_TABLE: Final = "tag_refresh"
 TAG_REFRESH_TIMEOUT_S: Final = 300.0
 #: Maximum bytes read from ``config.toml`` to avoid unbounded memory use.
 MAX_CONFIG_BYTES: Final = 1_048_576
+#: Maximum bytes read from a ``--changed-list`` file (16 MiB).
+MAX_CHANGED_LIST_BYTES: Final = 16 * 1024 * 1024
 #: POSIX group/world write bits that disqualify a config or script from auto-execution.
 _GROUP_WORLD_WRITE: Final = stat.S_IWGRP | stat.S_IWOTH
 #: Genius token variable never forwarded to the external ``tag_refresh`` helper.
@@ -80,26 +91,13 @@ def read_regular_config(path: Path) -> tuple[bytes, int] | None:
     Returns ``(data, mode)`` or ``None`` when *path* does not exist. Raises ``OSError``
     for symlinks, non-regular files (e.g. FIFOs), or files larger than `MAX_CONFIG_BYTES`.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(str(path), flags)
+        loaded = atomic_write.read_bytes_nofollow(path, max_bytes=MAX_CONFIG_BYTES)
     except (FileNotFoundError, NotADirectoryError):
         return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):  # pragma: only-on posix
-            raise OSError(f"{path} is not a regular file")
-        if os.name == "posix" and info.st_uid != _current_uid():
-            raise OSError(f"{path} is not owned by the current user")
-        with os.fdopen(fd, "rb") as handle:
-            fd = -1
-            data = handle.read(MAX_CONFIG_BYTES + 1)
-    finally:
-        if fd >= 0:
-            os.close(fd)
-    if len(data) > MAX_CONFIG_BYTES:
-        raise OSError(f"{path} exceeds {MAX_CONFIG_BYTES} bytes")
-    return data, stat.S_IMODE(info.st_mode)
+    if os.name == "posix" and loaded.status.st_uid != _current_uid():
+        raise OSError(f"{path} is not owned by the current user")
+    return loaded.data, stat.S_IMODE(loaded.status.st_mode)
 
 
 def read_tag_refresh_config(environ: Mapping[str, str]) -> TagRefreshConfig:
@@ -122,13 +120,17 @@ def read_tag_refresh_config(environ: Mapping[str, str]) -> TagRefreshConfig:
     raw_auto = table.get("auto")
     auto = raw_auto if isinstance(raw_auto, bool) else False
     raw_script = table.get("script")
-    # Refuse executable script paths from a group/world-writable config file.
+    # Refuse executable script paths from a group/world-writable config file or relative paths.
     writable = os.name == "posix" and bool(mode & _GROUP_WORLD_WRITE)
-    script = (
+    candidate = (
         Path(raw_script.strip()).expanduser()
-        if not writable and isinstance(raw_script, str) and raw_script.strip()
+        if not writable
+        and isinstance(raw_script, str)
+        and raw_script.strip()
+        and "\x00" not in raw_script
         else None
     )
+    script = candidate if candidate is not None and candidate.is_absolute() else None
     return TagRefreshConfig(auto=auto, script=script)
 
 
@@ -151,9 +153,11 @@ def _is_safe_parent_dir(parent: Path, uid: int) -> bool:
     shared system roots or sticky temp dirs) so a script inside a user-private folder
     cannot be swapped via directory rename.
     """
+    if "\x00" in str(parent):
+        return False
     try:
         info = parent.lstat()
-    except OSError:
+    except (OSError, ValueError):
         return False
     if not stat.S_ISDIR(info.st_mode):
         return False
@@ -164,9 +168,11 @@ def _is_safe_parent_dir(parent: Path, uid: int) -> bool:
 
 def _is_safe_script(path: Path) -> bool:
     """Return True when *path* is a non-link regular file private to this POSIX user."""
+    if "\x00" in str(path):
+        return False
     try:
         info = path.lstat()
-    except OSError:
+    except (OSError, ValueError):
         return False
     if not stat.S_ISREG(info.st_mode):
         return False
@@ -194,11 +200,17 @@ def find_tag_refresh(
     which: Callable[[str], str | None] = shutil.which,
     search_root: Path | None = None,
 ) -> list[str] | None:
-    """Locate ``tag_refresh`` via config, ``PATH``, or direct sibling discovery."""
-    if config_script is not None and _is_safe_script(config_script):
-        return _script_command(config_script, python)
+    """Locate ``tag_refresh`` via config, ``PATH``, or direct sibling discovery.
+
+    When an explicit *config_script* is provided, never silently fall back to ``PATH``
+    or sibling discovery if it is missing or unsafe.
+    """
+    if config_script is not None:
+        if _is_safe_script(config_script):
+            return _script_command(config_script, python)
+        return None
     on_path = which("tag_refresh")
-    if on_path:
+    if on_path and _is_safe_script(Path(on_path)):
         return [on_path]
     root = DEFAULT_SEARCH_ROOT if search_root is None else search_root
     sibling = _discover_sibling_script(root)
@@ -243,6 +255,18 @@ def _default_notice(text: str) -> None:  # pragma: no cover - stderr writer seam
     print(text, file=sys.stderr, flush=True)
 
 
+def _read_changed_lines(changed_list: Path) -> list[str]:
+    """Read non-empty stripped lines from *changed_list* without following links."""
+    try:
+        loaded = atomic_write.read_bytes_nofollow(
+            changed_list, max_bytes=MAX_CHANGED_LIST_BYTES
+        )
+        text = loaded.data.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
 def run_tag_refresh(
     changed_list: Path,
     *,
@@ -255,14 +279,7 @@ def run_tag_refresh(
     Returns ``0`` when nothing changed or when ``tag_refresh`` is not installed (with a
     notice on stderr); otherwise returns ``tag_refresh``'s exit code.
     """
-    if not changed_list.is_file():
-        return 0
-    lines = [
-        line.strip()
-        for line in changed_list.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    if not lines:
+    if not _read_changed_lines(changed_list):
         return 0
     if not command_prefix:
         notice("auto tag_refresh: tag_refresh not found; skipping")
@@ -288,6 +305,13 @@ def refresh_if_enabled(
     config = read_tag_refresh_config(env)
     chosen = script_override if script_override is not None else config.script
     prefix = find_tag_refresh(chosen, python=python)
+    if chosen is not None and prefix is None:
+        if _read_changed_lines(changed_list):
+            notice(
+                f"auto tag_refresh: configured script is missing or unsafe: {chosen}"
+            )
+            return 1
+        return 0
     return run_tag_refresh(
         changed_list, command_prefix=prefix, runner=runner, notice=notice
     )

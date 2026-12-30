@@ -28,6 +28,8 @@ SRC_DIR: Final = Path(__file__).resolve().parent / "src"
 
 #: Sibling stdlib utilities resolved relative to this file in nested or flattened layouts.
 _LIBRARIES: Final = ("run_lock", "library_walk", "stdio_utf8")
+#: Cap upward search so a misplaced file cannot walk out to unrelated ancestors.
+_MAX_ANCESTOR_DEPTH: Final = 4
 
 
 def _sibling_library_dirs(start: Path) -> list[str]:
@@ -37,7 +39,7 @@ def _sibling_library_dirs(start: Path) -> list[str]:
         for name in _LIBRARIES
         for nearest in [
             str(folder)
-            for ancestor in start.parents
+            for ancestor in start.parents[:_MAX_ANCESTOR_DEPTH]
             for folder in (ancestor / "utilities" / name, ancestor / name)
             if (folder / f"{name}.py").is_file()
         ][:1]

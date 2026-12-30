@@ -324,7 +324,7 @@ class SidecarState:
 
 @dataclass(frozen=True)
 class SidecarWrite:
-    """The sidecar written beside an MP3, its bytes' SHA-256 (hex), and any removed."""
+    """The sidecar written beside a track, its bytes' SHA-256 (hex), and any removed."""
 
     written: str
     sha256: str

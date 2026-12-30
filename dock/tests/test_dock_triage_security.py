@@ -115,7 +115,7 @@ class TriageHardeningTest(unittest.TestCase):
         self.assertNotIn("01 Big.mp3", buf.getvalue())
         self.assertEqual(
             buf.getvalue().splitlines()[-2],
-            "triage: 1 albums · 0 low confidence · 0 not sung · 0 flagged · 0 errors",
+            "triage: 1 albums · 0 low confidence · 0 not sung · 0 flagged · 0 errors · 1 unreadable",
         )
 
     def test_triage_skips_oversized_integer_and_deeply_nested_json(self) -> None:
@@ -152,7 +152,7 @@ class TriageHardeningTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(
             buf.getvalue().splitlines()[-2],
-            "triage: 2 albums · 0 low confidence · 0 not sung · 0 flagged · 0 errors",
+            "triage: 2 albums · 0 low confidence · 0 not sung · 0 flagged · 0 errors · 2 unreadable",
         )
 
     @unittest.skipIf(os.name == "nt", "POSIX symlink test")
@@ -346,6 +346,22 @@ class TriageHardeningTest(unittest.TestCase):
         self.assertFalse(ld_triage._is_plain_dir(Path("bad\x00dir")))
         self.assertFalse(ld_triage._is_plain_file(Path("bad\x00file")))
         self.assertEqual(ld_triage._safe_track_reveal(album, "bad\x00.mp3"), str(album))
+
+    def test_triage_handles_unlistable_library_root_permission_error(self) -> None:
+        import ld_triage
+
+        buf = io.StringIO()
+        err = io.StringIO()
+        with mock.patch.object(
+            ld_triage, "_discover_run_roots", side_effect=PermissionError("denied")
+        ):
+            code = ld_triage.run_triage(
+                library=self.library, stream=buf, err_stream=err
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("cannot list library folder", err.getvalue())
+        self.assertIn("dock-record: ", buf.getvalue())
+        self.assertIn("1 errors", buf.getvalue())
 
 
 if __name__ == "__main__":  # pragma: no cover - direct test entry point

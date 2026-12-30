@@ -10,18 +10,24 @@ process and tree-kill seams for deterministic unit testing.
 
 from __future__ import annotations
 
+import os
 import signal
 import subprocess
 import sys
 import threading
 from collections import deque
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Final, Protocol, TextIO
 
-#: Graceful-stop window matching ``lyricsmith.dock.json``'s ``stop.grace_seconds``.
-STOP_GRACE_S: Final = 360.0
+#: Graceful-stop window strictly below ``lyricsmith.dock.json``'s 360s ``stop.grace_seconds``.
+STOP_GRACE_S: Final = 320.0
 #: Bounded post-kill reap timeout when a child ignores the graceful stop signal.
 KILL_WAIT_S: Final = 30.0
+#: Graceful-stop window strictly below ``lyricsmith.dock.json``'s 60s ``stop.grace_seconds``.
+SHORT_STOP_GRACE_S: Final = 45.0
+#: Bounded post-kill reap timeout for 60s-grace actions.
+SHORT_KILL_WAIT_S: Final = 10.0
 #: Exit code returned when the child is stopped by ``SIGINT``.
 EXIT_INTERRUPTED: Final = 130
 #: Whether ``SIGINT`` can be forwarded via ``Popen.send_signal`` (POSIX).
@@ -30,6 +36,97 @@ CAN_FORWARD_SIGNALS = sys.platform != "win32"
 MAX_CAPTURED_LINES: Final = 5000
 #: Maximum stdout/stderr tail lines retained past ``MAX_CAPTURED_LINES`` for summaries.
 MAX_TAIL_LINES: Final = 200
+#: Sentinel line inserted between head and tail when captured output exceeds the limit.
+TRUNCATION_MARKER: Final = "... [output truncated] ..."
+
+
+class _CaptureBuffer:
+    """Thread-safe bounded head+tail line buffer with truncation tracking."""
+
+    def __init__(
+        self, max_head: int = MAX_CAPTURED_LINES, max_tail: int = MAX_TAIL_LINES
+    ) -> None:
+        self._lock = threading.Lock()
+        self._max_head = max_head
+        self._head: list[str] = []
+        self._tail: deque[str] = deque(maxlen=max_tail)
+        self._truncated = False
+
+    def append(self, line: str) -> None:
+        """Append *line* under the lock, recording truncation once tail evicts."""
+        with self._lock:
+            if len(self._head) < self._max_head:
+                self._head.append(line)
+            else:
+                if len(self._tail) == self._tail.maxlen:
+                    self._truncated = True
+                self._tail.append(line)
+
+    def snapshot(self) -> list[str]:
+        """Return a thread-safe list of captured lines with truncation marker if set."""
+        with self._lock:
+            if self._truncated:
+                return [*self._head, TRUNCATION_MARKER, *self._tail]
+            return [*self._head, *self._tail]
+
+
+@dataclass(frozen=True)
+class ChildBudget:
+    """Child timeout and stop-grace budgets strictly below the manifest limits."""
+
+    timeout: float
+    stop_grace_s: float
+    kill_wait_s: float
+
+
+#: Per-action child budgets derived from ``lyricsmith.dock.json`` limits.
+ACTION_BUDGETS: Final[dict[str, ChildBudget]] = {
+    "run": ChildBudget(3580.0, STOP_GRACE_S, KILL_WAIT_S),
+    "undo": ChildBudget(580.0, STOP_GRACE_S, KILL_WAIT_S),
+    "strip": ChildBudget(580.0, STOP_GRACE_S, KILL_WAIT_S),
+    "accept": ChildBudget(580.0, STOP_GRACE_S, KILL_WAIT_S),
+    "accept-preview": ChildBudget(580.0, SHORT_STOP_GRACE_S, SHORT_KILL_WAIT_S),
+    "prune": ChildBudget(580.0, SHORT_STOP_GRACE_S, SHORT_KILL_WAIT_S),
+    "check": ChildBudget(580.0, SHORT_STOP_GRACE_S, SHORT_KILL_WAIT_S),
+    "compare": ChildBudget(1780.0, STOP_GRACE_S, KILL_WAIT_S),
+    "sync": ChildBudget(7180.0, STOP_GRACE_S, KILL_WAIT_S),
+    "words": ChildBudget(7180.0, STOP_GRACE_S, KILL_WAIT_S),
+    "transcribe": ChildBudget(7180.0, STOP_GRACE_S, KILL_WAIT_S),
+    "setup-models": ChildBudget(3580.0, SHORT_STOP_GRACE_S, SHORT_KILL_WAIT_S),
+    "fetch-large-model": ChildBudget(14380.0, SHORT_STOP_GRACE_S, SHORT_KILL_WAIT_S),
+    "sweep": ChildBudget(14380.0, STOP_GRACE_S, KILL_WAIT_S),
+    "sweep-survey": ChildBudget(1780.0, SHORT_STOP_GRACE_S, SHORT_KILL_WAIT_S),
+    "sweep-silence": ChildBudget(14380.0, STOP_GRACE_S, KILL_WAIT_S),
+    "sweep-accept": ChildBudget(3580.0, STOP_GRACE_S, KILL_WAIT_S),
+    "rescan": ChildBudget(14380.0, STOP_GRACE_S, KILL_WAIT_S),
+}
+
+
+def budget_for_action(action: str) -> ChildBudget:
+    """Return the child timeout and stop-grace budget for manifest *action*."""
+    return ACTION_BUDGETS[action]
+
+
+def run_accept_with_refusals(
+    argv: list[str],
+    *,
+    stream_runner: Callable[[list[str]], tuple[int, list[str]]],
+    err_stream: TextIO | None = None,
+) -> int:
+    """Run ``accept`` and mirror stdout ``refused:`` lines to stderr on exit 2."""
+    code, lines = stream_runner(argv)
+    if code == 2:
+        err = sys.stderr if err_stream is None else err_stream
+        specific = [
+            line
+            for line in lines
+            if line.startswith("refused: ") and line != "refused: nothing was removed"
+        ]
+        fallback = [line for line in lines if line.startswith("refused: ")]
+        error_lines = [line for line in lines if line.startswith("ERROR: ")]
+        for line in specific or fallback or error_lines:
+            print(line, file=err, flush=True)
+    return code
 
 
 class _Process(Protocol):
@@ -68,10 +165,18 @@ def _kill_process_tree(pid: int) -> None:  # pragma: no cover - live kill seam
         pass
 
 
+def _normalize_exit_code(code: int) -> int:
+    """Convert a negative POSIX signal exit status into ``128 + signum``."""
+    return 128 + (-code) if sys.platform != "win32" and code < 0 else code
+
+
 def _signal_stop(process: _Process) -> None:
-    """Forward ``SIGINT`` to *process*, ignoring an already-exited child."""
+    """Forward ``SIGINT`` to *process*'s process group when available, else *process*."""
     try:
-        process.send_signal(signal.SIGINT)
+        if hasattr(os, "killpg") and process.pid > 1:  # pragma: only-on posix
+            os.killpg(process.pid, signal.SIGINT)
+        else:
+            process.send_signal(signal.SIGINT)
     except OSError:
         pass
 
@@ -126,9 +231,19 @@ def run_graceful_child(
     err_stream: TextIO | None = None,
 ) -> int:
     """Run *argv* inheriting stdout/stderr with graceful SIGINT forwarding and timeout."""
-    process = popen(list(argv))
     try:
-        return process.wait(timeout=timeout)
+        process = popen(list(argv))
+    except OSError as error:
+        err = sys.stderr if err_stream is None else err_stream
+        cmd = argv[0] if argv else "<empty>"
+        print(
+            f"lyricsmith: could not execute {cmd}: {type(error).__name__}",
+            file=err,
+            flush=True,
+        )
+        return 2
+    try:
+        return _normalize_exit_code(process.wait(timeout=timeout))
     except KeyboardInterrupt:
         settle_child(
             process,
@@ -148,16 +263,15 @@ def run_graceful_child(
         )
         err = sys.stderr if err_stream is None else err_stream
         print(f"lyricsmith: timed out after {int(timeout)}s", file=err, flush=True)
-        return code if code not in (None, 0) else 1
+        return _normalize_exit_code(code) if code not in (None, 0) else 1
 
 
 def _pump_stream(
     pipe: TextIO | None,
     sink: TextIO,
-    head: list[str],
-    tail: deque[str],
+    buf: _CaptureBuffer,
 ) -> None:
-    """Echo *pipe* lines to *sink* while keeping bounded *head* and *tail* buffers."""
+    """Echo *pipe* lines to *sink* while keeping bounded head and tail buffers."""
     if pipe is None:  # pragma: no cover - guarded by subprocess.PIPE
         return
     sink_open = True
@@ -169,11 +283,7 @@ def _pump_stream(
                     sink.flush()
                 except (OSError, ValueError):
                     sink_open = False
-            line = raw.rstrip("\r\n")
-            if len(head) < MAX_CAPTURED_LINES:
-                head.append(line)
-            else:
-                tail.append(line)
+            buf.append(raw.rstrip("\r\n"))
     finally:
         pipe.close()
 
@@ -204,18 +314,20 @@ def run_streaming_child(
     else:
         kwargs["start_new_session"] = True
     process = subprocess.Popen(list(argv), **kwargs)  # type: ignore[call-overload]
-    stdout_head: list[str] = []
-    stdout_tail: deque[str] = deque(maxlen=MAX_TAIL_LINES)
-    stderr_head: list[str] = []
-    stderr_tail: deque[str] = deque(maxlen=MAX_TAIL_LINES)
+    stdout_buf = _CaptureBuffer()
+    stderr_buf = _CaptureBuffer()
 
     t_out = threading.Thread(
-        target=_pump_stream, args=(process.stdout, out, stdout_head, stdout_tail)
+        target=_pump_stream,
+        args=(process.stdout, out, stdout_buf),
+        daemon=True,
     )
     t_out.start()
     t_err = (
         threading.Thread(
-            target=_pump_stream, args=(process.stderr, err, stderr_head, stderr_tail)
+            target=_pump_stream,
+            args=(process.stderr, err, stderr_buf),
+            daemon=True,
         )
         if capture_stderr
         else None
@@ -223,15 +335,15 @@ def run_streaming_child(
     if t_err is not None:
         t_err.start()
     try:
-        code = process.wait(timeout=timeout)
+        code = _normalize_exit_code(process.wait(timeout=timeout))
     except KeyboardInterrupt:
         settle_child(process, stop_grace_s, kill_wait_s)
         code = EXIT_INTERRUPTED
     except subprocess.TimeoutExpired:
         killed = settle_child(process, stop_grace_s, kill_wait_s)
         print(f"lyricsmith: timed out after {int(timeout)}s", file=err, flush=True)
-        code = killed if killed not in (None, 0) else 1
+        code = _normalize_exit_code(killed) if killed not in (None, 0) else 1
     t_out.join(timeout=kill_wait_s)
     if t_err is not None:
         t_err.join(timeout=kill_wait_s)
-    return code, [*stdout_head, *stdout_tail], [*stderr_head, *stderr_tail]
+    return code, stdout_buf.snapshot(), stderr_buf.snapshot()

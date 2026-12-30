@@ -131,6 +131,10 @@ def format_report(report: HearReport) -> str:
         lines += _estimate_lines(report.estimate, report.left_out)
     lines += _shift_lines(report)
     lines.append(f"log records in no strata row: {approximate(report.outside)}")
+    if report.duplicates:
+        lines.append(
+            f"duplicate hearing records ignored: {approximate(report.duplicates)}"
+        )
     lines.append(f"log files unreadable: {approximate(len(report.problems))}")
     if report.comparison is not None and other is not None:
         lines += _comparison_lines(report.comparison, model, other)

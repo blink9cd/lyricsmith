@@ -72,3 +72,47 @@ class DiscoverTest(fixtures.IsolatedCase):
             lpm.discover(argparse.Namespace(album=folder), notices.append)
         self.assertEqual(len(notices), 1)
         self.assertIn("a symbolic link or junction is not followed", notices[0])
+
+
+class CheckedCoolingTest(fixtures.IsolatedCase):
+    """Cooling or stopped sources suppress stamping 'not found' in checked.json."""
+
+    def test_cooling_or_stopped_source_disables_record_not_found(self) -> None:
+        from datetime import datetime, timezone
+        from lyrics_records import CoolingState, GeniusState
+
+        for state, expected in (
+            (CoolingState.ON, True),
+            (CoolingState.COOLING_DOWN, False),
+            (CoolingState.STOPPED, False),
+        ):
+            with self.subTest(state=state):
+                chosen = mock.Mock()
+                chosen.reader.side_effect = lambda src, _tbl, s=state: (
+                    (lambda: s)
+                    if src is Source.YOUTUBE_MUSIC
+                    else (lambda: CoolingState.ON)
+                )
+                asked = lpm.AskedProviders(GeniusState.ABSENT, "absent", chosen, {})
+                args = argparse.Namespace(
+                    offline=False,
+                    only_providers=None,
+                    lang="eng",
+                    no_genius=False,
+                    no_netease=False,
+                    no_bandcamp=False,
+                    no_youtube_music=False,
+                    no_tekstowo=False,
+                )
+                with mock.patch.object(lpm.lyrics_checked, "record_album_run") as rec:
+                    lpm._maybe_record_checked(
+                        args,
+                        self.tmp,
+                        (),
+                        asked=asked,
+                        now=datetime(2026, 10, 25, tzinfo=timezone.utc),
+                        environ={},
+                        notice=lambda _m: None,
+                    )
+                rec.assert_called_once()
+                self.assertEqual(rec.call_args.kwargs["record_not_found"], expected)

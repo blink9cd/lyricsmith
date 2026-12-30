@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lyricsmith"
-version = "0.9.1"
+version = "0.9.2"
 description = "Find, check, transcribe, time, and fetch lyrics: album, sweep, transcribe, sync, and fetch."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -19,13 +19,14 @@ requires-python = ">=3.12"
 # Each pinned to one exact release, so every install resolves the same code. Each
 # version's license was read from its own package metadata when pinned: mutagen
 # GPL-2.0-or-later, requests Apache-2.0, urllib3 MIT, lyricsgenius MIT. A license can
-# change between versions, so re-read it on every bump. transcribe needs none of them:
-# whisper.cpp is a program it runs, not a Python dependency.
+# change between versions, so re-read it on every bump. Full-mix transcribe needs none
+# of them (whisper.cpp is a program it runs, not a Python dependency); its optional
+# --embed / --changed-list flags run `album --offline`, which needs these packages.
 dependencies = [
   # Reads and writes ID3 tags (SYLT / USLT), Vorbis comments, MP4 atoms, and track duration.
   "mutagen==1.48.1",
-  # The HTTP client album asks LRCLIB and NetEase with, directly; lyricsgenius requires
-  # it too.
+  # The HTTP client album and fetch ask LRCLIB and NetEase with, directly; lyricsgenius
+  # requires it too.
   "requests==2.34.2",
   # requests' transport, pinned because the reply-size cap relies on its bounded
   # streaming decompression (2.6 and later inflate no more than a read asks for), and
@@ -43,7 +44,7 @@ test = ["hypothesis==6.165.10"]
 # The packages sync's child process imports directly, each at the exact version
 # sync/requirements-sync.txt pins. That file stays the documented install route, because
 # it pins the whole resolved stack, not just these five; this extra only declares sync's
-# direct imports. Neither the suites nor the other three tools install it.
+# direct imports. Neither the suites nor the other four tools install it.
 sync = [
   "demucs==4.1.0",
   "numpy==2.5.4",
@@ -80,6 +81,7 @@ shared_libraries = [
   "nested_checkout",
   "tool_subdirs",
   "signed_app",
+  "status_report",
 ]
 
 [tool.setuptools]
@@ -154,6 +156,7 @@ mypy_path = [
   "$MYPY_CONFIG_FILE_DIR/venv_prune",
   "$MYPY_CONFIG_FILE_DIR/nested_checkout",
   "$MYPY_CONFIG_FILE_DIR/tool_subdirs",
+  "$MYPY_CONFIG_FILE_DIR/status_report",
   "$MYPY_CONFIG_FILE_DIR/lyricsmith_project",
   "$MYPY_CONFIG_FILE_DIR/lyricsmith_project/src",
   "$MYPY_CONFIG_FILE_DIR/album",
@@ -208,7 +211,8 @@ exclude = [
 # Kept because album/tests/test_env_declared.py reads it: that test fails unless this list
 # and the project's environment reads, by literal or module-level constant, agree. Each
 # variable here changes which tests run: LYRICSMITH_OFFLINE skips album's live LRCLIB,
-# NetEase, Bandcamp, YouTube Music, and Tekstowo tests; CI set to "true" on Windows runs
+# NetEase, Bandcamp, YouTube Music, and Tekstowo tests as well as live host-binary
+# tests; CI set to "true" on Windows runs
 # album's guard that the link proofs ran rather than skipped; and LYRICSMITH_TEST_LIBRARY
 # names the library sync's live hearing test copies a track from, so a run without it
 # skips that test.

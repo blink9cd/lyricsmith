@@ -6,7 +6,6 @@ import contextlib
 import io
 import random
 import socket
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,9 +31,36 @@ SOCKET_POINTS: tuple[tuple[object, str], ...] = (
     (socket.socket, "connect_ex"),
     (socket.socket, "sendto"),
     (socket.socket, "sendmsg"),
+    (socket.socket, "bind"),
     (socket, "create_connection"),
+    (socket, "create_server"),
     (socket, "getaddrinfo"),
+    (socket, "gethostbyname"),
+    (socket, "gethostbyname_ex"),
+    (socket, "gethostbyaddr"),
+    (socket, "getnameinfo"),
 )
+
+
+class _FakeStream:
+    """Minimal BoundedStream stand-in for `decoded_bytes` tests."""
+
+    def __init__(self, stdout: bytes, returncode: int = 0, stderr: bytes = b"") -> None:
+        self._buf = stdout
+        self._pos = 0
+        self.returncode = returncode
+        self.stderr = stderr
+
+    def __enter__(self) -> _FakeStream:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        pass
+
+    def read(self, size: int) -> bytes:
+        chunk = self._buf[self._pos : self._pos + size]
+        self._pos += len(chunk)
+        return chunk
 
 
 class DecodeTest(unittest.TestCase):
@@ -54,10 +80,9 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("-ar") + 1], str(ls.MIX_RATE))
 
     def test_decoded_bytes_returns_stdout_and_passes_bounds(self) -> None:
-        done = subprocess.CompletedProcess(["ffmpeg"], 0, stdout=b"pcm", stderr=b"")
         with (
             mock.patch.object(
-                bounded_run, "run_bounded_bytes", return_value=done
+                bounded_run, "stream_bounded", return_value=_FakeStream(b"pcm")
             ) as run,
             mock.patch.object(
                 lyricsmith_project, "enforced_memory_limit", return_value=123
@@ -66,6 +91,16 @@ class DecodeTest(unittest.TestCase):
             self.assertEqual(ls.decoded_bytes(TRACK), b"pcm")
         self.assertEqual(run.call_args.kwargs["timeout"], ls.DECODE_TIMEOUT_S)
         self.assertEqual(run.call_args.kwargs["memory_limit"], 123)
+
+    def test_decoded_bytes_rejects_output_exceeding_cap(self) -> None:
+        with (
+            mock.patch.object(ls, "MAX_DECODED_BYTES", 4),
+            mock.patch.object(
+                bounded_run, "stream_bounded", return_value=_FakeStream(b"12345")
+            ),
+            self.assertRaisesRegex(ls.DecodeError, "exceeded 4 bytes"),
+        ):
+            ls.decoded_bytes(TRACK)
 
     def test_decoded_bytes_reports_memory_limit_and_watch_failure(self) -> None:
         limit = ls.DECODE_MEMORY_LIMIT
@@ -79,25 +114,23 @@ class DecodeTest(unittest.TestCase):
         for exc, fragment in cases:
             with (
                 self.subTest(exc=type(exc).__name__),
-                mock.patch.object(bounded_run, "run_bounded_bytes", side_effect=exc),
+                mock.patch.object(bounded_run, "stream_bounded", side_effect=exc),
                 self.assertRaisesRegex(ls.DecodeError, fragment),
             ):
                 ls.decoded_bytes(TRACK)
 
     def test_decoded_bytes_reports_nonzero_exit_with_and_without_stderr(self) -> None:
-        noisy = subprocess.CompletedProcess(
-            ["ffmpeg"], 1, stdout=b"", stderr=b"a\n\nb\nc\nd\ne\n"
-        )
+        noisy = _FakeStream(b"", returncode=1, stderr=b"a\n\nb\nc\nd\ne\n")
         with (
-            mock.patch.object(bounded_run, "run_bounded_bytes", return_value=noisy),
+            mock.patch.object(bounded_run, "stream_bounded", return_value=noisy),
             self.assertRaises(ls.DecodeError) as caught,
         ):
             ls.decoded_bytes(TRACK)
         self.assertEqual(str(caught.exception).splitlines()[1:], ["b", "c", "d", "e"])
 
-        quiet = subprocess.CompletedProcess(["ffmpeg"], 2, stdout=b"", stderr=b"  \n")
+        quiet = _FakeStream(b"", returncode=2, stderr=b"  \n")
         with (
-            mock.patch.object(bounded_run, "run_bounded_bytes", return_value=quiet),
+            mock.patch.object(bounded_run, "stream_bounded", return_value=quiet),
             self.assertRaisesRegex(ls.DecodeError, "no error output"),
         ):
             ls.decoded_bytes(TRACK)
@@ -106,7 +139,6 @@ class DecodeTest(unittest.TestCase):
         import os
 
         seen_env: list[dict[str, str] | None] = []
-        ok = subprocess.CompletedProcess(["ffmpeg"], 0, b"\x00" * 8, b"")
 
         def fake_run(
             argv: list[str],
@@ -114,16 +146,16 @@ class DecodeTest(unittest.TestCase):
             timeout: float,
             memory_limit: int | None = None,
             env: dict[str, str] | None = None,
-        ) -> subprocess.CompletedProcess[bytes]:
+        ) -> _FakeStream:
             seen_env.append(env)
-            return ok
+            return _FakeStream(b"\x00" * 8)
 
         with (
             mock.patch.dict(
                 os.environ,
                 {"GENIUS_ACCESS_TOKEN": "not-a-real-key", "LYRICSMITH_KEEP": "1"},
             ),
-            mock.patch.object(bounded_run, "run_bounded_bytes", side_effect=fake_run),
+            mock.patch.object(bounded_run, "stream_bounded", side_effect=fake_run),
         ):
             raw = ls.decoded_bytes(TRACK)
         self.assertEqual(raw, b"\x00" * 8)

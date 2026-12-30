@@ -303,6 +303,7 @@ bound (as its platform table says), so there the call is bounded in time only.
 | `0` | every file transcribed, overwritten, skipped (a linked one among them), refused, or left `under the floor` (and `--embed`, if given, succeeded); under `fetch-models`, every model present or downloaded |
 | `1` | any file failed (an output pair another file already claims, or a name that is not a regular file, among them), a folder under `--path` could not be read, or `--embed` failed; under `fetch-models`, any model failed |
 | `2` | a setup error found before any file is touched: no working `whisper-cli` (missing, unreadable, not executable, or printing no version), a missing or unreadable model, a `--path` that does not exist, cannot be read, is not a folder or a regular file, or names a `.lrc` or `.txt`, or an unusable option value (`--extensions lrc`, `txt`, or `ttml` among them) |
+| `130` | interrupted with Ctrl-C |
 
 A shared library or a sibling tool's module that cannot be located, or that a same-named
 module would shadow, also exits `2`, before anything runs: see *Exit codes* in

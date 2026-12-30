@@ -1,8 +1,9 @@
 """The real whisper-cli on its own bundled sample, with the real models.
 
-Skips, with the reason, when whisper-cli, its bundled jfk.wav or either model is absent,
-so a machine without whisper.cpp still gates. Under a logging stand-in for whisper-cli
-no jfk.wav sits beside it, so the test skips without calling it.
+Skips, with the reason, when LYRICSMITH_OFFLINE=1 or when whisper-cli, its bundled
+jfk.wav, or either model is absent, so an offline run or a machine without whisper.cpp
+still gates. Under a logging stand-in for whisper-cli no jfk.wav sits beside it, so the
+test skips without calling it.
 Reads the real per-user model folder; writes only into a temporary folder.
 """
 
@@ -36,19 +37,21 @@ def bundled_sample() -> Path | None:
     return sample if sample.is_file() else None
 
 
-SAMPLE = bundled_sample()
+#: Skip live whisper-cli checks when LYRICSMITH_OFFLINE=1 is set.
+_OFFLINE = os.environ.get("LYRICSMITH_OFFLINE") == "1"
+SAMPLE = None if _OFFLINE else bundled_sample()
 MODEL_DIR = at_models.default_model_dir(sys.platform, os.environ, Path.home())
 #: The default run's two models: no transcribe run hears with large-v3.
-MODELS_PRESENT = all(
+MODELS_PRESENT = not _OFFLINE and all(
     (MODEL_DIR / model_file.name).is_file()
     for model_file in at_models.run_models(at_models.WHISPER_MODEL_NAME)
 )
 
 
 @unittest.skipUnless(
-    SAMPLE is not None and MODELS_PRESENT,
-    "needs whisper-cli with its bundled jfk.wav and both models in the per-user model "
-    "folder (transcribe.py --mode fetch-models)",
+    not _OFFLINE and SAMPLE is not None and MODELS_PRESENT,
+    "LYRICSMITH_OFFLINE=1, or needs whisper-cli with its bundled jfk.wav and both "
+    "models in the per-user model folder (transcribe.py --mode fetch-models)",
 )
 class LiveWhisperTest(unittest.TestCase):
     def test_the_bundled_sample_transcribes_and_is_labeled(self) -> None:

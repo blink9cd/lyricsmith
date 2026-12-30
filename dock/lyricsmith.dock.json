@@ -20,25 +20,18 @@
         "template": "{got} got lyrics, {removed} removed, {kept} kept, {look} {look:needs|need} a look"
       },
       "progress": {"pattern": "^track (?P<done>\\d+) of (?P<total>\\d+)$", "template": "track {done} of {total}"},
-      "stop": {"signal": "SIGINT", "grace_seconds": 360}
-    },
-    "undo": {
-      "label": "Undo",
-      "symbol": "arrow.uturn.backward",
-      "command": ["{python}", "./dock.py", "--dispatch", "undo", "--item", "{item}", "{settings}"],
-      "timeout_seconds": 600,
-      "offered_on": ["run", "undo", "sync", "words", "strip", "check", "compare"],
-      "summary": {
-        "pattern": "^undone (?P<undone>\\d+) · already undone (?P<already>\\d+) · errors (?P<errors>\\d+)",
-        "sums": {"look": ["errors"]},
-        "template": "{undone} {undone:track|tracks} restored, {errors} {errors:error|errors}"
-      },
       "stop": {"signal": "SIGINT", "grace_seconds": 360},
-      "confirm": "Undo the newest Find lyrics run on {item_name}? Each track's lyrics, and any sidecar files the run wrote or removed, go back to how they were before it. Word times that no longer match the lyrics are removed."
+      "callouts": [
+        {"field": "flagged", "tone": "review", "action": "check", "text": "{flagged} {flagged:track|tracks} flagged: check or compare sources"},
+        {"field": "unsynced", "tone": "info", "action": "sync", "text": "{unsynced} untimed {unsynced:track|tracks}: Sync timing can align them"},
+        {"field": "errors", "tone": "review", "text": "{errors} {errors:error|errors}: see details below"}
+      ]
     },
     "sync": {
       "label": "Sync timing",
       "symbol": "metronome",
+      "group": "Timing",
+      "group_symbol": "metronome",
       "command": ["{python:sync}", "./dock.py", "--dispatch", "sync", "--item", "{item}", "{settings}"],
       "timeout_seconds": 7200,
       "progress": {"pattern": "^track (?P<done>\\d+) of (?P<total>\\d+)$", "template": "track {done} of {total}"},
@@ -49,7 +42,12 @@
         "template": "{timed} {timed:track|tracks} timed, {look} {look:needs|need} a look"
       },
       "stop": {"signal": "SIGINT", "grace_seconds": 360},
-      "offer_when": {"field": "unsynced", "above": 0, "reason": "No track got lyrics in this run"},
+      "offer_without_record": true,
+      "offer_when": {"field": "unsynced", "above": 0, "reason": "No track got untimed lyrics in this run"},
+      "callouts": [
+        {"field": "low_conf", "tone": "review", "text": "{low_conf} low-confidence {low_conf:track|tracks}: time by hand or transcribe"},
+        {"field": "not_sung", "tone": "review", "text": "{not_sung} {not_sung:track|tracks} not sung: review or mark in skip list"}
+      ],
       "record": {"pattern": "^record: (?P<dir>\\.lyricsmith/sync/[^/\\s]+)/", "file": "record.json"},
       "tracks": {
         "schema": {"field": "schema", "equals": 1},
@@ -74,6 +72,7 @@
     "words": {
       "label": "Word times",
       "symbol": "textformat.size",
+      "group": "Timing",
       "command": ["{python:sync}", "./dock.py", "--dispatch", "words", "--item", "{item}", "{settings}"],
       "timeout_seconds": 7200,
       "progress": {"pattern": "^track (?P<done>\\d+) of (?P<total>\\d+)$", "template": "track {done} of {total}"},
@@ -84,7 +83,12 @@
         "template": "{timed} {timed:track|tracks} timed, word times added to {added} timed before, {look} {look:needs|need} a look"
       },
       "stop": {"signal": "SIGINT", "grace_seconds": 360},
-      "offered_on": ["run", "sync", "words"],
+      "offer_without_record": true,
+      "offered_on": "*",
+      "callouts": [
+        {"field": "low_conf", "tone": "review", "text": "{low_conf} low-confidence {low_conf:track|tracks}: time by hand or transcribe"},
+        {"field": "not_sung", "tone": "review", "text": "{not_sung} {not_sung:track|tracks} not sung: review or mark in skip list"}
+      ],
       "record": {"pattern": "^record: (?P<dir>\\.lyricsmith/sync/[^/\\s]+)/", "file": "record.json"},
       "tracks": {
         "schema": {"field": "schema", "equals": 1},
@@ -106,29 +110,47 @@
         "reasons": [{"path": "reason", "text": "{line}"}]
       }
     },
-    "accept": {
-      "label": "Accept",
-      "symbol": "checkmark.circle",
-      "command": ["{python}", "./dock.py", "--dispatch", "accept", "--item", "{item}"],
-      "timeout_seconds": 600,
-      "offered_on": ["run", "undo", "sync", "words", "strip", "prune", "check", "compare"],
+    "transcribe": {
+      "label": "Transcribe",
+      "symbol": "waveform",
+      "group": "Timing",
+      "command": ["{python}", "./dock.py", "--dispatch", "transcribe", "--item", "{item}", "{settings}"],
+      "timeout_seconds": 7200,
+      "offer_without_record": true,
+      "offered_on": "*",
       "summary": {
-        "pattern": "^removed (?P<removed>\\d+) · at risk (?P<at_risk>\\d+) · errors (?P<errors>\\d+)$|^[^\\r\\n:]+? accept: .* has no run$",
-        "sums": {"look": ["errors"]},
-        "defaults": {"removed": "0", "at_risk": "0", "errors": "0"},
-        "template": "{removed} {removed:run|runs} accepted, {at_risk} at risk, {errors} {errors:error|errors}"
+        "pattern": "^transcribed (?P<transcribed>\\d+), overwritten (?P<overwritten>\\d+), skipped (?P<skipped>\\d+), refused (?P<refused>\\d+), failed (?P<failed>\\d+), linked (?P<linked>\\d+), under the floor (?P<under_floor>\\d+)$",
+        "sums": {"look": ["refused", "failed", "under_floor"]},
+        "template": "{transcribed} transcribed, {overwritten} overwritten, {look} {look:needs|need} a look"
       },
       "stop": {"signal": "SIGINT", "grace_seconds": 360},
-      "confirm": "Accept and remove .lyricsmith/ backups for {item_name}'s album? Undo will no longer be available for any run in that album. Use More -> Preview accept first to inspect at-risk tracks."
+      "confirm": "Transcribe vocals for {item_name} and embed lyrics? Tracks that already have lyrics are skipped."
+    },
+    "undo": {
+      "label": "Undo",
+      "symbol": "arrow.uturn.backward",
+      "group": "Undo",
+      "group_symbol": "arrow.uturn.backward",
+      "command": ["{python}", "./dock.py", "--dispatch", "undo", "--item", "{item}", "{settings}"],
+      "timeout_seconds": 600,
+      "offer_without_record": true,
+      "offered_on": "*",
+      "summary": {
+        "pattern": "^undone (?P<undone>\\d+) · already undone (?P<already>\\d+) · errors (?P<errors>\\d+)",
+        "sums": {"look": ["errors"]},
+        "template": "{undone} {undone:track|tracks} restored, {errors} {errors:error|errors}"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 360},
+      "confirm": "Undo the newest Find lyrics run on {item_name}? Each track's lyrics, and any sidecar files the run wrote or removed, go back to how they were before it. Word times that no longer match the lyrics are removed."
     },
     "accept-preview": {
       "label": "Preview accept",
       "symbol": "eye",
-      "group": "More",
-      "group_symbol": "ellipsis.circle",
+      "group": "Undo",
       "command": ["{python}", "./dock.py", "--dispatch", "accept-preview", "--item", "{item}"],
       "timeout_seconds": 600,
-      "offered_on": ["run", "undo", "sync", "words", "strip", "prune", "check", "compare"],
+      "offer_without_record": true,
+      "offered_on": "*",
       "summary": {
         "pattern": "^would remove (?P<would_remove>\\d+) · at risk (?P<at_risk>\\d+) · errors (?P<errors>\\d+)$|^[^\\r\\n:]+? accept: .* has no run$",
         "sums": {"look": ["at_risk", "errors"]},
@@ -137,28 +159,35 @@
       },
       "stop": {"signal": "SIGINT", "grace_seconds": 60}
     },
-    "strip": {
-      "label": "Strip lyrics",
-      "symbol": "trash",
-      "group": "More",
-      "command": ["{python}", "./dock.py", "--dispatch", "strip", "--item", "{item}", "{settings}"],
+    "accept": {
+      "label": "Accept",
+      "symbol": "checkmark.circle",
+      "group": "Undo",
+      "command": ["{python}", "./dock.py", "--dispatch", "accept", "--item", "{item}"],
       "timeout_seconds": 600,
-      "offered_on": ["run", "undo", "sync", "words", "strip", "check", "compare"],
+      "offer_without_record": true,
+      "offered_on": "*",
       "summary": {
-        "pattern": "^stripped (?P<stripped>\\d+) · errors (?P<errors>\\d+)$",
-        "sums": {"look": ["errors"]},
-        "template": "{stripped} stripped, {errors} {errors:error|errors}"
+        "pattern": "^removed (?P<removed>\\d+) · at risk (?P<at_risk>\\d+) · errors (?P<errors>\\d+)$|^[^\\r\\n:]+? accept: .* has no run$",
+        "sums": {"look": ["at_risk", "errors"]},
+        "defaults": {"removed": "0", "at_risk": "0", "errors": "0"},
+        "template": "{removed} {removed:run|runs} accepted, {at_risk} at risk, {errors} {errors:error|errors}"
       },
       "stop": {"signal": "SIGINT", "grace_seconds": 360},
-      "confirm": "Strip lyrics frames and sidecar files from {item_name}? A backup is saved for Undo."
+      "callouts": [
+        {"field": "at_risk", "tone": "review", "text": "{at_risk} at-risk {at_risk:track|tracks} noted during accept: see details below"},
+        {"field": "errors", "tone": "review", "text": "{errors} {errors:error|errors}: see details below"}
+      ],
+      "confirm": "Accept and remove .lyricsmith/ backups for {item_name}'s album? This applies to the whole album (even for a single-track drop), and Undo will no longer be available. Use Undo → Preview accept first to inspect at-risk tracks."
     },
     "prune": {
       "label": "Prune backups",
       "symbol": "scissors",
-      "group": "More",
+      "group": "Undo",
       "command": ["{python}", "./dock.py", "--dispatch", "prune", "--item", "{item}"],
       "timeout_seconds": 600,
-      "offered_on": ["run", "undo", "sync", "words", "strip", "prune", "check", "compare"],
+      "offer_without_record": true,
+      "offered_on": "*",
       "summary": {
         "pattern": "^(?:removed (?P<removed>\\d+) · kept (?P<kept>\\d+) · errors (?P<errors>\\d+)|[^\\r\\n:]+? prune: no run folders under .*)$",
         "sums": {"look": ["errors"]},
@@ -166,15 +195,18 @@
         "template": "{removed} pruned, {kept} kept, {errors} {errors:error|errors}"
       },
       "stop": {"signal": "SIGINT", "grace_seconds": 60},
-      "confirm": "Prune unneeded .lyricsmith/ run folders in {item_name}?"
+      "confirm": "Prune unneeded .lyricsmith/ run folders in {item_name}'s album? This applies to the whole album (even for a single-track drop)."
     },
     "check": {
       "label": "Check lyrics",
       "symbol": "checklist",
       "group": "More",
+      "group_symbol": "ellipsis.circle",
+      "subgroup": "Inspect",
       "command": ["{python}", "./dock.py", "--dispatch", "check", "--item", "{item}"],
       "timeout_seconds": 600,
-      "offered_on": ["run", "undo", "sync", "words", "strip", "check", "compare"],
+      "offer_without_record": true,
+      "offered_on": "*",
       "summary": {
         "pattern": "^passed (?P<passed>\\d+) · flagged (?P<flagged>\\d+) · skipped (?P<skipped>\\d+) · not checked (?P<not_checked>\\d+) · errors (?P<errors>\\d+)$",
         "sums": {"look": ["flagged", "errors"]},
@@ -186,29 +218,34 @@
       "label": "Compare sources",
       "symbol": "arrow.left.arrow.right",
       "group": "More",
+      "subgroup": "Inspect",
       "command": ["{python}", "./dock.py", "--dispatch", "compare", "--item", "{item}", "{settings}"],
       "timeout_seconds": 1800,
-      "offered_on": ["run", "undo", "sync", "words", "strip", "check", "compare"],
+      "offer_without_record": true,
+      "offered_on": "*",
       "summary": {
         "pattern": "^agrees (?P<agrees>\\d+) · flagged (?P<flagged>\\d+) · no second source (?P<no_second>\\d+) · errors (?P<errors>\\d+) · not judged (?P<not_judged>\\d+)",
         "sums": {"look": ["flagged", "errors"]},
-        "template": "{agrees} agree, {flagged} flagged, {errors} {errors:error|errors}"
+        "template": "{agrees} agree, {flagged} flagged, {no_second} no second source, {not_judged} not judged, {errors} {errors:error|errors}"
       },
       "stop": {"signal": "SIGINT", "grace_seconds": 360}
     },
-    "transcribe": {
-      "label": "Transcribe",
-      "symbol": "waveform",
+    "strip": {
+      "label": "Strip lyrics",
+      "symbol": "trash",
       "group": "More",
-      "command": ["{python}", "./dock.py", "--dispatch", "transcribe", "--item", "{item}", "{settings}"],
-      "timeout_seconds": 7200,
-      "offered_on": ["run", "undo", "sync", "words", "strip", "check", "compare", "transcribe"],
+      "subgroup": "Cleanup",
+      "command": ["{python}", "./dock.py", "--dispatch", "strip", "--item", "{item}", "{settings}"],
+      "timeout_seconds": 600,
+      "offer_without_record": true,
+      "offered_on": "*",
       "summary": {
-        "pattern": "^transcribed (?P<transcribed>\\d+), overwritten (?P<overwritten>\\d+), skipped (?P<skipped>\\d+), refused (?P<refused>\\d+), failed (?P<failed>\\d+), linked (?P<linked>\\d+), under the floor (?P<under_floor>\\d+)$",
-        "sums": {"look": ["refused", "failed", "under_floor"]},
-        "template": "{transcribed} transcribed, {overwritten} overwritten, {look} {look:needs|need} a look"
+        "pattern": "^stripped (?P<stripped>\\d+) · errors (?P<errors>\\d+)$",
+        "sums": {"look": ["errors"]},
+        "template": "{stripped} stripped, {errors} {errors:error|errors}"
       },
-      "stop": {"signal": "SIGINT", "grace_seconds": 360}
+      "stop": {"signal": "SIGINT", "grace_seconds": 360},
+      "confirm": "Strip lyrics frames and sidecar files from {item_name}? A backup is saved for Undo."
     },
     "doctor": {
       "label": "Doctor",
@@ -231,6 +268,7 @@
       "requires_setting": false,
       "group": "Setup",
       "group_symbol": "wrench.and.screwdriver",
+      "subgroup": "Models",
       "command": ["{python}", "./dock.py", "--dispatch", "setup-models"],
       "timeout_seconds": 3600,
       "summary": {
@@ -246,6 +284,7 @@
       "scope": "global",
       "requires_setting": false,
       "group": "Setup",
+      "subgroup": "Models",
       "command": ["{python}", "./dock.py", "--dispatch", "fetch-large-model"],
       "timeout_seconds": 14400,
       "summary": {
@@ -256,12 +295,93 @@
       "stop": {"signal": "SIGINT", "grace_seconds": 60},
       "confirm": "Download ggml-large-v3.bin (about 3.1 GB) for whisper-cli hearing? This may take a while."
     },
+    "apply-config-settings": {
+      "label": "Save config settings",
+      "symbol": "square.and.arrow.down",
+      "scope": "global",
+      "requires_setting": false,
+      "group": "Setup",
+      "subgroup": "Config",
+      "command": ["{python}", "./dock.py", "--dispatch", "apply-config-settings", "{settings}"],
+      "timeout_seconds": 60,
+      "summary": {
+        "pattern": "^config-settings: (?P<updated>\\d+) updated · (?P<failed>\\d+) failed$",
+        "sums": {"look": ["failed"]},
+        "template": "{updated} updated, {failed} failed"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 15}
+    },
+    "clear-no-lyrics-genres": {
+      "label": "Clear no-lyrics genres",
+      "symbol": "xmark.circle",
+      "scope": "global",
+      "requires_setting": false,
+      "group": "Setup",
+      "subgroup": "Config",
+      "command": ["{python}", "./dock.py", "--dispatch", "apply-config-settings", "--clear-no-lyrics-genres"],
+      "timeout_seconds": 60,
+      "summary": {
+        "pattern": "^config-settings: (?P<updated>\\d+) updated · (?P<failed>\\d+) failed$",
+        "sums": {"look": ["failed"]},
+        "template": "{updated} updated, {failed} failed"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 15}
+    },
+    "clear-tag-refresh-script": {
+      "label": "Clear tag-refresh script",
+      "symbol": "xmark.circle",
+      "scope": "global",
+      "requires_setting": false,
+      "group": "Setup",
+      "subgroup": "Config",
+      "command": ["{python}", "./dock.py", "--dispatch", "apply-config-settings", "--clear-tag-refresh-script"],
+      "timeout_seconds": 60,
+      "summary": {
+        "pattern": "^config-settings: (?P<updated>\\d+) updated · (?P<failed>\\d+) failed$",
+        "sums": {"look": ["failed"]},
+        "template": "{updated} updated, {failed} failed"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 15}
+    },
+    "clear-auto-tag-refresh": {
+      "label": "Clear auto tag refresh",
+      "symbol": "xmark.circle",
+      "scope": "global",
+      "requires_setting": false,
+      "group": "Setup",
+      "subgroup": "Config",
+      "command": ["{python}", "./dock.py", "--dispatch", "apply-config-settings", "--clear-auto-tag-refresh"],
+      "timeout_seconds": 60,
+      "summary": {
+        "pattern": "^config-settings: (?P<updated>\\d+) updated · (?P<failed>\\d+) failed$",
+        "sums": {"look": ["failed"]},
+        "template": "{updated} updated, {failed} failed"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 15}
+    },
+    "apply-sync-python": {
+      "label": "Apply sync Python",
+      "symbol": "terminal",
+      "scope": "global",
+      "requires_setting": false,
+      "group": "Setup",
+      "subgroup": "Config",
+      "command": ["{python}", "./dock.py", "--dispatch", "apply-sync-python", "{settings}"],
+      "timeout_seconds": 120,
+      "summary": {
+        "pattern": "^sync-python: (?P<status>ok|failed)$",
+        "sums": {},
+        "template": "sync interpreter: {status}"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 15}
+    },
     "fix-config-permissions": {
       "label": "Fix config mode",
       "symbol": "lock.shield",
       "scope": "global",
       "requires_setting": false,
       "group": "Setup",
+      "subgroup": "Config",
       "command": ["{python}", "./dock.py", "--dispatch", "fix-config-permissions"],
       "timeout_seconds": 60,
       "summary": {
@@ -277,6 +397,7 @@
       "scope": "global",
       "requires_setting": false,
       "group": "Setup",
+      "subgroup": "Config",
       "command": ["{python}", "./dock.py", "--dispatch", "repair-config"],
       "timeout_seconds": 60,
       "summary": {
@@ -287,42 +408,13 @@
       "stop": {"signal": "SIGINT", "grace_seconds": 15},
       "confirm": "Move the current config.toml aside as a timestamped backup and create an empty config.toml (mode 0600)?"
     },
-    "apply-sync-python": {
-      "label": "Apply sync Python",
-      "symbol": "terminal",
-      "scope": "global",
-      "requires_setting": false,
-      "group": "Setup",
-      "command": ["{python}", "./dock.py", "--dispatch", "apply-sync-python", "{settings}"],
-      "timeout_seconds": 120,
-      "summary": {
-        "pattern": "^sync-python: (?P<status>ok|failed)$",
-        "sums": {},
-        "template": "sync interpreter: {status}"
-      },
-      "stop": {"signal": "SIGINT", "grace_seconds": 15}
-    },
-    "apply-config-settings": {
-      "label": "Save config settings",
-      "symbol": "square.and.arrow.down",
-      "scope": "global",
-      "requires_setting": false,
-      "group": "Setup",
-      "command": ["{python}", "./dock.py", "--dispatch", "apply-config-settings", "{settings}"],
-      "timeout_seconds": 60,
-      "summary": {
-        "pattern": "^config-settings: (?P<updated>\\d+) updated · (?P<failed>\\d+) failed$",
-        "sums": {"look": ["failed"]},
-        "template": "{updated} updated, {failed} failed"
-      },
-      "stop": {"signal": "SIGINT", "grace_seconds": 15}
-    },
     "trim-history": {
       "label": "Trim history",
       "symbol": "archivebox",
       "scope": "global",
       "requires_setting": false,
       "group": "Setup",
+      "subgroup": "Maintenance",
       "command": ["{python}", "./dock.py", "--dispatch", "trim-history"],
       "timeout_seconds": 60,
       "summary": {
@@ -333,32 +425,17 @@
       "stop": {"signal": "SIGINT", "grace_seconds": 15},
       "confirm": "Move history.jsonl aside as a timestamped backup so the Dock queue starts fresh?"
     },
-    "sweep": {
-      "label": "Sweep library",
-      "symbol": "books.vertical",
-      "scope": "global",
-      "group": "Library",
-      "group_symbol": "books.vertical",
-      "command": ["{python}", "./dock.py", "--dispatch", "sweep", "{settings}"],
-      "timeout_seconds": 14400,
-      "summary": {
-        "pattern": "^(?:sweep: (?P<done>\\d+) done · (?P<errors>\\d+) errors · |.+; albums left: )(?P<left>\\d+)(?: left)?$",
-        "sums": {"look": ["errors", "left"]},
-        "defaults": {"done": "0", "errors": "0"},
-        "template": "{done} done, {errors} {errors:error|errors}, {left} {left:album|albums} left"
-      },
-      "stop": {"signal": "SIGINT", "grace_seconds": 360},
-      "confirm": "Sweep the music library for albums missing synced lyrics? This may take a while."
-    },
     "sweep-survey": {
       "label": "Survey library",
       "symbol": "list.bullet.clipboard",
       "scope": "global",
       "group": "Library",
+      "group_symbol": "books.vertical",
+      "subgroup": "Scan",
       "command": ["{python}", "./dock.py", "--dispatch", "sweep-survey", "{settings}"],
       "timeout_seconds": 1800,
       "summary": {
-        "pattern": "^survey: (?P<albums>\\d+) albums · (?P<to_visit>\\d+) to visit$",
+        "pattern": "^survey: (?P<albums>\\d+) albums · (?P<to_visit>\\d+) to visit(?: · truncated)?$",
         "sums": {"look": ["to_visit"]},
         "template": "{albums} {albums:album|albums}, {to_visit} to visit"
       },
@@ -369,20 +446,40 @@
       "symbol": "speaker.slash",
       "scope": "global",
       "group": "Library",
+      "subgroup": "Scan",
       "command": ["{python}", "./dock.py", "--dispatch", "sweep-silence", "{settings}"],
       "timeout_seconds": 14400,
       "summary": {
-        "pattern": "^silence: (?P<albums>\\d+) albums · (?P<silent>\\d+) silent · (?P<unmeasured>\\d+) unmeasured · (?P<left>\\d+) left$",
-        "sums": {"look": ["silent", "unmeasured", "left"]},
-        "template": "{albums} {albums:album|albums}, {silent} silent, {unmeasured} unmeasured, {left} left"
+        "pattern": "^silence: (?P<albums>\\d+) albums · (?P<silent>\\d+) silent · (?P<unmeasured>\\d+) unmeasured(?: · (?P<skipped>\\d+) skipped)? · (?P<left>\\d+) left$",
+        "sums": {"look": ["silent", "unmeasured", "skipped", "left"]},
+        "defaults": {"skipped": "0"},
+        "template": "{albums} {albums:album|albums}, {silent} silent, {unmeasured} unmeasured, {skipped} skipped, {left} left"
       },
       "stop": {"signal": "SIGINT", "grace_seconds": 360}
+    },
+    "sweep": {
+      "label": "Sweep library",
+      "symbol": "books.vertical",
+      "scope": "global",
+      "group": "Library",
+      "subgroup": "Fix",
+      "command": ["{python}", "./dock.py", "--dispatch", "sweep", "{settings}"],
+      "timeout_seconds": 14400,
+      "summary": {
+        "pattern": "^(?:sweep: (?P<done>\\d+) done · (?P<errors>\\d+) errors(?: · (?P<offline>\\d+) offline)? · |.+; albums left: )(?P<left>\\d+)(?: left)?(?: · truncated)?$",
+        "sums": {"look": ["errors", "offline", "left"]},
+        "defaults": {"done": "0", "errors": "0", "offline": "0"},
+        "template": "{done} done, {errors} {errors:error|errors}, {offline} offline, {left} {left:album|albums} left"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 360},
+      "confirm": "Sweep the music library for albums missing synced lyrics? This may take a while."
     },
     "rescan": {
       "label": "Rescan missing",
       "symbol": "arrow.clockwise",
       "scope": "global",
       "group": "Library",
+      "subgroup": "Fix",
       "command": ["{python}", "./dock.py", "--dispatch", "rescan", "{settings}"],
       "timeout_seconds": 14400,
       "summary": {
@@ -398,14 +495,32 @@
       "symbol": "exclamationmark.magnifyingglass",
       "scope": "global",
       "group": "Library",
+      "subgroup": "Inspect",
       "command": ["{python}", "./dock.py", "--dispatch", "triage", "{settings}"],
       "timeout_seconds": 600,
       "summary": {
-        "pattern": "^triage: (?P<albums>\\d+) albums · (?P<low_confidence>\\d+) low confidence · (?P<not_sung>\\d+) not sung · (?P<flagged>\\d+) flagged · (?P<errors>\\d+) errors$",
-        "sums": {"look": ["low_confidence", "not_sung", "flagged", "errors"]},
-        "template": "{low_confidence} low confidence, {not_sung} not sung, {flagged} flagged, {errors} {errors:error|errors} across {albums} {albums:album|albums}"
+        "pattern": "^triage: (?P<albums>\\d+) albums · (?P<low_confidence>\\d+) low confidence · (?P<not_sung>\\d+) not sung · (?P<flagged>\\d+) flagged · (?P<errors>\\d+) errors(?: · (?P<unreadable>\\d+) unreadable)?$",
+        "sums": {"look": ["low_confidence", "not_sung", "flagged", "errors", "unreadable"]},
+        "defaults": {"unreadable": "0"},
+        "template": "{low_confidence} low confidence, {not_sung} not sung, {flagged} flagged, {errors} {errors:error|errors}, {unreadable} unreadable across {albums} {albums:album|albums}"
       },
       "stop": {"signal": "SIGINT", "grace_seconds": 60}
+    },
+    "sweep-accept": {
+      "label": "Accept all backups",
+      "symbol": "checkmark.circle",
+      "scope": "global",
+      "group": "Library",
+      "subgroup": "Backups",
+      "command": ["{python}", "./dock.py", "--dispatch", "sweep-accept", "{settings}"],
+      "timeout_seconds": 3600,
+      "summary": {
+        "pattern": "^sweep-accept: (?P<cleared>\\d+) cleared · (?P<refused>\\d+) refused · (?P<at_risk>\\d+) at risk · (?P<errors>\\d+) errors$",
+        "sums": {"look": ["refused", "at_risk", "errors"]},
+        "template": "{cleared} cleared, {refused} refused, {at_risk} at risk, {errors} {errors:error|errors}"
+      },
+      "stop": {"signal": "SIGINT", "grace_seconds": 360},
+      "confirm": "Accept and remove .lyricsmith/ backups across the entire music library? Undo will no longer be available for any accepted album."
     }
   },
   "settings": [
@@ -428,8 +543,7 @@
       "key": "tag_refresh_script",
       "label": "tag_refresh script or binary (optional)",
       "group": "Music.app",
-      "kind": "text",
-      "pattern": "^/.*$",
+      "kind": "file",
       "args": {"option": "--tag-refresh-script"},
       "default_hint": "from config.toml or PATH"
     },
@@ -526,8 +640,7 @@
       "key": "sync_python",
       "label": "Sync Python interpreter (apply via Setup)",
       "group": "Sync & Transcribe",
-      "kind": "text",
-      "pattern": "^/.*$",
+      "kind": "file",
       "args": {"option": "--sync-python"},
       "default_hint": "from install-app roles.json"
     },
@@ -535,8 +648,7 @@
       "key": "whisper_cli",
       "label": "whisper-cli path (optional)",
       "group": "Sync & Transcribe",
-      "kind": "text",
-      "pattern": "^/.*$",
+      "kind": "file",
       "args": {"option": "--whisper-cli"},
       "default_hint": "found on PATH"
     },
@@ -551,8 +663,7 @@
       "key": "sync_by_hand_list",
       "label": "By-hand skip list file (optional)",
       "group": "Sync & Transcribe",
-      "kind": "text",
-      "pattern": "^/.*$",
+      "kind": "file",
       "args": {"option": "--by-hand-list"},
       "default_hint": "none"
     },
@@ -560,8 +671,7 @@
       "key": "sync_heard_dir",
       "label": "Heard transcripts folder (optional)",
       "group": "Sync & Transcribe",
-      "kind": "text",
-      "pattern": "^/.*$",
+      "kind": "folder",
       "args": {"option": "--heard-dir"},
       "default_hint": "none"
     },
@@ -664,7 +774,9 @@
     "help_line": "Also in Finder: right-click a folder or audio track, Quick Actions, Lyricsmith: Find lyrics (switch it on once in Customize…)",
     "cover": {
       "files": ["cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.jpeg", "folder.png", "front.jpg", "front.png"],
-      "embedded": true
+      "embedded": true,
+      "row_thumbnail": true,
+      "show_on_finished": true
     }
   },
   "record": {"pattern": "^backup: (?P<dir>\\.lyricsmith/[^/\\s]+)/", "file": "manifest.json"},

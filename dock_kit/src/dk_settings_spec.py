@@ -2,7 +2,7 @@
 
 A manifest may hold a top-level `settings` list, each entry one setting the tool takes:
 its `key`, the form's `label`, the `group` it sits in, its `kind` (`switch`, `choice`,
-`number`, `folder` or `text`), and `args`, how a set value becomes argv. A `choice` names
+`number`, `folder`, `file` or `text`), and `args`, how a set value becomes argv. A `choice` names
 its `choices`, a `number` may give `min`, `max` and `integer`, a `text` a full-match
 `pattern`; any setting may give `default_hint` (display text only) and, except a switch,
 `required`. A top-level `collapsed_groups` list names groups that open collapsed.
@@ -37,7 +37,7 @@ from dk_manifest_fields import (
 #: The command part the set values' argv parts replace, in declaration order.
 SETTINGS_PLACEHOLDER: Final = "{settings}"
 
-SettingKind = Literal["switch", "choice", "number", "folder", "text"]
+SettingKind = Literal["switch", "choice", "number", "folder", "file", "text"]
 
 #: The most settings one manifest declares.
 MAX_SETTINGS: Final = 64
@@ -123,14 +123,16 @@ def _setting(value: object, label: str) -> SettingSpec:
         raise ManifestError(f"{label}.key must match {_KEY_RULE}: {key!r}")
     kind = _kind(fields["kind"], label)
     for name, owner in _KIND_KEYS.items():
-        if name in fields and owner != kind:
+        if fields.get(name) is not None and owner != kind:
             raise ManifestError(f"{label}.{name} is only for a {owner} setting")
-    if "required" in fields and kind == "switch":
+    if fields.get("required") is not None and kind == "switch":
         raise ManifestError(f"{label}.required is not for a switch")
     choices = _choices(fields.get("choices"), label) if kind == "choice" else ()
     minimum, maximum = _bounds(fields, label)
     pattern = fields.get("pattern")
     hint = fields.get("default_hint")
+    integer_val = fields.get("integer")
+    required_val = fields.get("required")
     return SettingSpec(
         key=key,
         label=_short_line(fields["label"], MAX_LABEL, f"{label}.label"),
@@ -140,17 +142,21 @@ def _setting(value: object, label: str) -> SettingSpec:
         choices=choices,
         minimum=minimum,
         maximum=maximum,
-        integer=_flag(fields.get("integer", False), f"{label}.integer"),
+        integer=_flag(
+            False if integer_val is None else integer_val, f"{label}.integer"
+        ),
         pattern=None
         if pattern is None
         else compile_pattern(pattern, f"{label}.pattern"),
         default_hint=None if hint is None else one_line(hint, f"{label}.default_hint"),
-        required=_flag(fields.get("required", False), f"{label}.required"),
+        required=_flag(
+            False if required_val is None else required_val, f"{label}.required"
+        ),
     )
 
 
 def _kind(value: object, label: str) -> SettingKind:
-    """*value* as one of the five kinds."""
+    """*value* as one of the six kinds."""
     if not isinstance(value, str) or value not in _KINDS:
         raise ManifestError(f"{label}.kind must be one of {', '.join(sorted(_KINDS))}")
     return cast("SettingKind", value)

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import shutil
 import subprocess
 import sys
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -26,6 +28,8 @@ import bounded_run  # noqa: E402 - import follows the sys.path bootstrap above
 
 #: The real lookup, captured before any IsolatedCase patches the module attribute.
 _REAL_FIND = ls.find_ffmpeg
+#: Skip live ffmpeg checks when LYRICSMITH_OFFLINE=1 is set.
+_OFFLINE = os.environ.get("LYRICSMITH_OFFLINE") == "1"
 
 #: A fake run seam, and the (argv, timeout) pairs it was called with.
 _FakeRun = tuple[ls.Runner, list[tuple[list[str], float]]]
@@ -172,6 +176,7 @@ class MeasureLevelTest(fixtures.IsolatedCase):
         ]  # fmt: skip
         self.assertEqual(calls, [(argv, ls.SILENCE_TIMEOUT_S)])
 
+    @unittest.skipIf(_OFFLINE, "LYRICSMITH_OFFLINE=1 - live ffmpeg test skipped")
     def test_disguised_ffconcat_playlist_is_refused(self) -> None:
         ffmpeg = _REAL_FIND()
         if ffmpeg is None:  # pragma: no cover - requires ffmpeg on PATH

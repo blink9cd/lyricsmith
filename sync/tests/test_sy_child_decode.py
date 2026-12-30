@@ -59,13 +59,28 @@ class DecodeTest(sy_cases.IsolatedCase):
     def decode_with(
         self, *, answer: subprocess.CompletedProcess[bytes] | BaseException
     ) -> tuple[bytes | BaseException, mock.MagicMock]:
-        """Decode TRACK with bounded_run's byte runner standing in; what came back."""
+        """Decode TRACK with bounded_run's stream runner standing in; what came back."""
         run = mock.MagicMock()
         if isinstance(answer, BaseException):
             run.side_effect = answer
         else:
-            run.return_value = answer
-        with mock.patch.object(sy_child.bounded_run, "run_bounded_bytes", run):
+            buf = answer.stdout
+            pos = 0
+
+            def _read(size: int) -> bytes:
+                nonlocal pos
+                chunk = buf[pos : pos + size]
+                pos += len(chunk)
+                return chunk
+
+            stream = mock.MagicMock()
+            stream.__enter__.return_value = stream
+            stream.__exit__.return_value = None
+            stream.read.side_effect = _read
+            stream.returncode = answer.returncode
+            stream.stderr = answer.stderr
+            run.return_value = stream
+        with mock.patch.object(sy_child.bounded_run, "stream_bounded", run):
             try:
                 return sy_child.decoded_bytes(TRACK), run
             except sy_child.DecodeError as error:

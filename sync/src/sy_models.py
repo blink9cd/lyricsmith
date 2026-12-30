@@ -48,9 +48,15 @@ def model_problems(
         path = model_dir / pinned.name
         if not path.is_file():
             problems.append(f"missing model {pinned.name}")
-        elif (
-            path.stat().st_size != pinned.size
-            or at_models.file_digest(path) != pinned.sha256
-        ):
+            continue
+        try:
+            matches = (
+                path.stat().st_size == pinned.size
+                and at_models.file_digest(path) == pinned.sha256
+            )
+        except OSError as exc:
+            problems.append(f"could not read model {pinned.name}: {exc}")
+            continue
+        if not matches:
             problems.append(f"model {pinned.name} does not match its pinned digest")
     return problems

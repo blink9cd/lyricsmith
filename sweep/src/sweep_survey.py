@@ -58,19 +58,20 @@ from pathlib import Path
 
 import sweep_located  # noqa: F401 - puts album and the libraries on sys.path
 from library_walk import album_dirs, ignore_skipped
+from lyrics_run_folders import is_link_or_junction
 from lyrics_album import AlbumUnusableError, discover_tracks
 from lyrics_cap import oversized_reason, within_cap
 from lyrics_inventory import (
+    EmbeddedLyrics,
     TrackLyricsKind,
-    classify_track,
     embedded_lyrics,
     lyrics_kind,
 )
 from lyrics_model import SyncedLyrics
 from lyrics_placeholder import unless_placeholder
 from lyrics_refetch import serving_implausible
-from lyrics_sidecar import UNREADABLE, plan_sidecars
-from lyrics_tags import read_tags
+from lyrics_sidecar import UNREADABLE, SidecarState, plan_sidecars
+from lyrics_tags import TrackTags, read_tags
 
 
 class LibraryUnlistableError(Exception):
@@ -99,7 +100,7 @@ class AlbumSurvey:
     *unembedded* names each track whose timed sidecar its frames owe an embed
     (`_unembedded`), by its path and the label's source, ``02.mp3 (machine timed)``,
     or ``03.mp3 (unlabeled)`` for a sidecar no machine labeled.
-    *has_mp3* is False for a folder holding no MP3, which is no album to run.
+    *has_mp3* is False for a folder holding no supported audio file, which is no album to run.
     *records_digest* is, for the fix pass alone, the digest of the album's records in
     the transcript store now (`sweep_fix_text.records_digest`); None otherwise.
     *timed_records*, for the fix pass alone too, names each track holding a record and
@@ -134,13 +135,9 @@ class AlbumSurvey:
         )
 
 
-def _implausible(mp3: Path, album: Path, lang: str) -> str | None:
-    """Why the lyrics serving *mp3* are implausible, as ``<rule>: <measure>``; else None.
-
-    Read as a ``--refetch-implausible`` run reads the track, by the album tool's rule
-    (`serving_implausible`); raises what classifying it raises.
-    """
-    flag = serving_implausible(plan_sidecars(mp3, album), read_tags(mp3), lang)
+def _implausible_from(state: SidecarState, tags: TrackTags, lang: str) -> str | None:
+    """Why the lyrics serving *tags* / *state* are implausible, as ``<rule>: <measure>``."""
+    flag = serving_implausible(state, tags, lang)
     return None if flag is None else f"{flag.rule}: {flag.detail}"
 
 
@@ -148,41 +145,12 @@ def _implausible(mp3: Path, album: Path, lang: str) -> str | None:
 UNLABELED = "unlabeled"
 
 
-def _unembedded(mp3: Path, album: Path, lang: str) -> str | None:
-    """The label of *mp3*'s timed sidecar while its frames owe it an embed; else None.
-
-    A machine-labeled sidecar is owed, by the album tool's own rule for a labeled file
-    (`EmbeddedLyrics.synced_besides`, `EmbeddedLyrics.held_by`), when the frames hold
-    no timed lyrics, or its lines at other times: a run embeds the file then. Frames
-    holding the file itself, or other timed lines, serve the track as they are. The
-    label returned is its source, ``machine timed`` or ``machine transcript``.
-
-    An unlabeled sidecar is owed only when the frames hold no timed lyrics at all
-    (`UNLABELED`): beside untimed frames or none, a run embeds it. Beside timed frames
-    it owes nothing, even ones holding other lines or the same lines at other times,
-    which the album tool would replace with the file (`EmbeddedLyrics.serving`). That
-    divergence is deliberate: frames holding timed lyrics are
-    left to serve, and a survey following the full serving rule would revisit
-    hundreds of albums whose frames differ from their ``.lrc`` only by blank lines.
-    No frame of another language escapes this: `embedded_lyrics` ranks every
-    millisecond SYLT, in any language, so frames whose ``synced`` is None hold no
-    timed candidate a sidecar could match (`EmbeddedLyrics.held_by`).
-
-    None when the sidecar is untimed. Placeholders, by the album tool's rule
-    (`lyrics_placeholder.is_placeholder_lyrics`: an instrumental notice or note glyphs
-    alone, LRC header tags alone, or time stamps with no word), are set aside on both
-    sides first: a placeholder sidecar is no timed lyrics, so it owes nothing, as the
-    album tool's fetch never embeds one (`unless_placeholder`), and a placeholder
-    frame serves nothing, so it holds no sidecar
-    (`EmbeddedLyrics.without_placeholders`). Only a track with a timed sidecar has its
-    frames read here, so the rest cost no second tag read. Raises what classifying it
-    raises.
-    """
-    state = plan_sidecars(mp3, album)
+def _unembedded_from(state: SidecarState, held: EmbeddedLyrics) -> str | None:
+    """The label of *state*'s timed sidecar while *held* frames owe it an embed; else None."""
     timed = unless_placeholder(state.lyrics)
     if not isinstance(timed, SyncedLyrics):
         return None
-    frames = embedded_lyrics(read_tags(mp3).frames, lang).without_placeholders()
+    frames = held.without_placeholders()
     if state.label is None:
         return UNLABELED if frames.synced is None else None
     if frames.held_by(timed) is not None or frames.synced_besides(timed):
@@ -190,49 +158,37 @@ def _unembedded(mp3: Path, album: Path, lang: str) -> str | None:
     return str(state.label)
 
 
-def _oversized(mp3: Path, album: Path, lang: str) -> tuple[TrackLyricsKind, str] | None:
-    """What *mp3* holds beside a lyrics frame over the cap, and why it is junk; else None.
-
-    As a ``--refetch-implausible`` run reads the track: the frames over the cap set
-    aside (`within_cap`), and a sidecar it cannot read holding nothing, since the run
-    asks the track again either way. Raises what reading its tag raises.
-    """
-    frames = read_tags(mp3).frames
-    why = oversized_reason(frames)
-    if why is None:
-        return None
-    try:
-        sidecar = plan_sidecars(mp3, album).lyrics
-    except UNREADABLE:
-        sidecar = None
-    held = embedded_lyrics(within_cap(frames), lang)
-    return lyrics_kind(sidecar, held.synced, held.untimed), why
-
-
 def _classified(
-    mp3: Path,
+    track: Path,
     album: Path,
     lang: str,
     *,
     refetch_untimed: bool,
     refetch_implausible: bool,
 ) -> tuple[TrackLyricsKind, str | None, str | None]:
-    """*mp3*'s kind, why its lyrics are implausible when judged, and why it owes an embed.
+    """*track*'s kind, why its lyrics are implausible when judged, and why it owes an embed.
 
-    Either option judges a frame over the cap (`_oversized`), as either makes the run
-    ask such a track again; only *refetch_implausible* judges the serving lyrics
-    (`_implausible`). A synced track is judged for an embed it owes (`_unembedded`);
-    a track over the cap is not, since it is asked again whatever it holds. Raises
-    what classifying it raises.
+    Reads tags and sidecars once per track. Either refetch option judges a frame over the
+    cap; only *refetch_implausible* judges the serving lyrics. A synced track is judged
+    for an embed it owes; a track over the cap is not, since it is asked again whatever it
+    holds. Raises what classifying it raises.
     """
+    tags = read_tags(track)
     if refetch_untimed or refetch_implausible:
-        junk = _oversized(mp3, album, lang)
-        if junk is not None:
-            return (*junk, None)
-    kind = classify_track(mp3, album=album, lang=lang)
-    why = _implausible(mp3, album, lang) if refetch_implausible else None
+        why = oversized_reason(tags.frames)
+        if why is not None:
+            try:
+                sidecar = plan_sidecars(track, album).lyrics
+            except UNREADABLE:
+                sidecar = None
+            held = embedded_lyrics(within_cap(tags.frames), lang)
+            return lyrics_kind(sidecar, held.synced, held.untimed), why, None
+    state = plan_sidecars(track, album)
+    held = embedded_lyrics(tags.frames, lang)
+    kind = lyrics_kind(state.lyrics, held.synced, held.untimed)
+    why = _implausible_from(state, tags, lang) if refetch_implausible else None
     synced = kind is TrackLyricsKind.SYNCED
-    return kind, why, _unembedded(mp3, album, lang) if synced else None
+    return kind, why, _unembedded_from(state, held) if synced else None
 
 
 def survey_album(
@@ -290,8 +246,8 @@ def survey_album(
 def _linked(album: Path, root: Path) -> bool:
     """True when *album* or its artist folder is a link, or it resolves outside *root*."""
     return (
-        album.parent.is_symlink()
-        or album.is_symlink()
+        is_link_or_junction(album.parent)
+        or is_link_or_junction(album)
         or not album.resolve().is_relative_to(root)
     )
 
@@ -334,17 +290,34 @@ def _dir_entries(folder: Path) -> list[Path]:
         return []
 
 
+def _safe_is_dir(path: Path) -> bool:
+    """Whether *path* is an existing directory, returning False on OSError."""
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 def _linked_albums(library: Path) -> list[str]:
-    """``Artist/Album`` names under *library* reached through a symlinked folder."""
+    """Linked artist or ``Artist/Album`` folders dropped under *library*.
+
+    Never lists inside a symlinked artist folder so a link pointing outside the library
+    is not traversed.
+    """
     dropped: list[str] = []
-    for artist in sorted(library.iterdir()):
-        if artist.name.startswith(".") or not artist.is_dir():
+    for artist in _dir_entries(library):
+        if artist.name.startswith("."):
             continue
-        artist_linked = artist.is_symlink()
+        if is_link_or_junction(artist):
+            if _safe_is_dir(artist):
+                dropped.append(artist.name)
+            continue
+        if not _safe_is_dir(artist):
+            continue
         for album in _dir_entries(artist):
-            if album.name.startswith(".") or not album.is_dir():
+            if album.name.startswith(".") or not _safe_is_dir(album):
                 continue
-            if artist_linked or album.is_symlink():
+            if is_link_or_junction(album):
                 dropped.append(f"{artist.name}/{album.name}")
     return dropped
 

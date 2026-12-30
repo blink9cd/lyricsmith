@@ -64,7 +64,8 @@ def short_provider_track(library: Path) -> Path | None:
 
 @unittest.skipUnless(
     test_sy_live.READY,
-    "needs the sync install, ffmpeg, the fetched models and whisper.cpp's jfk.wav",
+    "LYRICSMITH_OFFLINE=1, or needs the sync install, ffmpeg, the fetched models and "
+    "whisper.cpp's jfk.wav",
 )
 class LiveHearTest(sy_cases.IsolatedCase):
     def test_a_test_library_track_is_heard_logged_and_left_as_it_was(self) -> None:

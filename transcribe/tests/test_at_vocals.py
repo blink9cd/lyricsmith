@@ -112,7 +112,7 @@ class VocalsParentTest(IsolatedCase):
         sync_models = self.root / "models" / "sync"
         lines, problems = at_vocals.vocals_setup(
             sync_models,
-            prog="lyricsmith transcribe",
+            prog=("lyricsmith", "transcribe"),
             find_spec=lambda name: None if name in ("torch", "demucs") else object(),
             which=lambda _name: None,
         )
@@ -132,7 +132,7 @@ class VocalsParentTest(IsolatedCase):
             (sync_models / item.name).write_bytes(b"wrong")
         _, problems = at_vocals.vocals_setup(
             sync_models,
-            prog="transcribe.py",
+            prog=("transcribe.py",),
             find_spec=lambda _n: object(),
             which=lambda _n: "/usr/bin/ffmpeg",
         )
@@ -154,7 +154,7 @@ class VocalsParentTest(IsolatedCase):
         with mock.patch.object(at_vocals, "DEMUCS_FILES", (fake_spec,)):
             lines, ok_problems = at_vocals.vocals_setup(
                 sync_models,
-                prog="transcribe.py",
+                prog=("transcribe.py",),
                 find_spec=lambda _n: object(),
                 which=lambda _n: "/usr/bin/ffmpeg",
             )

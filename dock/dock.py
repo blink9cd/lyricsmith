@@ -58,7 +58,7 @@ def main(
 ) -> int:
     """Route ``--dispatch`` runs to ``ld_dispatch`` and everything else to ``dock_kit``."""
     args = list(argv)
-    if "--dispatch" in args or any(arg.startswith("--dispatch=") for arg in args):
+    if args and (args[0] == "--dispatch" or args[0].startswith("--dispatch=")):
         if runner is None:  # pragma: no cover - live execv path exercised in dock_kit
             return ld_dispatch.main(args)
         return ld_dispatch.main(args, runner=runner)

@@ -8,6 +8,8 @@ test writes the library. Every name and word here is invented.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import sys
 from pathlib import Path
 from unittest import mock
@@ -159,12 +161,30 @@ class ExpandRunTest(ef.ExpandCase):
         track = self.song("01 Kettle.mp3", ef.SUNG_TWICE)
         self.listing(track)
         with mock.patch.object(
-            se.shutil, "copyfile", side_effect=PermissionError("permission denied")
+            se, "open_regular", side_effect=PermissionError("permission denied")
         ):
             result = self.expand()
         self.assertEqual(result.code, 1, result.stderr)
         self.assertIn(f"failed {track}: it could not be staged", result.stdout)
         self.assertEqual(self.children.calls, [])
+
+    def test_lang_is_forwarded_to_album_argv_and_duplicate_hearings_keep_first(
+        self,
+    ) -> None:
+        argv = se.album_argv(
+            self.album, self.album / "a.mp3", self.tmp / "a.lrc", lang="pol"
+        )
+        self.assertEqual(argv[-2:], ["--lang", "pol"])
+
+        track = rf.machine_track(self.album, "01 Dup.mp3", ef.VERSE)
+        first = rf.heard(track, ef.VERSE, ef.SUNG_TWICE)
+        second = rf.heard(track, ef.VERSE, ef.VERSE)
+        spellings = se.library_spellings(str(self.library), self.library.resolve())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            found = se.hearings_by_track((first, second), spellings, first.model)
+        self.assertEqual(found[track.resolve()], first)
+        self.assertIn("duplicate hearing", err.getvalue())
 
     def test_the_match_threshold_is_passed_to_the_matcher(self) -> None:
         misheard = ef.VERSE + (

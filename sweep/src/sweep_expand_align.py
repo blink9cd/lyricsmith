@@ -327,12 +327,34 @@ def _numbers(steps: _Step | None) -> tuple[int, ...]:
     return tuple(reversed(found))
 
 
+#: The most matchable lines `heard_sequence` allocates its quadratic DP table for.
+MAX_MATCHABLE_LINES: Final = 1_000
+#: The most transcript words `heard_sequence` aligns before refusing as too large.
+MAX_TRANSCRIPT_WORDS: Final = 20_000
+
+
+class AlignmentTooLargeError(ValueError):
+    """Raised when a track's text or transcript exceeds the DP alignment bounds."""
+
+
 def heard_sequence(
     lines: Sequence[str], transcript: str, threshold: float = MATCH_THRESHOLD
 ) -> tuple[int, ...]:
-    """The index of each text line *transcript* sings, in the order heard."""
+    """The index of each text line *transcript* sings, in the order heard.
+
+    Raises `AlignmentTooLargeError` when *lines* or *transcript* exceed
+    `MAX_MATCHABLE_LINES` or `MAX_TRANSCRIPT_WORDS`.
+    """
     words = heard_words(transcript)
+    if len(words) > MAX_TRANSCRIPT_WORDS:
+        raise AlignmentTooLargeError(
+            f"transcript has {len(words)} words (limit {MAX_TRANSCRIPT_WORDS})"
+        )
     matchable = _matchable(lines)
+    if len(matchable) > MAX_MATCHABLE_LINES:
+        raise AlignmentTooLargeError(
+            f"text has {len(matchable)} matchable lines (limit {MAX_MATCHABLE_LINES})"
+        )
     table = _Table(len(matchable))
     pending: defaultdict[int, list[_Reached]] = defaultdict(list)
     for start, candidates in enumerate(_candidates(words, matchable, threshold)):

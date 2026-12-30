@@ -187,7 +187,7 @@ def read_has_it(path: Path) -> tuple[HasItRow, ...]:
     if not text.endswith(_LINEFEED):
         raise HasItError(f"is not a has-it list (its last line is not ended): {path}")
     header, *rows = text[: -len(_LINEFEED)].split(_LINEFEED)
-    if header != _SEP.join(HAS_IT_COLUMNS):
+    if "\r" in header or header != _SEP.join(HAS_IT_COLUMNS):
         raise HasItError(
             f"is not a has-it list (its header is not the check's): {path}"
         )
@@ -201,6 +201,10 @@ def _parsed_has_it_row(line: str, number: int, path: Path) -> HasItRow:
     # No path holds NUL, and a check on one would fail far from the list, mid-walk.
     if _NUL in line:
         raise HasItError(f"is not a has-it list (line {number} holds a NUL): {path}")
+    if "\r" in line:
+        raise HasItError(
+            f"is not a has-it list (line {number} holds a carriage return): {path}"
+        )
     fields = line.split(_SEP)
     if len(fields) != len(HAS_IT_COLUMNS) or not os.path.isabs(fields[0]):
         raise HasItError(

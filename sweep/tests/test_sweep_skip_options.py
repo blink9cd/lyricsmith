@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -20,6 +19,7 @@ _HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(_HERE), str(_HERE.parent)]
 
 import sweep  # noqa: E402 - its bootstrap puts src/ and the album tool on the path
+import ak_summary  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_model as lm  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_records as lr  # noqa: E402 - import follows the sys.path bootstrap above
 import sweep_child  # noqa: E402 - import follows the sys.path bootstrap above
@@ -131,7 +131,7 @@ class CliTest(_CliCase):
         self.assertEqual(self.fake.calls, [])
 
     def test_the_resume_command_carries_each(self) -> None:
-        library = shlex.quote(str(self.library))
+        library = ak_summary.quote_command([str(self.library)])
         for option in OPTIONS:
             with self.subTest(option=option):
                 command = sweep_report.resume_command(

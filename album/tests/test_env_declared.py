@@ -1,6 +1,7 @@
 """Every environment variable this project reads by name is declared to the gate cache.
 
-`LYRICSMITH_OFFLINE` skips album's live provider tests, so it changes a gate verdict
+`LYRICSMITH_OFFLINE` skips album's live provider tests and the project's live
+host-binary tests, so it changes a gate verdict
 without changing one file. The gate's verdict cache folds in only the variables
 that `[tool.gate_cache] env` in this project's pyproject.toml declares. An undeclared one
 lets a verdict recorded with it unset be replayed into a run with it set, and the

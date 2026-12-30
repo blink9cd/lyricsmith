@@ -6,7 +6,6 @@ import contextlib
 import dataclasses
 import io
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -17,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import sy_cases  # noqa: E402 - puts the tool, src/ and album's fixtures on the path
+import ak_summary  # noqa: E402 - reachable through the entry point's bootstrap
 import help_formatter  # noqa: E402 - reachable through the entry point's bootstrap
 import sy_embed  # noqa: E402 - import follows the sys.path bootstrap above
 import sy_lrc  # noqa: E402 - import follows the sys.path bootstrap above
@@ -77,7 +77,9 @@ class CliTest(sy_cases.IsolatedCase):
         self.album = self.tmp / "Album"
         # The album folder as a printed command names it: quoted as a POSIX shell
         # reads it on every host, which a temporary folder on Windows needs.
-        self.shown_album = shlex.quote(str(self.album))
+        import ak_summary
+
+        self.shown_album = ak_summary.quote_command([str(self.album)])
         track = fixtures.TrackSpec("01 A.mp3", seconds=1.0, txt="\n".join(LINES))
         (self.audio,) = fixtures.build_album(self.album, (track,))
         self.embed = RecordingAlbum()
@@ -357,7 +359,7 @@ class CliTest(sy_cases.IsolatedCase):
         self.assertIn(f"embed them: album.py --offline --album {self.shown_album}", out)
         (self.models / "two.bin").write_bytes(b"x")
         _, _, err = self.main("--path", str(self.album), prog=None)
-        folder = shlex.quote(str(self.models))
+        folder = ak_summary.quote_command([str(self.models)])
         fetch = f"fetch them: sync.py --mode fetch-models --model-dir {folder}"
         self.assertIn(fetch, err)
 
@@ -391,10 +393,11 @@ class CliTest(sy_cases.IsolatedCase):
         self.assertIn(f"embedded: {album}", out)
         self.assertIn("embed not done (in a library but not in an Artist", out)
         loose_track = library / "Artist" / "01 L.mp3"
-        track = shlex.quote(str(loose_track))
-        self.assertIn(
-            f"--album {shlex.quote(str(loose_track.parent))} --track {track}", out
-        )
+        import ak_summary
+
+        track = ak_summary.quote_command([str(loose_track)])
+        folder = ak_summary.quote_command([str(loose_track.parent)])
+        self.assertIn(f"--album {folder} --track {track}", out)
 
     def test_a_refused_embed_exits_1(self) -> None:
         self.embed.code = 2

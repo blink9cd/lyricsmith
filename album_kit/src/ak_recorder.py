@@ -123,10 +123,10 @@ class RunRecorder(Generic[_M, _O]):
             manifest = self.finalize_manifest(manifest)
         try:
             with deferred_interrupt():
+                self.write_manifest(self.run_dir, manifest)
                 self.manifest = manifest
                 if recorded_entry is not None:
                     self._outcomes[recorded_entry[0]] = recorded_entry[1]
-                self.write_manifest(self.run_dir, manifest)
         except KeyboardInterrupt as interrupt:
             self.interrupted = True
             if isinstance(interrupt.__context__, RECORD_ERRORS):

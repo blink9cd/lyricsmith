@@ -160,7 +160,7 @@ class SetupModelsTest(unittest.TestCase):
             self.assertEqual(
                 mock_cap.call_args.kwargs["timeout"], ld_global.LARGE_FETCH_TIMEOUT_S
             )
-            self.assertEqual(ld_global.LARGE_FETCH_TIMEOUT_S, 14400.0)
+            self.assertEqual(ld_global.LARGE_FETCH_TIMEOUT_S, 14380.0)
             mock_cap.reset_mock()
             ld_global.run_setup_models(
                 python="py",
@@ -456,9 +456,9 @@ class TriageGlobalTest(unittest.TestCase):
         self.assertNotIn("01 Reverted.mp3", output)
         self.assertEqual(
             output.splitlines()[-2],
-            "triage: 6 albums · 1 low confidence · 1 not sung · 1 flagged · 2 errors",
+            "triage: 6 albums · 1 low confidence · 1 not sung · 1 flagged · 2 errors · 3 unreadable",
         )
-        self.assertEqual(len(_parse_record(output)["items"]), 5)  # type: ignore[arg-type]
+        self.assertEqual(len(_parse_record(output)["items"]), 6)  # type: ignore[arg-type]
 
     def test_newest_json_returns_none_on_iterdir_oserror(self) -> None:
         folder = self.library / "unreadable"

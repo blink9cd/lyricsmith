@@ -12,12 +12,12 @@ tool's options from its entry point's syntax tree and follows no call into anoth
 module, so a flag added only here would be an option it cannot see. A new mode adds one
 entry to each table, and one line per option to the entry point.
 
-**The draw** (`sweep_draw`) takes ``--library``, ``--seed`` and ``--out``, both
-required there, and ``--withheld``. **The hearing's report** (`sweep_hear_report`)
-takes ``--library``, ``--hearing-log`` and ``--strata``, both required there,
-``--model`` and ``--compare-model``, which may not name the same model. **The Genius
-check** (`sweep_genius_check`) takes ``--tracks-from`` and ``--out``, both required
-there; ``--out`` is the draw's too, so an option two modes here own is refused only by
+**The draw** (`sweep_draw`) takes ``--library`` (defaulting to the library root), required
+``--seed`` and ``--out``, and ``--withheld``. **The hearing's report** (`sweep_hear_report`)
+takes ``--library``, required ``--hearing-log`` and ``--strata``, ``--model`` and
+``--compare-model``, which may not name the same model. **The Genius
+check** (`sweep_genius_check`) takes required ``--tracks-from`` and ``--out``;
+``--out`` is the draw's too, so an option two modes here own is refused only by
 the modes that own neither. **The paste walk** (`sweep_paste`) takes ``--from``, and
 ``--heard-dir``, both required there, ``--changed-list`` and ``--lang``: the last three
 are the sweep's own options, which it shares (`_SHARED`), so the entry point's
@@ -269,7 +269,7 @@ _EPILOG_TEXT: Final = """\
   writing anything. Otherwise it holds the library's sweep lock, runs album
   --track on each due track (with --refetch-untimed for untimed candidates),
   honors --limit, --pause-seconds, --stop-after, and --changed-list, and prints
-  the rescan summary line. It exits 0 on success (or --dry-run), 1 on track or
+  the rescan summary line. It exits 0 on success, 1 on track, unreadable-track, or
   changed-list errors, 2 for invalid options, unreadable checked.json, a held
   lock, or an unusable --changed-list, and 130 after Ctrl-C."""
 #: Where the modes' paragraph goes in the entry point's epilog: before its exit codes.

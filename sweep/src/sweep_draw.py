@@ -90,6 +90,7 @@ class Draw:
     rows: tuple[StrataRow, ...]
     sizes: Mapping[StrataGroup, int]
     left_out: Mapping[LeftOut, int]
+    share: int = GROUP_SHARE
 
 
 def _row(track: ClassifiedTrack, group: StrataGroup) -> StrataRow:
@@ -168,7 +169,7 @@ def draw_sample(
             )
         rows += [_row(track, group) for track in eligible]
     sizes, left_out = _counted(found, _SAMPLE_GROUPS, _SAMPLE_REASONS)
-    return Draw(tuple(rows), sizes, left_out)
+    return Draw(tuple(rows), sizes, left_out, share=share)
 
 
 def _withheld_stratum(track: ClassifiedTrack) -> Stratum:
@@ -200,11 +201,13 @@ def approximate(count: int) -> str:
     return f"about {round(count, -places):,}"
 
 
-def _group_line(group: StrataGroup, size: int, drawn: int) -> str:
+def _group_line(
+    group: StrataGroup, size: int, drawn: int, share: int = GROUP_SHARE
+) -> str:
     """One group's summary line: what was drawn of it, or that it was taken whole."""
     if group in DRAWN_GROUPS and drawn < size:
         return f"{group}: {drawn} drawn of {approximate(size)}"
-    short = f", short of {GROUP_SHARE}" if group in DRAWN_GROUPS else ""
+    short = f", short of {share}" if group in DRAWN_GROUPS and size < share else ""
     return f"{group}: {approximate(size)}, taken whole{short}"
 
 
@@ -214,7 +217,9 @@ def format_summary(draw: Draw, *, seed: int) -> str:
     for row in draw.rows:
         drawn[row.group] += 1
     lines = [f"seed: {seed}"]
-    lines += [_group_line(g, size, drawn[g]) for g, size in draw.sizes.items()]
+    lines += [
+        _group_line(g, size, drawn[g], draw.share) for g, size in draw.sizes.items()
+    ]
     lines += [f"left out, {r}: {approximate(n)}" for r, n in draw.left_out.items()]
     return "".join(line + "\n" for line in lines)
 

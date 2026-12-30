@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import shlex
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -23,6 +22,7 @@ _HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(_HERE), str(_HERE.parent)]
 
 import sweep  # noqa: E402 - import follows the sys.path bootstrap above
+import ak_summary  # noqa: E402 - import follows the sys.path bootstrap above
 import album  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_changed  # noqa: E402 - import follows the sys.path bootstrap above
 import lyrics_options  # noqa: E402 - import follows the sys.path bootstrap above
@@ -315,8 +315,8 @@ class ResumeTest(HoldCase):
     def test_the_resume_command_carries_the_hold_list(self) -> None:
         result = self.hold("--limit", "1")
         (line,) = [ln for ln in result.stdout.splitlines() if ln.startswith("resume:")]
-        words = shlex.split(line.removeprefix("resume: "))
-        self.assertEqual(sf.option_value(words, HOLD), str(self.listed))
+        expected = f"{HOLD} {ak_summary.quote_command([str(self.listed)])}"
+        self.assertIn(expected, line)
 
     def test_no_resume_command_names_it_unless_given(self) -> None:
         options = sweep.build_options(

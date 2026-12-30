@@ -196,8 +196,23 @@ class MusicPageTest(fixtures.IsolatedCase):
             [("https://invented-band.bandcamp.com/album/x?a=1", "Ex")]
         )
         self.assertEqual(
-            lbp.parse_music_page(html), (lbp.MusicEntry("/album/x", "Ex"),)
+            lbp.parse_music_page(html, host="invented-band.bandcamp.com"),
+            (lbp.MusicEntry("/album/x", "Ex"),),
         )
+
+    def test_absolute_link_to_other_host_or_http_is_ignored(self) -> None:
+        html = pages.music_page(
+            [
+                ("https://other.bandcamp.com/album/x", "Other"),
+                ("http://invented-band.bandcamp.com/album/y", "Plain"),
+                ("https://invented-band.bandcamp.com/album/z", "Same"),
+            ]
+        )
+        self.assertEqual(
+            lbp.parse_music_page(html, host="invented-band.bandcamp.com"),
+            (lbp.MusicEntry("/album/z", "Same"),),
+        )
+        self.assertEqual(lbp.parse_music_page(html), ())
 
     def test_title_stops_at_break(self) -> None:
         title = 'Lamp  Light<br><span class="artist-override">Guest</span>'

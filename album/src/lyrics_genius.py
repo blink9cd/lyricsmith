@@ -359,10 +359,10 @@ def still_challenged(challenges: list[HttpStatusError]) -> ProviderError:
 def genius_url_allowed(url: str) -> bool:
     """Whether *url* is https on a Genius host (`GENIUS_HOSTS`), its default port, no login.
 
-    A port that does not parse, and any user part, even an empty one, refuse it.
+    A URL or port that does not parse, and any user part, even an empty one, refuse it.
     """
-    parts = urlsplit(url)
     try:
+        parts = urlsplit(url)
         port = parts.port
     except ValueError:
         return False
@@ -380,7 +380,10 @@ def genius_host(url: str) -> str | None:
     The hostname alone, lowercased as ``urlsplit`` reads it: never the path or the
     query, which hold the track's title and artist.
     """
-    host = urlsplit(url).hostname
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return None
     return host if host in GENIUS_HOSTS else None
 
 

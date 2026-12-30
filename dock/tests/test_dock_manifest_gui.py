@@ -38,6 +38,7 @@ _GLOBAL_ACTIONS = (
     "sweep",
     "sweep-survey",
     "sweep-silence",
+    "sweep-accept",
     "rescan",
     "triage",
 )
@@ -214,13 +215,49 @@ class ManifestGuiTest(unittest.TestCase):
                 0,
                 action="sweep",
             ),
-            "4 done, 1 error, 2 albums left",
+            "4 done, 1 error, 0 offline, 2 albums left",
+        )
+        self.assertEqual(
+            dk_manifest.render_summary(
+                self.manifest,
+                "sweep: 4 done · 0 errors · 3 offline · 2 left",
+                0,
+                action="sweep",
+            ),
+            "4 done, 0 errors, 3 offline, 2 albums left",
+        )
+        self.assertEqual(
+            dk_manifest.render_summary(
+                self.manifest,
+                "survey: 5 albums · 3 to visit",
+                0,
+                action="sweep-survey",
+            ),
+            "5 albums, 3 to visit",
+        )
+        self.assertEqual(
+            dk_manifest.render_summary(
+                self.manifest,
+                "survey: 5 albums · 3 to visit · truncated",
+                0,
+                action="sweep-survey",
+            ),
+            "5 albums, 3 to visit",
+        )
+        self.assertEqual(
+            dk_manifest.render_summary(
+                self.manifest,
+                "sweep: 4 done · 0 errors · 2 left · truncated",
+                0,
+                action="sweep",
+            ),
+            "4 done, 0 errors, 0 offline, 2 albums left",
         )
         self.assertEqual(
             dk_manifest.render_summary(
                 self.manifest, "finished; albums left: 0", 0, action="sweep"
             ),
-            "0 done, 0 errors, 0 albums left",
+            "0 done, 0 errors, 0 offline, 0 albums left",
         )
         self.assertEqual(
             dk_manifest.render_summary(
@@ -229,7 +266,16 @@ class ManifestGuiTest(unittest.TestCase):
                 0,
                 action="triage",
             ),
-            "1 low confidence, 2 not sung, 3 flagged, 1 error across 2 albums",
+            "1 low confidence, 2 not sung, 3 flagged, 1 error, 0 unreadable across 2 albums",
+        )
+        self.assertEqual(
+            dk_manifest.render_summary(
+                self.manifest,
+                "triage: 2 albums · 1 low confidence · 0 not sung · 0 flagged · 0 errors · 3 unreadable",
+                0,
+                action="triage",
+            ),
+            "1 low confidence, 0 not sung, 0 flagged, 0 errors, 3 unreadable across 2 albums",
         )
         self.assertEqual(
             dk_manifest.render_summary(
@@ -259,21 +305,17 @@ class ManifestGuiTest(unittest.TestCase):
             "0 pruned, 0 kept, 0 errors",
         )
 
-    def test_absolute_path_text_settings_declare_posix_root_pattern(self) -> None:
+    def test_path_settings_use_native_file_and_folder_kinds(self) -> None:
         settings = {setting.key: setting for setting in self.manifest.settings}
         for key in (
             "tag_refresh_script",
             "sync_python",
             "whisper_cli",
             "sync_by_hand_list",
-            "sync_heard_dir",
         ):
             with self.subTest(setting=key):
-                pattern = settings[key].pattern
-                self.assertIsNotNone(pattern)
-                assert pattern is not None
-                self.assertIsNotNone(pattern.fullmatch("/usr/local/bin/tool"))
-                self.assertIsNone(pattern.fullmatch("-bad-flag"))
+                self.assertEqual(settings[key].kind, "file")
+        self.assertEqual(settings["sync_heard_dir"].kind, "folder")
 
 
 class WordTimesTest(unittest.TestCase):
@@ -307,10 +349,10 @@ class WordTimesTest(unittest.TestCase):
         argv[argv.index("words")] = "sync"
         self.assertEqual(argv, self.argv("sync"))
 
-    def test_it_is_always_offered_on_a_lyrics_a_timing_and_its_own_run(self) -> None:
+    def test_it_is_always_offered_on_all_item_actions(self) -> None:
         # Sync timing's own rule grays it on an album already timed; this one has none.
-        # Its own rows offer it, so a stopped or partly failed run restarts from its row.
-        self.assertEqual(self.words.offered_on, ("run", "sync", "words"))
+        # Offered on every item action via "*", so follow-ups never dead-end a row.
+        self.assertEqual(set(self.words.offered_on), set(_ITEM_ACTIONS))
         self.assertIsNone(self.words.offer_when)
 
     def test_it_asks_nothing_first(self) -> None:

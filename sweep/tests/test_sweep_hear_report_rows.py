@@ -99,6 +99,22 @@ class DiscFolderRowTest(ReportCase):
         with mock.patch.object(hr, "is_link_or_junction", side_effect=refused):
             self.assert_refused(self._disc_row("Disc 1"))
 
+    def test_linked_album_is_refused_before_walking_below_album(self) -> None:
+        sf.add_track(self.kept / "Disc 1", "01.mp3", lrc=hf.lrc_of(hf.song("wa")))
+        row = self._disc_row("Disc 1")
+        with (
+            mock.patch.object(hr, "is_linked", return_value=True) as m_linked,
+            mock.patch.object(
+                hr,
+                "linked_below",
+                side_effect=AssertionError(
+                    "should check is_linked before linked_below"
+                ),
+            ),
+        ):
+            self.assertFalse(hr._row_inside(row, self.library))
+        m_linked.assert_called_once()
+
 
 class AlbumNormalTest(ReportCase):
     """A strata album is the draw's ``Artist/Album``, POSIX on every host."""
@@ -108,3 +124,21 @@ class AlbumNormalTest(ReportCase):
         for album in ("Invented Artist\\Kept", "a/../Kept", "../Kept", "a//Kept", "a/"):
             with self.subTest(album=album):
                 self.assertFalse(hr.album_is_normal(album))
+
+    def test_reroot_path_preserves_non_normal_paths_under_symlink_spelling(
+        self,
+    ) -> None:
+        link_lib = self.tmp / "link-lib"
+        spellings = hr.LibrarySpellings(resolved=self.library, spelled=link_lib)
+        sep = "\\" if "\\" in str(link_lib) else "/"
+        for raw in (
+            f"{link_lib}{sep}.{sep}Invented Artist{sep}Kept{sep}01.mp3",
+            f"{link_lib}{sep}{sep}Invented Artist{sep}Kept{sep}01.mp3",
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(hr._reroot_path(raw, spellings), raw)
+                row = ss.StrataRow(raw, ss.StrataGroup.NETEASE, _ALBUM)
+                strata = ss.Strata(seed=1, rows=(row,))
+                self.assertEqual(
+                    hr.outside_row(strata, self.library, spellings=spellings), raw
+                )

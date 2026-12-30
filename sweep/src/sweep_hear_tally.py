@@ -49,21 +49,31 @@ class Hearings:
 
     by_key: Mapping[Key, HearingRecord]
     outside: int
+    duplicates: int = 0
 
 
 def index_hearings(
     records: Iterable[HearingRecord], rows: Iterable[StrataRow]
 ) -> Hearings:
-    """*records* of the tracks *rows* name, by path and model; the rest only counted."""
+    """*records* of the tracks *rows* name, by path and model; the rest only counted.
+
+    When duplicate ``(path, model)`` records appear, the first is kept and duplicates
+    are counted.
+    """
     paths = {row.path for row in rows}
     by_key: dict[Key, HearingRecord] = {}
     outside = 0
+    duplicates = 0
     for record in records:
         if record.path in paths:
-            by_key[record.path, record.model] = record
+            key = (record.path, record.model)
+            if key in by_key:
+                duplicates += 1
+            else:
+                by_key[key] = record
         else:
             outside += 1
-    return Hearings(by_key, outside)
+    return Hearings(by_key, outside, duplicates)
 
 
 @dataclass
@@ -216,3 +226,4 @@ class HearReport:
     outside: int
     problems: tuple[str, ...]
     comparison: Comparison | None
+    duplicates: int = 0

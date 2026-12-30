@@ -257,7 +257,8 @@ class RecordOSErrorTest(StopCase):
         result = self.run_album()
         self.assert_record_not_written(result)
         self.assertIn("disk full", result.stderr)
-        self.assertEqual(result.stdout.count(lyrics_summary.NOT_REACHED), 2)
+        # RunRecorder commits self.manifest only after write_manifest succeeds.
+        self.assertEqual(result.stdout.count(lyrics_summary.NOT_REACHED), 3)
         self.assertIn("01 A.mp3", result.stdout)
         self.assertEqual(self.folder.state_on_disk(self.album), "backed_up")
         self.assertFalse(run_fakes.lock_held(self.album))
@@ -306,7 +307,8 @@ class RecordFailureTest(StopCase):
         result = self.run_album()
         self.assert_record_not_written(result)
         self.assertIn("did not read back", result.stderr)
-        self.assertEqual(result.stdout.count(lyrics_summary.NOT_REACHED), 2)
+        # RunRecorder never committed track 1 to self.manifest, so all 3 rows show not reached.
+        self.assertEqual(result.stdout.count(lyrics_summary.NOT_REACHED), 3)
         self.assertFalse(run_fakes.lock_held(self.album))
 
     def test_an_os_error_behind_a_held_interrupt_is_still_reported(self) -> None:
@@ -323,7 +325,8 @@ class RecordFailureTest(StopCase):
         result = self.run_album()
         self.assert_record_not_written(result)
         self.assertIn("disk full", result.stderr)
-        self.assertEqual(result.stdout.count(lyrics_summary.NOT_REACHED), 2)
+        # RunRecorder never committed track 1 to self.manifest, so all 3 rows show not reached.
+        self.assertEqual(result.stdout.count(lyrics_summary.NOT_REACHED), 3)
 
 
 class HeldWriteErrorTest(StopCase):

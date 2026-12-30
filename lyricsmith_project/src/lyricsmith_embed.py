@@ -8,7 +8,6 @@ standard library and `album_kit` (via `lyricsmith_project.add_shared_libraries`)
 from __future__ import annotations
 
 import enum
-import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Sequence
@@ -25,6 +24,7 @@ lyricsmith_project.add_shared_libraries()
 import album_kit  # noqa: E402 - import follows add_shared_libraries above
 from ak_changed import ChangedUnion  # noqa: E402 - import follows album_kit above
 from ak_layout import ToolLayout  # noqa: E402 - import follows album_kit above
+from ak_summary import quote_command  # noqa: E402 - import follows album_kit above
 from ak_sweep_child import ChildResult, Spawn  # noqa: E402 - follows album_kit above
 
 #: Exit code 0 when an album child finished cleanly.
@@ -223,11 +223,10 @@ def embed_folders(
 
 def album_command(album: Sequence[str], folder: Path, track: Path | None = None) -> str:
     """The album command for *folder*, or for one *track* in it, quoted for a shell."""
-    head = shlex.join([*album, *EMBED_OPTIONS])
-    command = f"{head} {shlex.quote(str(folder.absolute()))}"
-    if track is None:
-        return command
-    return f"{command} --track {shlex.quote(str(track.absolute()))}"
+    words = [*album, *EMBED_OPTIONS, str(folder.absolute())]
+    if track is not None:
+        words.extend(["--track", str(track.absolute())])
+    return quote_command(words)
 
 
 def embed_lines(embeds: Sequence[EmbedResult], album: Sequence[str]) -> list[str]:

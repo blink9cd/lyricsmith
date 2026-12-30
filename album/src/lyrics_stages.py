@@ -142,7 +142,7 @@ class RestoreFrames(Protocol):
 
 
 class NormalizeSidecars(Protocol):
-    """Normalize the sidecars beside an MP3 and read the survivor."""
+    """Normalize the sidecars beside a track and read the survivor."""
 
     def __call__(self, mp3: Path, *, album: Path, apply: bool) -> SidecarState:
         """Raise `SidecarDecodeError` on a sidecar that is not UTF-8.

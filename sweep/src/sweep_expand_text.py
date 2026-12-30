@@ -52,7 +52,12 @@ from typing import Final, NamedTuple
 
 import sweep_located  # noqa: F401 - puts album and the libraries on sys.path
 from lyrics_heard import line_words
-from sweep_expand_align import MATCH_THRESHOLD, MIN_LINE_WORDS, heard_sequence
+from sweep_expand_align import (
+    MATCH_THRESHOLD,
+    MIN_LINE_WORDS,
+    AlignmentTooLargeError,
+    heard_sequence,
+)
 
 #: How far under 1 two lines' ratio may be for a loop to count them as one line: a
 #: chorus written again a letter apart is the same line looped.
@@ -65,14 +70,15 @@ _HEADER: Final = re.compile(r"\[[^\]]*\]")
 
 
 class Expansion(NamedTuple):
-    """The expanded text's lines, how many are copies, and whether the transcript loops.
+    """The expanded text's lines, how many are copies, and any stop reason flags.
 
-    A looping transcript copies nothing: its lines are the text's own.
+    A looping or too-large transcript copies nothing: its lines are the text's own.
     """
 
     lines: tuple[str, ...]
     copies: int
     looped: bool = False
+    too_large: bool = False
 
 
 def match_value(text: str) -> float:
@@ -244,7 +250,10 @@ def expand_text(
     copies are the lines added. A transcript that `loops` copies nothing, and says so;
     a line sung no more often than the text writes it is not copied (`sung_again`).
     """
-    heard = heard_sequence(lines, transcript, threshold)
+    try:
+        heard = heard_sequence(lines, transcript, threshold)
+    except AlignmentTooLargeError:
+        return Expansion(tuple(lines), 0, too_large=True)
     keys = twin_keys(lines)
     if loops(keys, heard):
         return Expansion(tuple(lines), 0, looped=True)

@@ -8,6 +8,7 @@ are files in a work folder the caller owns and removes.
 
 from __future__ import annotations
 
+import math
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -91,7 +92,14 @@ def track_seconds(audio: Path) -> float | None:
     except (mutagen.MutagenError, OSError):
         return None
     length = getattr(getattr(found, "info", None), "length", None)
-    return float(length) if isinstance(length, (int, float)) and length > 0 else None
+    if (
+        isinstance(length, (int, float))
+        and not isinstance(length, bool)
+        and math.isfinite(length)
+        and length > 0
+    ):
+        return float(length)
+    return None
 
 
 def child_timeout(

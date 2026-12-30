@@ -26,6 +26,7 @@ entry point to print; this module never prints, and never writes or creates the 
 from __future__ import annotations
 
 import os
+import shlex
 import stat
 import tomllib
 from collections.abc import Callable, Mapping
@@ -194,7 +195,7 @@ def _warnings_for_mode(
         return ()
     return (
         f"{path} is readable by other users (mode {mode:o}); "
-        f"restrict it with: chmod 600 {path}",
+        f"restrict it with: chmod 600 {shlex.quote(str(path))}",
     )
 
 
@@ -231,7 +232,7 @@ def _from_explicit(config: Path) -> KeyResolution:
 
 def _from_default_file(path: Path) -> KeyResolution:
     """Step 3: the default file; an unusable one is absent, with the reason as a warning."""
-    if not path.exists():
+    if not os.path.lexists(path):
         return KeyResolution(None, KeyOrigin.ABSENT, path)
     try:
         secret, mode = _load_token_with_mode(path)
@@ -283,7 +284,7 @@ def _from_files[T](
         _require_a_table(document, config)
         return read(document, config), ()
     path = default_config_path(environ)
-    if not path.exists():
+    if not os.path.lexists(path):
         return None, ()
     try:
         document, _ = _read_document(path)

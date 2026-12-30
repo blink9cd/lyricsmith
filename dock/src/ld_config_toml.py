@@ -36,8 +36,10 @@ PRIVATE_DIR_MODE: Final = 0o700
 _SECTION_HEADER: Final = re.compile(
     r"^\s*(?:\[\[([^\[\]]+)\]\]|\[([^\[\]]+)\])\s*(?:#.*)?$"
 )
-#: Key assignment matcher inside a TOML table.
-_KEY_ASSIGN: Final = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=")
+#: Key assignment matcher inside a TOML table (bare or single-line quoted key).
+_KEY_ASSIGN: Final = re.compile(
+    r"""^\s*(?:"([^"\\]+)"|'([^']+)'|([A-Za-z0-9_-]+))\s*="""
+)
 #: Named TOML basic-string escapes for special ASCII characters.
 _SIMPLE_ESCAPES: Final[dict[str, str]] = {
     "\\": "\\\\",
@@ -137,6 +139,15 @@ def _advance_toml_state(line: str, state: _ScanState) -> _ScanState:
     return delim, depth
 
 
+def _header_matches(raw_header: str, section: str) -> bool:
+    """Return True when TOML table header *raw_header* names top-level *section*."""
+    try:
+        parsed = tomllib.loads(f"[{raw_header}]\n")
+    except tomllib.TOMLDecodeError:
+        return False
+    return len(parsed) == 1 and section in parsed and parsed[section] == {}
+
+
 def _section_bounds(lines: list[str], section: str) -> tuple[int, int] | None:
     """Return ``(start_idx, end_idx)`` of ``[section]`` body lines, or ``None``."""
     start: int | None = None
@@ -148,13 +159,26 @@ def _section_bounds(lines: list[str], section: str) -> tuple[int, int] | None:
                 array_header, table_header = match.group(1), match.group(2)
                 if start is not None:
                     return start, idx
-                if array_header is None and table_header.strip() == section:
+                if array_header is None and _header_matches(table_header, section):
                     start = idx + 1
                 continue
         state = _advance_toml_state(line, state)
     if start is not None:
         return start, len(lines)
     return None
+
+
+def _reject_uneditable_section(text: str, section: str) -> None:
+    """Raise ``TOMLDecodeError`` if *section* exists without a standard ``[section]`` header."""
+    if not text.strip():
+        return
+    existing = tomllib.loads(text)
+    if section in existing:
+        raise tomllib.TOMLDecodeError(
+            f"cannot edit [{section}] defined with dotted or inline TOML syntax",
+            text,
+            0,
+        )
 
 
 def update_toml_section(
@@ -169,6 +193,7 @@ def update_toml_section(
     lines = text.splitlines()
     bounds = _section_bounds(lines, section)
     if bounds is None:
+        _reject_uneditable_section(text, section)
         rendered = [
             f"{key} = {_format_toml_value(value)}"
             for key, value in updates.items()
@@ -193,8 +218,12 @@ def update_toml_section(
                 continue
             if state == (None, 0):
                 assign = _KEY_ASSIGN.match(line)
-                if assign and assign.group(1) in updates:
-                    key = assign.group(1)
+                key = (
+                    (assign.group(1) or assign.group(2) or assign.group(3))
+                    if assign
+                    else None
+                )
+                if key is not None and key in updates:
                     written.add(key)
                     value = updates[key]
                     if value is not None:
@@ -223,6 +252,7 @@ def remove_toml_section(text: str, section: str) -> str:
     lines = text.splitlines()
     bounds = _section_bounds(lines, section)
     if bounds is None:
+        _reject_uneditable_section(text, section)
         return text
     start, end = bounds
     kept_before = lines[: start - 1]
@@ -239,6 +269,7 @@ def run_apply_config_settings(
     *,
     no_lyrics_genres: str | None = None,
     auto_tag_refresh: bool | None = None,
+    clear_auto_tag_refresh: bool = False,
     tag_refresh_script: str | None = None,
     environ: Mapping[str, str] | None = None,
     stream: TextIO | None = None,
@@ -253,17 +284,27 @@ def run_apply_config_settings(
     try:
         loaded = ld_tag_refresh.read_regular_config(config_path)
         text = "" if loaded is None else loaded[0].decode("utf-8")
+        existing_doc: Mapping[str, object] = tomllib.loads(text) if text.strip() else {}
         if no_lyrics_genres is not None:
             genres = [g.strip() for g in no_lyrics_genres.split(",") if g.strip()]
             if genres:
-                text = update_toml_section(text, "no_lyrics", {"genres": genres})
-                updated += 1
+                updated_text = update_toml_section(
+                    text, "no_lyrics", {"genres": genres}
+                )
+                if updated_text != text:
+                    text = updated_text
+                    updated += 1
+                    badge = f"{len(genres)}"
+                    detail = ", ".join(genres)
+                else:
+                    badge = "unchanged"
+                    detail = f"already {', '.join(genres)}"
                 items.append(
                     ld_record.make_item(
                         "[no_lyrics] genres",
                         "ok",
-                        badge=f"{len(genres)}",
-                        detail=", ".join(genres),
+                        badge=badge,
+                        detail=detail,
                     )
                 )
             else:
@@ -283,21 +324,85 @@ def run_apply_config_settings(
                         detail=detail,
                     )
                 )
+        elif "no_lyrics" in existing_doc:
+            items.append(
+                ld_record.make_item(
+                    "[no_lyrics] genres",
+                    "info",
+                    badge="kept",
+                    detail=(
+                        "still set in config.toml (blank in Dock Settings); "
+                        "use Clear no-lyrics genres to restore built-in list"
+                    ),
+                    action=ld_record.run_global(
+                        "Clear no-lyrics genres", "clear-no-lyrics-genres"
+                    ),
+                )
+            )
         tr_updates: dict[str, TomlValue] = {}
-        if auto_tag_refresh is not None:
+        if clear_auto_tag_refresh:
+            tr_updates["auto"] = None
+        elif auto_tag_refresh is not None:
             tr_updates["auto"] = auto_tag_refresh
         if tag_refresh_script is not None:
             cleaned = tag_refresh_script.strip()
             tr_updates["script"] = cleaned if cleaned else None
         if tr_updates:
-            text = update_toml_section(text, "tag_refresh", tr_updates)
-            updated += 1
+            updated_text = update_toml_section(text, "tag_refresh", tr_updates)
+            if updated_text != text:
+                text = updated_text
+                updated += 1
+                badge = "saved"
+                detail = f"Updated keys: {', '.join(sorted(tr_updates))}"
+            else:
+                badge = "unchanged"
+                detail = f"Already up to date: {', '.join(sorted(tr_updates))}"
             items.append(
                 ld_record.make_item(
                     "[tag_refresh]",
                     "ok",
-                    badge="saved",
-                    detail=f"Updated keys: {', '.join(sorted(tr_updates))}",
+                    badge=badge,
+                    detail=detail,
+                )
+            )
+        tr_table = existing_doc.get("tag_refresh")
+        if (
+            not clear_auto_tag_refresh
+            and auto_tag_refresh is None
+            and isinstance(tr_table, Mapping)
+            and tr_table.get("auto") is True
+        ):
+            items.append(
+                ld_record.make_item(
+                    "[tag_refresh] auto",
+                    "info",
+                    badge="kept",
+                    detail=(
+                        "still enabled in config.toml (unchecked in Dock Settings); "
+                        "use Clear auto tag refresh to disable"
+                    ),
+                    action=ld_record.run_global(
+                        "Clear auto tag refresh", "clear-auto-tag-refresh"
+                    ),
+                )
+            )
+        if (
+            tag_refresh_script is None
+            and isinstance(tr_table, Mapping)
+            and tr_table.get("script")
+        ):
+            items.append(
+                ld_record.make_item(
+                    "[tag_refresh] script",
+                    "info",
+                    badge="kept",
+                    detail=(
+                        "still set in config.toml (blank in Dock Settings); "
+                        "use Clear tag-refresh script to remove"
+                    ),
+                    action=ld_record.run_global(
+                        "Clear tag-refresh script", "clear-tag-refresh-script"
+                    ),
                 )
             )
         if updated:
@@ -305,7 +410,12 @@ def run_apply_config_settings(
             atomic_write.replace_bytes(
                 config_path, text.encode("utf-8"), mode=PRIVATE_FILE_MODE
             )
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+    except (
+        OSError,
+        UnicodeDecodeError,
+        UnicodeEncodeError,
+        tomllib.TOMLDecodeError,
+    ) as error:
         failed = 1
         updated = 0
         items = [
@@ -325,3 +435,20 @@ def run_apply_config_settings(
         flush=True,
     )
     return 1 if failed else 0
+
+
+def resolve_setting_for_apply(
+    cli_value: str | None,
+    clear_flag: bool,
+    stored: Mapping[str, object] | None,
+    key: str,
+) -> str | None:
+    """Resolve one clearable string setting from CLI flags or ``tool-settings.json``."""
+    if clear_flag:
+        return ""
+    if cli_value is not None:
+        return cli_value
+    if stored is None:
+        return None
+    value = stored.get(key)
+    return value if isinstance(value, str) else None

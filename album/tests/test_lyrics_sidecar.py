@@ -95,6 +95,17 @@ class _AlbumCase(fixtures.IsolatedCase):
 class NormalizeTableTest(_AlbumCase):
     """One test per row of the sidecar table."""
 
+    def test_holds_uses_lstat_not_stat(self) -> None:
+        target = self.tmp / "a.txt"
+        target.write_bytes(b"hello")
+        with (
+            mock.patch.object(
+                Path, "stat", side_effect=AssertionError("must use lstat")
+            ),
+            mock.patch.object(os, "stat", side_effect=AssertionError("must use lstat")),
+        ):
+            self.assertTrue(lyrics_sidecar._holds(target, b"hello"))
+
     def test_a_timed_lrc_is_used_as_synced_and_left_alone(self) -> None:
         mp3 = self._track(lrc=fixtures.LIGHTHOUSE_LRC)
         expected = lm.SidecarState(lm.parse_lrc(fixtures.LIGHTHOUSE_LRC))

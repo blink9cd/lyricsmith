@@ -11,7 +11,6 @@ import contextlib
 import errno
 import io
 import os
-import shlex
 import shutil
 import sys
 import unittest
@@ -26,6 +25,7 @@ _HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(_HERE), str(_HERE.parent)]
 
 import sweep  # noqa: E402 - import follows the sys.path bootstrap above
+import ak_summary  # noqa: E402 - import follows the sys.path bootstrap above
 import album  # noqa: E402 - import follows the sys.path bootstrap above
 import run_lock  # noqa: E402 - import follows the sys.path bootstrap above
 import sweep_child  # noqa: E402 - import follows the sys.path bootstrap above
@@ -199,14 +199,14 @@ class LinkedFolderTest(CliCase):
         result = self.main("--mode", "survey")
         self.assertEqual(result.code, 0)
         self.assertIn("albums a run would visit: 1\n", result.stdout)
-        self.assertIn("Linked Artist/Far Album", result.stderr)
+        self.assertIn("Linked Artist", result.stderr)
         self.assertIn("Artist/Linked", result.stderr)
 
     def test_a_run_never_visits_a_dropped_album(self) -> None:
         result = self.main("--mode", "run")
         self.assertEqual(result.code, 0)
         self.assertEqual(self.fake.albums(), ["Home"])
-        self.assertIn("Linked Artist/Far Album", result.stderr)
+        self.assertIn("Linked Artist", result.stderr)
         self.assertIn("Artist/Linked", result.stderr)
 
 
@@ -227,7 +227,7 @@ class RunTest(CliCase):
         self.assertEqual(self.fake.albums(), ["A1", "A2", "A3"])
         for entry, folder in zip(self.ledger_entries(), self.albums, strict=True):
             undo = (
-                f"album.py --album {shlex.quote(str(folder))} --mode undo "
+                f"album.py --album {ak_summary.quote_command([str(folder)])} --mode undo "
                 f"--run-id {entry.run_id}"
             )
             self.assertIn(undo, result.stdout)
@@ -251,7 +251,7 @@ class RunTest(CliCase):
         result = self.main("--mode", "run", "--stop-after", "2", "--pause-seconds", "4")
         self.assertEqual(result.code, 3)
         resume = (
-            f"sweep.py --mode run --library {shlex.quote(str(self.library))} "
+            f"sweep.py --mode run --library {ak_summary.quote_command([str(self.library)])} "
             "--pause-seconds 4.0 --stop-after 2"
         )
         self.assertIn(f"resume: {resume}", result.stdout)

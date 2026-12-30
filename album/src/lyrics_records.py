@@ -219,7 +219,7 @@ class StageError:
 
 @dataclass(frozen=True)
 class SidecarHash:
-    """A sidecar a run left beside an MP3: its file name and the SHA-256 of its bytes.
+    """A sidecar a run left beside a track: its file name and the SHA-256 of its bytes.
 
     Undo removes or replaces a sidecar without keeping a copy only when its bytes
     still hash to *sha256*, as lowercase hex: proof it is the run's, unchanged since.
@@ -264,7 +264,7 @@ PASTED_BY_HAND = "pasted by hand"
 class TrackOutcome:
     """The manifest's ``after`` block: what the run did to one track.
 
-    Sidecar fields are file names beside the MP3. *sidecars_renamed* lets undo remove
+    Sidecar fields are file names beside the track. *sidecars_renamed* lets undo remove
     a rename's result even when the run stopped before writing its own sidecar.
     *sidecar_hashes* holds each sidecar the run wrote or renamed into place, hashed
     from the bytes the run wrote or read, never re-read after. *frames_written* is True
@@ -466,7 +466,7 @@ class UndoTrackResult:
 
     *displaced* names, by album-relative path, each sidecar copy this undo set aside
     in the run folder, on an error as well: a copy made before a later step failed
-    is still there. *saved* is True when the undo saved the MP3, or may have before
+    is still there. *saved* is True when the undo saved the track, or may have before
     it failed: what ``--changed-list`` lists.
     """
 

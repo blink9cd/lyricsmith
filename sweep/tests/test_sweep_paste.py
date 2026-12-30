@@ -200,6 +200,35 @@ class ChildOutcomeTest(pf.PasteCase):
             f"failed {self.tracks[0]}: the album tool exited 2", result.stdout
         )
 
+    def test_absorb_receives_started_false_when_staging_fails_before_child(
+        self,
+    ) -> None:
+        from unittest import mock
+
+        union = mock.Mock()
+        union.child_list.return_value = self.tmp / "child.txt"
+        folder = self.tmp / "stage"
+        folder.mkdir()
+        walker = sp.Walk(
+            self.terminal.seams(),
+            self.child,
+            mock.Mock(),
+            self.library,
+            self.heard,
+            sp.Listing((), ()),
+            folder,
+            union,
+            "eng",
+            {},
+        )
+        self.terminal.clips = [HARBOR]
+        with (
+            mock.patch.object(sp, "write_private", side_effect=OSError("disk full")),
+            self.assertRaises(OSError),
+        ):
+            walker._attempt(self.tracks[0], self.tracks[0].parent)
+        union.absorb.assert_called_once_with(self.tracks[0].parent, started=False)
+
     def test_a_clipboard_that_cannot_be_read_asks_again(self) -> None:
         self.terminal.answers = [ENTER, ENTER, "q"]
         self.terminal.clips = [sp.PasteInputError("the clipboard is empty"), HARBOR]

@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Final
@@ -48,6 +48,7 @@ from dk_action_offers import (
     RUN as RUN,
     OfferBecause,
     check_links,
+    expand_offered_on,
     parse_because,
     parse_offered_on,
 )
@@ -307,7 +308,10 @@ def _named_actions(value: object) -> Mapping[str, Action]:
             )
     # The app's buttons follow this order, so `run` leads wherever the JSON puts it.
     order = [RUN, *(name for name in table if name != RUN)]
-    actions = {name: _action(name, table[name], table.keys()) for name in order}
+    parsed = {name: _action(name, table[name], table.keys()) for name in order}
+    actions = expand_offered_on(
+        parsed, lambda act, names: replace(act, offered_on=names)
+    )
     check_links(actions)
     return MappingProxyType(actions)
 
@@ -329,7 +333,7 @@ def _action(name: str, value: object, declared: Collection[str]) -> Action:
     button = parse_button_fields(fields, name, is_item=is_item, label=label)
     return Action(
         name=name,
-        label=nonempty_string(fields["label"], f"{label}.label"),
+        label=one_line(fields["label"], f"{label}.label"),
         command=parse_command(
             fields["command"],
             f"{label}.command",
@@ -349,7 +353,7 @@ def _action(name: str, value: object, declared: Collection[str]) -> Action:
         if offer is None
         else _offer_reason(offer, f"{label}.offer_when.reason"),
         offered_on=parse_offered_on(
-            fields.get("offered_on"), declared, f"{label}.offered_on"
+            fields.get("offered_on"), declared, f"{label}.offered_on", action=name
         )
         if is_item
         else (),

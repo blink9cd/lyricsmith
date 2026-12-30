@@ -162,6 +162,15 @@ def _levels(
     return Levels(tuple(vocal_levels), tuple(combined_level(rest_levels)))
 
 
+def _require_pieces(pieces: Sequence[Any]) -> None:
+    """Reject empty emission windows (audio shorter than `MIN_WINDOW_SAMPLES`)."""
+    if not pieces:
+        raise ValueError(
+            f"track audio is too short to align "
+            f"(< {MIN_WINDOW_SAMPLES} samples at {MODEL_RATE} Hz)"
+        )
+
+
 def _emissions(
     vocals: Any, others: Sequence[Any], model_dir: Path
 ) -> tuple[
@@ -194,6 +203,7 @@ def _emissions(
             if window.shape[0] >= MIN_WINDOW_SAMPLES:
                 scores, _ = model(window[None])
                 pieces.append(torch.log_softmax(scores, dim=-1)[0])
+    _require_pieces(pieces)
     found = _levels(vocals, others, [int(piece.shape[0]) for piece in pieces])
     return torch.cat(pieces), float(vocals.shape[0]) / MODEL_RATE, found
 

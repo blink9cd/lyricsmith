@@ -47,6 +47,7 @@ import help_formatter  # noqa: E402 - import follows the sys.path bootstrap abov
 import stdio_utf8  # noqa: E402 - import follows the sys.path bootstrap above
 from at_types import (  # noqa: E402 - import follows the sys.path bootstrap above
     DEFAULT_MIN_WORDS,
+    EXIT_INTERRUPTED,
     EXIT_SETUP,
     SIDECAR_SUFFIXES,
     TOOL_LABEL,
@@ -59,14 +60,15 @@ MODE_TRANSCRIBE = "transcribe"
 MODE_FETCH = "fetch-models"
 
 #: `auto`, or two or three lowercase ASCII letters.
-LANGUAGE = re.compile(r"^(auto|[a-z]{2,3})$")
+LANGUAGE = re.compile(r"^(auto|[a-z]{2,3})\Z")
 #: One extension, already lowered and stripped of its dot.
-EXTENSION = re.compile(r"^[a-z0-9]+$")
+EXTENSION = re.compile(r"^[a-z0-9]+\Z")
 
 EPILOG = f"""\
 Prerequisites:
-  whisper.cpp installed, so whisper-cli is on PATH (brew install whisper.cpp) or
-  named by --whisper-cli; then run --mode fetch-models once to download the two
+  whisper.cpp installed, so whisper-cli is on PATH (install via your package
+  manager, e.g. brew install whisper.cpp, or build from source) or named by
+  --whisper-cli; then run --mode fetch-models once to download the two
   pinned models into --model-dir. A transcribe run never touches the network.
 
 Output:
@@ -85,7 +87,8 @@ Exit codes:
   2  a setup error found before any file is touched: no working whisper-cli, a
      missing or unreadable model, a --path that does not exist, cannot be read,
      is not a folder or a regular file, or names a .lrc or .txt, or an unusable
-     option value"""
+     option value
+  130  interrupted with Ctrl-C"""
 
 
 class _Writable(Protocol):
@@ -359,6 +362,15 @@ def resolve_options(namespace: argparse.Namespace) -> Options:
     )
 
 
+def command_words(display: str, given: str | None) -> tuple[str, ...]:
+    """This tool's words in a printed command: the dispatcher's, else *display* as one word.
+
+    Given, *given* is the dispatcher's ``<dispatcher> transcribe``; run alone, *display*
+    (argv[0]'s basename) stays one word whatever spaces it holds.
+    """
+    return (display,) if given is None else tuple(given.split(" "))
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -388,11 +400,15 @@ def main(
             run,
             tool_version=lyricsmith_project.project_version(),
             prog=parser.prog,
+            words=command_words(parser.prog, prog),
             seams=seams,
         )
     except SetupError as error:
         at_modes.say(f"{parser.prog}: {error}", sys.stderr)
         return EXIT_SETUP
+    except KeyboardInterrupt:
+        at_modes.say(f"{parser.prog}: interrupted", sys.stderr)
+        return EXIT_INTERRUPTED
 
 
 if __name__ == "__main__":

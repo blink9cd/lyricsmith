@@ -1,7 +1,7 @@
 """The orchestrator: lock -> back up -> per track: sidecar, fetch, embed, check; or strip.
 
 `run_album` is one run over an album. It takes the album lock, backs up every track
-and writes the manifest before anything beside an MP3 changes (the backup barrier),
+and writes the manifest before anything beside a track changes (the backup barrier),
 then takes each backed-up track through its stages inside one error boundary: a
 failure is recorded against that track, at the stage it happened in, and the run
 moves on. The manifest is replaced as each track finishes, so a run that stops

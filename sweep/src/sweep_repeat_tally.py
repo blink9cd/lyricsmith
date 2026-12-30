@@ -18,6 +18,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final
 
+import sweep_located  # noqa: F401 - puts album and the libraries on sys.path
+from stdio_utf8 import spell_unsafe
+
 #: Where each of the histogram's buckets ends, lowest first: a ratio on a bound counts
 #: in the bucket above it, as a ratio on the multiple is listed.
 RATIO_BOUNDS: Final = (1.2, 1.4, 1.6, 2.0)
@@ -90,7 +93,7 @@ class RepeatTally:
 def format_summary(tally: RepeatTally) -> str:
     """The summary's lines, each ending in a newline: counts only, every reason shown."""
     lines = [
-        f"model: {tally.model}",
+        f"model: {spell_unsafe(tally.model)}",
         f"multiple: {tally.multiple}",
         f"records read: {tally.read}",
     ]

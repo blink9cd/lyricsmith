@@ -418,3 +418,83 @@ class CheckedHistoryTest(fixtures.IsolatedCase):
             )
             mock_record.assert_called_once()
             self.assertTrue(mock_record.call_args.kwargs["record_not_found"])
+            # Explicit --lang is forwarded to record_album_run.
+            mock_record.reset_mock()
+            lyrics_provider_modes._maybe_record_checked(
+                argparse.Namespace(offline=False, only_providers=None, lang="fra"),
+                self.album,
+                (),
+                now=self.now,
+                environ=self.env,
+                notice=lambda _: None,
+            )
+            mock_record.assert_called_once()
+            self.assertEqual(mock_record.call_args.kwargs["lang"], "fra")
+
+    def test_lang_keying_isolates_cooldowns_and_reads_legacy_entries(self) -> None:
+        notices: list[str] = []
+        track = self.album / "01 Shared.mp3"
+        track.write_bytes(b"mp3")
+        lyrics_checked.record_album_run(
+            self.album,
+            (_track("01 Shared.mp3", OutcomeStatus.NOT_FOUND),),
+            now=self.now - timedelta(days=10),
+            environ=self.env,
+            notice=notices.append,
+            lang="eng",
+        )
+        lyrics_checked.record_album_run(
+            self.album,
+            (_track("01 Shared.mp3", OutcomeStatus.WRITTEN, kind=LyricsKind.UNSYNCED),),
+            now=self.now,
+            environ=self.env,
+            notice=notices.append,
+            lang="fra",
+        )
+        loaded = lyrics_checked.load_checked(lyrics_checked.checked_path(self.env))
+        eng_rec = lyrics_checked.lookup_record(loaded, track, lang="eng")
+        fra_rec = lyrics_checked.lookup_record(loaded, track, lang="fra")
+        self.assertIsNotNone(eng_rec)
+        self.assertIsNotNone(fra_rec)
+        assert eng_rec is not None and fra_rec is not None
+        self.assertEqual(eng_rec.status, "not found")
+        self.assertEqual(fra_rec.status, "untimed")
+        self.assertIsNone(lyrics_checked.lookup_record(loaded, track, lang="deu"))
+        # Legacy unkeyed realpath entry is still read conservatively when lang-keyed is absent.
+        legacy_track = self.album / "02 Legacy.mp3"
+        legacy_track.write_bytes(b"mp3")
+        legacy_key = str(legacy_track.resolve())
+        loaded[legacy_key] = lyrics_checked.CheckedRecord(self.now, "not found")
+        legacy_rec = lyrics_checked.lookup_record(loaded, legacy_track, lang="eng")
+        self.assertIsNotNone(legacy_rec)
+        assert legacy_rec is not None
+        self.assertEqual(legacy_rec.status, "not found")
+        self.assertIsNone(
+            lyrics_checked.lookup_record(loaded, legacy_track, lang="fra")
+        )
+        # Syncing under default lang clears a legacy unkeyed entry; non-default leaves it.
+        lyrics_checked.save_checked(lyrics_checked.checked_path(self.env), loaded)
+        lyrics_checked.record_album_run(
+            self.album,
+            (_track("02 Legacy.mp3", OutcomeStatus.WRITTEN, kind=LyricsKind.SYNCED),),
+            now=self.now,
+            environ=self.env,
+            notice=notices.append,
+            lang="fra",
+        )
+        after_fra = lyrics_checked.load_checked(lyrics_checked.checked_path(self.env))
+        self.assertIn(legacy_key, after_fra)
+        lyrics_checked.record_album_run(
+            self.album,
+            (_track("02 Legacy.mp3", OutcomeStatus.WRITTEN, kind=LyricsKind.SYNCED),),
+            now=self.now,
+            environ=self.env,
+            notice=notices.append,
+            lang="eng",
+        )
+        after_eng = lyrics_checked.load_checked(lyrics_checked.checked_path(self.env))
+        self.assertNotIn(legacy_key, after_eng)
+        # Default lock retry window is 10 seconds.
+        self.assertAlmostEqual(
+            lyrics_checked._LOCK_ATTEMPTS * lyrics_checked._LOCK_RETRY_S, 10.0
+        )

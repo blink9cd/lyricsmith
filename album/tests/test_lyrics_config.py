@@ -183,6 +183,28 @@ class DefaultFileProblemsTest(fixtures.IsolatedCase):
         self.assertEqual(len(got.warnings), 1)
         self.assertIn(str(path), got.warnings[0])
 
+    def test_dangling_symlink_default_file_warns_instead_of_absent(self) -> None:
+        environ = {lc.XDG_CONFIG_ENV: str(self.xdg["XDG_CONFIG_HOME"])}
+        with (
+            mock.patch.object(os.path, "lexists", return_value=True),
+            mock.patch.object(
+                lc, "_load_token_with_mode", side_effect=lm.ConfigError("is a link")
+            ),
+            mock.patch.object(
+                lc, "_read_document", side_effect=lm.ConfigError("is a link")
+            ),
+        ):
+            got_key = lc.resolve_genius_key(None, environ)
+            got_genres = lc.resolve_no_lyrics(None, environ)
+        self.assertEqual(got_key.warnings, ("is a link",))
+        self.assertEqual(got_genres.warnings, ("is a link",))
+
+    def test_permission_warning_quotes_path_with_spaces(self) -> None:
+        spaced = self.tmp / "dir with space" / "config.toml"
+        warnings = lc._warnings_for_mode(spaced, SHARED, posix=True)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn(f"chmod 600 '{spaced}'", warnings[0])
+
 
 class PermissionWarningTest(fixtures.IsolatedCase):
     """A key file readable by group or others draws one warning, and still works."""

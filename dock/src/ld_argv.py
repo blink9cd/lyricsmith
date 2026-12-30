@@ -12,6 +12,10 @@ import sys
 from pathlib import Path
 from typing import Final
 
+import dk_roles
+import dk_spool
+import ld_doctor_probes
+
 #: The project's main CLI dispatcher.
 LYRICSMITH_SCRIPT: Final = Path(__file__).resolve().parents[2] / "lyricsmith.py"
 #: Item-scoped sync dispatch modes accepted under ``--dispatch``.
@@ -32,14 +36,68 @@ _SKIP_FLAGS: Final[tuple[tuple[str, str], ...]] = (
 
 def is_track_item(item: Path) -> bool:
     """Whether *item* names a single track file rather than an album folder."""
-    if item.is_dir():
+    if ld_doctor_probes.safe_is_dir(item):
         return False
-    return item.is_file() or item.suffix.lower() in _TRACK_SUFFIXES
+    return ld_doctor_probes.safe_is_file(item) or item.suffix.lower() in _TRACK_SUFFIXES
 
 
 def skip_flags(parsed: argparse.Namespace) -> tuple[str, ...]:
     """Return provider opt-out CLI flags enabled on *parsed*."""
     return tuple(flag for attr, flag in _SKIP_FLAGS if getattr(parsed, attr, False))
+
+
+def resolve_sync_python() -> str | None:
+    """Resolve the sync Python interpreter from ``roles.json``."""
+    home = os.environ.get("HOME")
+    base = Path(home) if home else Path.home()
+    state = dk_spool.state_dir("lyricsmith", base)
+    try:
+        return dk_roles.read_roles(state).get("sync")
+    except dk_roles.RolesError:
+        return None
+
+
+#: Settings flags not supported by ``rescan`` mode.
+_RESCAN_UNSUPPORTED_FLAGS: Final[tuple[tuple[str, str], ...]] = (
+    ("offline", "--offline"),
+    ("only_providers", "--only-providers"),
+    ("fresh", "--fresh"),
+    ("refetch_untimed", "--refetch-untimed"),
+    ("refetch_implausible", "--refetch-implausible"),
+)
+
+
+def validate_settings(parsed: argparse.Namespace) -> str | None:
+    """Return an error message when conflicting Settings options are active."""
+    mode = parsed.dispatch
+    if mode in SYNC_MODES and parsed.heard_dir and not parsed.by_hand_list:
+        return (
+            "error: --heard-dir requires --by-hand-list "
+            "(set By-hand skip list in Settings)"
+        )
+    if mode == "rescan":
+        for attr, flag in _RESCAN_UNSUPPORTED_FLAGS:
+            if getattr(parsed, attr, False):
+                return f"error: {flag} is not supported by rescan"
+    if mode in ("run", "sweep", "compare"):
+        if parsed.offline and parsed.refetch_untimed:
+            return "error: --offline cannot be combined with --refetch-untimed"
+        if parsed.offline and parsed.refetch_implausible:
+            return "error: --offline cannot be combined with --refetch-implausible"
+    if mode in ("run", "compare"):
+        if parsed.offline and parsed.fresh:
+            return "error: --offline cannot be combined with --fresh"
+        if parsed.offline and parsed.only_providers:
+            return "error: --offline cannot be combined with --only-providers"
+        if parsed.fresh and parsed.refetch_untimed:
+            return "error: --fresh cannot be combined with --refetch-untimed"
+        if parsed.fresh and parsed.refetch_implausible:
+            return "error: --fresh cannot be combined with --refetch-implausible"
+        if parsed.only_providers and skip_flags(parsed):
+            return (
+                "error: --only-providers cannot be combined with Skip provider switches"
+            )
+    return None
 
 
 def _append_option(argv: list[str], flag: str, value: str) -> None:
@@ -166,7 +224,9 @@ def default_whisper_model_dir() -> Path:  # pragma: no cover - live model path l
         sys.path.insert(0, src_dir)
     import at_models
 
-    return at_models.default_model_dir(sys.platform, os.environ, Path.home())
+    return at_models.default_model_dir(
+        sys.platform, os.environ, ld_doctor_probes.home_dir(os.environ)
+    )
 
 
 def transcribe_argv(

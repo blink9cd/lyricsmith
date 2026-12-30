@@ -91,6 +91,29 @@ class DisplaceTest(rb.UndoCase):
         )
         self.assertEqual(rb.sidecars(mp3), {})
 
+    def test_free_name_uses_lexists_and_restore_file_uses_lstat(self) -> None:
+        import os
+        import lyrics_undo_restore as lur
+
+        folder = self.tmp / "undo_dir"
+        folder.mkdir()
+        first = folder / "01.txt"
+        with mock.patch.object(
+            os.path, "lexists", side_effect=lambda p: Path(p) == first
+        ):
+            self.assertEqual(lur._free_name(folder, "01.txt"), folder / "01-2.txt")
+
+        target = folder / "target.txt"
+        target.write_bytes(_HAND)
+        aside = lur._SetAside(self.tmp, "undo", {})
+        with (
+            mock.patch.object(
+                Path, "stat", side_effect=AssertionError("must use lstat")
+            ),
+            mock.patch.object(os, "stat", side_effect=AssertionError("must use lstat")),
+        ):
+            self.assertFalse(lur._restore_file(target, _HAND, aside))
+
     def test_a_displacement_that_fails_leaves_the_sidecar_in_place(self) -> None:
         mp3 = self.track("01.mp3")
         self.back_up(mp3)

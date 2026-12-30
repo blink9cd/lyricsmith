@@ -198,7 +198,16 @@ class EngineTest(sy_cases.IsolatedCase):
         self.assertIsNone(sy_engine.track_seconds(self.tmp / "gone.mp3"))
 
     def test_only_a_positive_length_is_a_length(self) -> None:
-        for length, seconds in ((0.5, 0.5), (0, None), (-1.0, None), ("2", None)):
+        for length, seconds in (
+            (0.5, 0.5),
+            (0, None),
+            (-1.0, None),
+            ("2", None),
+            (True, None),
+            (float("inf"), None),
+            (float("nan"), None),
+            (float("-inf"), None),
+        ):
             with self.subTest(length=length):
                 found = SimpleNamespace(info=SimpleNamespace(length=length))
                 audio = self.tmp / "a.mp3"

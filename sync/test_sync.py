@@ -78,6 +78,7 @@ _MIN_GROUPED_TESTS_BY_FILE = {
     "test_sy_lrc_changed.py": 15,
     "test_sy_changed_list.py": 5,
     "test_sy_whisper_cli.py": 3,
+    "test_sy_pro_review_fixes.py": 2,
 }
 
 

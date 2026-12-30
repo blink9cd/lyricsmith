@@ -225,6 +225,21 @@ class SummaryTest(sf.IsolatedCase):
         self.assertIn("left out, no manifest record: none", lines)
         self.assertTrue(text.endswith("\n"))
 
+    def test_custom_share_controls_short_of_suffix(self) -> None:
+        exact = _tracks(_GROUP.LRCLIB, 10)
+        summary_exact = sd.format_summary(
+            sd.draw_sample(exact, seed=1, share=10), seed=1
+        )
+        self.assertIn("lrclib: about 10, taken whole", summary_exact.splitlines())
+
+        fewer = _tracks(_GROUP.LRCLIB, 9)
+        summary_short = sd.format_summary(
+            sd.draw_sample(fewer, seed=1, share=10), seed=1
+        )
+        self.assertIn(
+            "lrclib: under 10, taken whole, short of 10", summary_short.splitlines()
+        )
+
     def test_the_withheld_summary_names_its_one_group(self) -> None:
         marked = _tracks(
             dc.LeftOut.NOT_TIMED, 2, timing=dc.Timing.UNTIMED, withheld=True

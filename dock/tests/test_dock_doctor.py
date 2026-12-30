@@ -369,14 +369,22 @@ class DoctorChecksTest(unittest.TestCase):
             nonexec.write_text("", encoding="utf-8", newline="\n")
             nonexec.chmod(0o644)
             buf = io.StringIO()
-            ld_doctor.run_doctor(
+            code = ld_doctor.run_doctor(
                 library=self.library,
                 whisper_cli=nonexec,
-                seams=self._seams(bins={}, roles={"sync": str(nonexec)}),
+                seams=self._seams(
+                    bins={"whisper-cli": "/usr/bin/whisper-cli"},
+                    roles={"sync": str(nonexec)},
+                ),
                 stream=buf,
             )
+            self.assertEqual(code, 1)
             self.assertIn("not executable", buf.getvalue())
-            self.assertIn("whisper-cli: not on PATH", buf.getvalue())
+            self.assertIn(
+                "fail  whisper-cli: configured path is missing or not executable",
+                buf.getvalue(),
+            )
+            self.assertNotIn("/usr/bin/whisper-cli", buf.getvalue())
 
         # Small history.jsonl produces no history row; lstat OSError is skipped cleanly.
         buf = io.StringIO()

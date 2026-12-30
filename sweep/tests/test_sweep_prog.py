@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import shlex
 import sys
 from pathlib import Path
@@ -17,6 +18,7 @@ _HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(_HERE), str(_HERE.parent)]
 
 import sweep  # noqa: E402 - import follows the sys.path bootstrap above
+import ak_summary  # noqa: E402 - reachable through the entry point's bootstrap
 import album  # noqa: E402 - import follows the sys.path bootstrap above
 import help_formatter  # noqa: E402 - reachable through the entry point's bootstrap
 import sweep_fixtures as sf  # noqa: E402 - import follows the sys.path bootstrap above
@@ -64,10 +66,19 @@ class CommandWordsTest(sf.IsolatedCase):
         album = self.library / "Artist" / "An Album"
         line = sweep_report.undo_command(("my album.py",), album, "20261022T000000Z")
         self.assertEqual(
-            shlex.split(line),
-            ["my album.py", "--album", str(album), "--mode", "undo",
-             "--run-id", "20261022T000000Z"],
-        )  # fmt: skip
+            line,
+            ak_summary.quote_command(
+                [
+                    "my album.py",
+                    "--album",
+                    str(album),
+                    "--mode",
+                    "undo",
+                    "--run-id",
+                    "20261022T000000Z",
+                ]
+            ),
+        )
 
     def test_resume_is_the_dispatchers_words_or_the_entry_file(self) -> None:
         self.assertEqual(
@@ -114,11 +125,22 @@ class DispatchedRunTest(sf.IsolatedCase):
             if "undo: " in line
         ]
         for entry, folder, undo in zip(entries, self.albums, undos, strict=True):
+            assert entry.run_id is not None
             self.assertEqual(
-                shlex.split(undo),
-                ["lyricsmith", "album", "--album", str(folder), "--mode", "undo",
-                 "--run-id", entry.run_id],
-            )  # fmt: skip
+                undo,
+                ak_summary.quote_command(
+                    [
+                        "lyricsmith",
+                        "album",
+                        "--album",
+                        str(folder),
+                        "--mode",
+                        "undo",
+                        "--run-id",
+                        entry.run_id,
+                    ]
+                ),
+            )
 
     def test_the_resume_names_the_sweep_command(self) -> None:
         self.fake.scripts.update(A1=_REFUSED, A2=_REFUSED)
@@ -126,7 +148,7 @@ class DispatchedRunTest(sf.IsolatedCase):
         self.assertEqual(code, 3)
         resume = stdout.split("resume: ", 1)[1].splitlines()[0]
         self.assertEqual(
-            shlex.split(resume)[:5],
+            shlex.split(resume, posix=os.name != "nt")[:5],
             ["lyricsmith", "sweep", "--mode", "run", "--library"],
         )
 

@@ -39,6 +39,21 @@ def read_tracks_from(target: Path) -> tuple[Path, ...]:
     return tuple(Path(item) for item in dict.fromkeys(paths))
 
 
+def listed_error(audio: Path, root: Path | None) -> str | None:
+    """Return why a listed *audio* is unsafe under *root* (or standalone when None)."""
+    return link_error(audio) if root is None else containment_error(audio, root)
+
+
+def link_error(audio: Path) -> str | None:
+    """Return why *audio* or any of its ancestor folders is a symlink/junction, or None."""
+    if album_kit.ak_run_folders.is_link_or_junction(audio):
+        return "is a symbolic link"
+    for current in audio.parents:
+        if album_kit.ak_run_folders.is_link_or_junction(current):
+            return "is inside a symbolic link"
+    return None
+
+
 def containment_error(audio: Path, root: Path) -> str | None:
     """Return why a listed *audio* escapes *root* or crosses a symlink, or None."""
     real_root = os.path.realpath(root)

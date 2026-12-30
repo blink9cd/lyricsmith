@@ -297,7 +297,9 @@ def _from_site(
         return music
     if urlsplit(music.url).path.startswith(ALBUM_PATH):
         return _named(_album_of(music), ask.wanted)
-    entries = _best_entries(parse_music_page(music.text), ask.wanted)
+    entries = _best_entries(
+        parse_music_page(music.text, host=urlsplit(music.url).hostname), ask.wanted
+    )
     if not entries:
         return Miss.NO_ALBUM_MATCH
     return _first_with_lyrics(session, music.url, entries, ask)

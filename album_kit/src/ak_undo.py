@@ -192,14 +192,15 @@ class _UndoProgress(Generic[_M, _T, _R]):
         updated = self.hooks.record_result(self.manifest, index, result)
         if all(self.hooks.is_track_undone(t) for t in self.hooks.tracks(updated)):
             updated = self.hooks.mark_run_undone(updated)
-        self.manifest = updated
         try:
-            self.hooks.write_manifest(self.run_dir, self.manifest)
+            self.hooks.write_manifest(self.run_dir, updated)
         except RECORD_ERRORS as error:
             self.record_error = (
                 f"could not record the undo in {spell_unsafe(str(self.run_dir))}: "
                 f"{spell_unsafe(str(error))}"
             )
+        else:
+            self.manifest = updated
 
 
 def _undo_selected(
@@ -255,7 +256,7 @@ def run_undo_loop(
     )
     results = tuple(progress.results)
     has_errors = any(hooks.is_error_result(result) for result in results)
-    all_undone = all(
+    all_undone = progress.record_error is None and all(
         hooks.is_track_undone(entry) for entry in hooks.tracks(progress.manifest)
     )
     return UndoLoopReport(

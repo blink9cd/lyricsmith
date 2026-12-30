@@ -39,7 +39,7 @@ from lyrics_fetch import PROVIDER_DEADLINE_S
 from lyrics_genre import NO_LYRICS_GENRES
 from lyrics_model import ProviderTable, Source
 from lyrics_options import DEFAULT_LANG
-from lyrics_records import GeniusState, ManifestTrack
+from lyrics_records import CoolingState, GeniusState, ManifestTrack
 from lyrics_wiring import Wiring
 
 #: The entry point's notice writer: one line to stderr, made printable.
@@ -260,11 +260,21 @@ def _has_omitted_providers(args: argparse.Namespace) -> bool:
     return any(bool(getattr(args, attr, False)) for attr in _OMIT_PROVIDER_ATTRS)
 
 
+def _has_cooling_unavailable(asked: AskedProviders) -> bool:
+    """Whether any cooling source was cooling down or stopped during the run."""
+    return any(
+        asked.chosen.reader(source, asked.table)()
+        in (CoolingState.COOLING_DOWN, CoolingState.STOPPED)
+        for source in lyrics_cooldown.STATE_FILES
+    )
+
+
 def _maybe_record_checked(
     args: argparse.Namespace,
     album: Path,
     tracks: Sequence[ManifestTrack],
     *,
+    asked: AskedProviders | None = None,
     now: datetime,
     environ: Mapping[str, str],
     notice: Notice,
@@ -272,13 +282,15 @@ def _maybe_record_checked(
     """Update ``checked.json`` for full live runs, skipping ``--only-providers``."""
     if args.offline or args.only_providers:
         return
+    cooling_down = asked is not None and _has_cooling_unavailable(asked)
     lyrics_checked.record_album_run(
         album,
         tracks,
         now=now,
         environ=environ,
         notice=notice,
-        record_not_found=not _has_omitted_providers(args),
+        lang=getattr(args, "lang", None) or DEFAULT_LANG,
+        record_not_found=not _has_omitted_providers(args) and not cooling_down,
     )
 
 
@@ -315,6 +327,7 @@ def run_mode(
         args,
         album,
         report.tracks,
+        asked=asked,
         now=wiring.now(),
         environ=wiring.environ,
         notice=notice,

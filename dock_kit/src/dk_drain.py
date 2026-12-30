@@ -299,22 +299,12 @@ def _record_stopped(
     except FileNotFoundError:
         # Already gone, which is all removing it was for.
         pass
-    _announce(manifest, state, job, STOPPED_SUMMARY, seams)
+    _announce(manifest, state, job, seams)
 
 
-def _announce(
-    manifest: Manifest, state: Path, job: dk_spool.Job, summary: str, seams: Seams
-) -> None:
-    """Announce *job*'s *summary* (``dk_handoff.announce``), and say which way it went."""
-    action = manifest.actions.get(job.action)
-    title = (
-        job.item.name
-        if job.item is not None
-        else (job.action if action is None else action.label)
-    )
-    answer = dk_handoff.announce(
-        manifest, state, title, summary, job.job_id, seams.notify
-    )
+def _announce(manifest: Manifest, state: Path, job: dk_spool.Job, seams: Seams) -> None:
+    """Announce *job* through ``dk_handoff.announce``, and say which way it went."""
+    answer = dk_handoff.announce(manifest, state, job.job_id, seams.notify)
     write_through(f"announced {job.job_id}: {answer}\n")
 
 
@@ -349,11 +339,15 @@ def _run_job(
             values=dict(outcome.values),
         )
         record = _with_record(record, outcome.record, outcome.record_base)
-        dk_history.append(state, record)
-        # The title is the item's own name, never its path, which would name the home
-        # folder. The installed app gets the result when it may post it (dk_handoff).
-        _announce(manifest, state, job, outcome.summary, seams)
+        try:
+            dk_history.append(state, record)
+        except BaseException:
+            if job.item is None and outcome.record is not None:
+                dk_global_record.remove_records(state, (job.job_id,))
+            raise
         dk_spool.finish(job)
+        # The installed app gets the result when it may post it (dk_handoff).
+        _announce(manifest, state, job, seams)
     finally:
         dk_running.clear_stop(state)
     return record
@@ -445,8 +439,9 @@ def _run_or_refuse(
         if action.progress is None
         else functools.partial(read_progress, action.progress)
     )
+    record_spec = action.record if item is None else manifest.record_for(name)
     watch = dk_running.RunWatch(
-        state, job, started, render, write_through, manifest.record_for(name), base
+        state, job, started, render, write_through, record_spec, base
     )
     timeout = action.timeout_seconds
     try:
@@ -484,12 +479,15 @@ def _finished_outcome(
         reason=stderr_reason(run.stderr, item),
         action=action,
     )
+    record_spec = (
+        manifest.actions[action].record if item is None else manifest.record_for(action)
+    )
     return _Outcome(
         run.exit_code,
         summary,
         stderr,
         summary_values(manifest, run.stdout, action=action),
-        record_path(manifest.record_for(action), run.stdout),
+        record_path(record_spec, run.stdout),
     )
 
 

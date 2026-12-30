@@ -142,8 +142,10 @@ as unavailable.
   the first `because` entry whose field is a whole number above its `above` gives the
   grayed button's reason, so one button can name two causes. Notifications and Clear
   Checked's confirmation read the offered actions alone; the pane draws
-  `RunDetail.buttons`, the fixed row whose enabled slots are exactly `RunDetail.intents`,
-  less the actions drawn under pictures (`Pictures`).
+  `RunDetail.buttonEntries` (collapsing `group`-tagged item actions into dropdown menus and
+  showing Stop only while running and Remove only while waiting), while `RunDetail.buttons`
+  keeps the flat fixed row whose enabled slots are exactly `RunDetail.intents`, less the
+  actions drawn under pictures (`Pictures`).
 - **Records.** What the window cannot read it says, rather than hiding it:
 
 | What the record holds | The window shows |
@@ -169,7 +171,7 @@ python swift_gate/swift_gate.py --path dock_kit/app --scratch-path "$SCRATCH"
 ```
 
 `swift_gate` builds every target and holds `DockCore` to 100% region coverage. `DockLive`
-and the executable are excluded from that bar in `dock_kit/pyproject.toml`: the
+and the executable are excluded from that bar in `pyproject.toml` (under `[tool.swift_gate]`): the
 `DockLiveTests` target proves their process and file boundaries instead, with `/bin/echo`,
 `/usr/bin/false`, throwaway scripts, and files in a temporary folder of each test's own. They
 never start a tool's entry or post a notification. The fixtures under

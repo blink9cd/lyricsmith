@@ -26,8 +26,8 @@ SONG_TEXT_ID, INNER_TEXT_CLASS = "songText", "inner-text"
 #: The class of the box an instrumental's marker stands in, and the words it opens with.
 BOX_CLASS, INSTRUMENTAL_MARKER = "box-przeboje", "Utwór instrumentalny"
 
-#: A song's canonical address: two site-relative path segments, nothing else.
-_SONG_HREF = re.compile(r"/[^/?#\s]+/[^/?#\s]+")
+#: A song's canonical address: two site-relative path segments, no dot or backslash segments.
+_SONG_HREF = re.compile(r"/(?!\.{1,2}(?:/|$))[^/?#\\\s]+/(?!\.{1,2}(?:/|$))[^/?#\\\s]+")
 #: Elements with no end tag, which never change the nesting depth.
 _VOID = frozenset(
     "area base br col embed hr img input link meta source track wbr".split()

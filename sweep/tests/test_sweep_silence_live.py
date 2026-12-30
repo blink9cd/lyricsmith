@@ -1,7 +1,8 @@
 """The live boundary test for --mode silence: a real ffmpeg measures a generated MP3.
 
-Skipped when ffmpeg is not on PATH. It reads ``shutil.which`` itself rather than the
-pass's own lookup. The only input is a silent MP3 the album tool's test builder writes
+Skipped when LYRICSMITH_OFFLINE=1 or ffmpeg is not on PATH. It reads ``shutil.which``
+itself rather than the pass's own lookup. The only input is a silent MP3 the album
+tool's test builder writes
 under the test's temporary directory, in a library there; the list goes to the
 isolated state directory. Nothing touches the network or a real library.
 """
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import shutil
 import sys
 import unittest
@@ -21,11 +23,15 @@ sys.path[:0] = [str(_HERE), str(_HERE.parent)]
 import sweep  # noqa: E402 - import follows the sys.path bootstrap above
 import silence_fixtures as sfx  # noqa: E402 - import follows the sys.path bootstrap above
 
+#: Skip live ffmpeg checks when LYRICSMITH_OFFLINE=1 is set.
+_OFFLINE = os.environ.get("LYRICSMITH_OFFLINE") == "1"
 #: ffmpeg on PATH at import, or None; read here, not through the pass's lookup.
-_FFMPEG = shutil.which("ffmpeg")
+_FFMPEG = None if _OFFLINE else shutil.which("ffmpeg")
 
 
-@unittest.skipIf(_FFMPEG is None, "ffmpeg not on PATH")
+@unittest.skipIf(
+    _OFFLINE or _FFMPEG is None, "LYRICSMITH_OFFLINE=1 or ffmpeg not on PATH"
+)
 class LiveSilenceTest(sfx.SilenceCase):
     """A short untitled silent track, measured for real, is listed as a gap track."""
 
